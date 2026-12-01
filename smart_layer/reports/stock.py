@@ -69,6 +69,21 @@ def _similar_in_stock(pos, code, name, limit=3):
     return [f"{pname} [{pcode}]: {qty:g}{(' ' + unit) if unit else ''}" for pname, pcode, qty, unit in out[:limit]]
 
 
+def item_name_map(con):
+    """Item names by code (generic, mill-agnostic): the item master first, then - for a brand-new item not yet in the
+    master, e.g. one created by a GRN - the latest gate-pass line name, so the floor and the Store tab show a name
+    rather than a bare code. Only falls back to the code when no source has a name."""
+    names = {}
+    try:                                                   # gate-pass item text (lower priority; items master overrides)
+        for c, n in con.execute("SELECT item_code, item FROM gate_passes WHERE item IS NOT NULL AND TRIM(item) <> '' GROUP BY item_code"):
+            names[c] = n
+    except Exception:
+        pass
+    for c, n in con.execute("SELECT item_code, item_name FROM items WHERE item_name IS NOT NULL AND TRIM(item_name) <> ''"):
+        names[c] = n
+    return names
+
+
 def store_room_rows(con, cfg, as_of=None):
     """The whole store room: EVERY item that has stock now or any issue/receipt in history - not just the out/low
     items used lately. Status and average use are still worked out over the tracked window; an item not issued in
@@ -79,7 +94,9 @@ def store_room_rows(con, cfg, as_of=None):
     since = (as_of - timedelta(days=days)).isoformat()
     months = days / 30.0
     stock = dict(con.execute("SELECT item_code, SUM(qty) FROM stock_balances GROUP BY item_code"))
-    names = {c: (n, u) for c, n, u in con.execute("SELECT item_code, item_name, unit FROM items")}
+    units = dict(con.execute("SELECT item_code, unit FROM items"))
+    nmap = item_name_map(con)                              # item master + gate-pass fallback for new items
+    names = {c: (nmap.get(c), units.get(c)) for c in set(nmap) | set(units)}
     locs = _locations(con)
     win = {c: (iss, last) for c, iss, last in con.execute(
         "SELECT item_code, SUM(CASE WHEN qty > 0 THEN qty ELSE 0 END), MAX(doc_date) "
@@ -120,10 +137,12 @@ def _status_rows(con, as_of, days):
         SELECT u.item_code, COALESCE(i.item_name, u.item_code), i.unit, COALESCE(s.qty, 0), u.issued, u.last_issue, i.location
         FROM used u LEFT JOIN items i ON i.item_code = u.item_code LEFT JOIN stock s ON s.item_code = u.item_code
         ORDER BY 2""", (since, as_of.isoformat())).fetchall()
+    nmap = item_name_map(con)                              # item master + gate-pass fallback for brand-new items
     out = []
     for code, name, unit, qty, issued, last_issue, location in rows:
         avg = issued / months
         status = "OUT OF STOCK" if qty <= 0 else "LOW STOCK" if qty < avg else "IN STOCK"
+        name = nmap.get(code) or (name if name and str(name) != str(code) else None) or code
         out.append(dict(item_code=code, item_name=name, unit=unit or "", stock=qty, avg_month=avg,
                         status=status, last_issue=last_issue, location=location or ""))
     return out

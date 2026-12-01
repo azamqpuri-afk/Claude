@@ -980,14 +980,13 @@ def floor_payload(con, cfg, as_of=None):
                       "backup": backup})
     beams.sort(key=lambda r: r["days"])
 
-    # Store: items out of stock or below minimum, by QUANTITY only (never a value). Resolve the item's name from the
-    # item master so a bare code (e.g. "160010206") shows as its name; fall back to the code only when none exists.
-    itemnames = {c: n for c, n in con.execute("SELECT item_code, item_name FROM items WHERE item_name IS NOT NULL AND TRIM(item_name) <> ''")}
+    # Store: items out of stock or below minimum, by QUANTITY only (never a value). _status_rows resolves the item's
+    # name from the item master, falling back to the latest gate-pass name for a brand-new item, so a bare code only
+    # shows when no source has a name at all.
     store = []
     for r in _status_rows(con, as_of, int(cfg["reports"]["tracked_issue_days"])):
         if r["status"] in ("OUT OF STOCK", "LOW STOCK"):
-            name = itemnames.get(r["item_code"]) or (r["item_name"] if r["item_name"] and str(r["item_name"]) != str(r["item_code"]) else None) or r["item_code"]
-            store.append({"item": name, "status": r["status"], "unit": r["unit"],
+            store.append({"item": r["item_name"], "status": r["status"], "unit": r["unit"],
                           "stock": round(r["stock"], 2), "avg_month": round(r["avg_month"], 1)})
     store.sort(key=lambda r: (r["status"] != "OUT OF STOCK", r["stock"]))
 

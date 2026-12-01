@@ -919,6 +919,24 @@ def test_vAU_floor_payload_has_no_money_or_names(env):
     assert all(a["section"] in {"Weaving", "Looms", "Beams", "Store"} for a in p["attention"])
 
 
+def test_vAU_item_name_falls_back_to_gatepass(env):
+    # AU follow-up: a brand-new item not yet in the items master (e.g. created by a GRN) must still resolve to a name
+    # from the latest gate-pass line, not show a bare code. The item master still wins when it has the name.
+    import sqlite3
+    from smart_layer.reports import stock as _stock
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE items (item_code TEXT, item_name TEXT, unit TEXT);
+        CREATE TABLE gate_passes (item_code TEXT, item TEXT, gp_date TEXT);
+    """)
+    con.execute("INSERT INTO items VALUES ('A1','YARN 30/1','kg')")                 # in the master
+    con.execute("INSERT INTO gate_passes VALUES ('160010206','BEARING # 22310 EAD1','2026-11-30')")  # new item, not in master
+    con.execute("INSERT INTO gate_passes VALUES ('A1','yarn (gate text)','2026-11-30')")
+    m = _stock.item_name_map(con)
+    assert m["160010206"] == "BEARING # 22310 EAD1"     # resolved from the gate pass
+    assert m["A1"] == "YARN 30/1"                        # the item master still wins
+
+
 def test_vAU_floor_role_is_view_only(env):
     # AU: a floor login (device token OR a [dashboard] floor_users basic-auth user) reaches ONLY /floor and /api/floor;
     # every other route is 403, and it can never POST. A full login still reaches everything.
