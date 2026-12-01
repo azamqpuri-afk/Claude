@@ -176,7 +176,8 @@
     show("#c-prod", sec.production);
     var pr=D.production||{};
     $("#prod-big").innerHTML = num(pr.today_m)+' <span class="unit">m woven</span>';
-    $("#prod-sub").textContent = pr.daily_avg_m!=null ? ("30-day daily average "+num(pr.daily_avg_m)+" m") : "";
+    var src = pr.source==="scoreboard" ? " · live scoreboard" : (pr.source==="erp" ? " · ERP" : "");
+    $("#prod-sub").textContent = (pr.daily_avg_m!=null ? ("30-day daily average "+num(pr.daily_avg_m)+" m") : "today") + src;
     var rowM=function(r){ return '<div class="row"><div class="k">'+esc(r.loom)+'</div><div class="v">'+num(r.meters)+' m</div></div>'; };
     $("#prod-top").innerHTML = (pr.top||[]).map(rowM).join("") || '<div class="muted">—</div>';
     $("#prod-bot").innerHTML = (pr.bottom||[]).map(rowM).join("") || '<div class="muted">—</div>';

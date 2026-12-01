@@ -938,13 +938,31 @@ def floor_payload(con, cfg, as_of=None):
     except Exception:
         stopped = []
 
-    # Production today: metres so far vs the 30-day daily average, and the top / bottom 3 looms.
-    today_rows = con.execute("""SELECT COALESCE(l.loom_name, p.loom_code), SUM(p.meters)
-                                FROM loom_production p LEFT JOIN looms l ON l.loom_code = p.loom_code
-                                WHERE p.prod_date = ? GROUP BY p.loom_code""", (d,)).fetchall()
+    # Production today: metres so far vs the 30-day daily average, and the top / bottom 3 looms. The ERP posts
+    # production in ~3-day batches, so "today" is 0 until it comes in; when the live scoreboard is connected we use
+    # ITS per-loom metres for today (they arrive in real time) and fall back to the ERP otherwise. The source is
+    # labelled so the floor makes clear which it is showing.
+    prod_src = "erp"
+    today_rows = []
+    if w["scoreboard_available"] and scb.get("scb_live"):
+        try:
+            lname = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+            tmp = []
+            for code, picks, deliv, ppi in con.execute(
+                    "SELECT loom_code, COALESCE(picks,0), COALESCE(deliveries,1), picks_per_inch FROM loom_monitor_live"):
+                if ppi and ppi > 0:                        # same width/delivery factor as the scoreboard efficiency
+                    tmp.append((lname.get(code, code), (picks or 0) * (deliv or 1) / (ppi * 39.37)))
+            if tmp:
+                today_rows, prod_src = tmp, "scoreboard"
+        except Exception:
+            today_rows = []
+    if not today_rows:
+        today_rows = con.execute("""SELECT COALESCE(l.loom_name, p.loom_code), SUM(p.meters)
+                                    FROM loom_production p LEFT JOIN looms l ON l.loom_code = p.loom_code
+                                    WHERE p.prod_date = ? GROUP BY p.loom_code""", (d,)).fetchall()
     pr = sorted(({"loom": n, "meters": round(m or 0)} for n, m in today_rows), key=lambda r: -r["meters"])
     production = {"today_m": round(sum((m or 0) for _, m in today_rows)),
-                  "daily_avg_m": (w["shed"] or {}).get("erp_meters_day"),
+                  "daily_avg_m": (w["shed"] or {}).get("erp_meters_day"), "source": prod_src,
                   "top": pr[:3], "bottom": list(reversed(pr))[:3]}
 
     # Beams: looms finishing within warn_days, with backup readiness (ready / similar-ends / running over / none).
@@ -962,11 +980,14 @@ def floor_payload(con, cfg, as_of=None):
                       "backup": backup})
     beams.sort(key=lambda r: r["days"])
 
-    # Store: items out of stock or below minimum, by QUANTITY only (never a value).
+    # Store: items out of stock or below minimum, by QUANTITY only (never a value). Resolve the item's name from the
+    # item master so a bare code (e.g. "160010206") shows as its name; fall back to the code only when none exists.
+    itemnames = {c: n for c, n in con.execute("SELECT item_code, item_name FROM items WHERE item_name IS NOT NULL AND TRIM(item_name) <> ''")}
     store = []
     for r in _status_rows(con, as_of, int(cfg["reports"]["tracked_issue_days"])):
         if r["status"] in ("OUT OF STOCK", "LOW STOCK"):
-            store.append({"item": r["item_name"], "status": r["status"], "unit": r["unit"],
+            name = itemnames.get(r["item_code"]) or (r["item_name"] if r["item_name"] and str(r["item_name"]) != str(r["item_code"]) else None) or r["item_code"]
+            store.append({"item": name, "status": r["status"], "unit": r["unit"],
                           "stock": round(r["stock"], 2), "avg_month": round(r["avg_month"], 1)})
     store.sort(key=lambda r: (r["status"] != "OUT OF STOCK", r["stock"]))
 
