@@ -57,6 +57,19 @@ NAMES = list(REPORTS)
 # reports that take a from/to window (builder signature (con, cfg, d0, d1)); everything else takes a single as-of day.
 RANGE = {"unbalanced", "store-expense", "issue-slips", "store-returns", "loom-consumption", "weft-consumption"}
 
+# item AR-3: the broad section each report belongs to, for grouping it on a tab (e.g. the Weaving tab's reports card).
+# Reports not listed here have section "" and appear only in the full Reports tab. Kept generic - no mill specifics.
+SECTIONS = {
+    "production": "weaving", "value": "weaving", "contracts": "weaving",
+    "beams": "beams", "weekly-beams": "beams", "sizers": "beams", "empty-beams": "beams",
+    "sizer-ledger": "sizing", "sized-closing": "sizing", "weft-consumption": "sizing",
+}
+
+
+def section_of(name):
+    """The broad section a report belongs to ("weaving"/"beams"/"sizing"/...), or "" when it is not grouped."""
+    return SECTIONS.get(name, "")
+
 
 def build(con, cfg, name, day=None, d0=None, d1=None):
     """The Report for one name. A range report uses d0/d1 (To defaults to today, From to a year before). Every other

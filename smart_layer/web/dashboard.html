@@ -500,16 +500,15 @@
 
   <nav class="tabs" id="tabs">
     <button data-tab="overview" aria-selected="true">Overview</button>
-    <button data-tab="weaving">Weaving</button>
-    <button data-tab="scoreboard">Scoreboard</button>
+    <button data-tab="finance">Finance</button>
     <button data-tab="store">Store Room</button>
+    <button data-tab="weaving">Weaving</button>
     <button data-tab="purchasing" id="tab-purchasing" style="display:none">Purchasing</button>
     <button data-tab="yf">Yarn &amp; Fabric</button>
-    <button data-tab="finance">Finance</button>
-    <button data-tab="payroll">Payroll</button>
     <button data-tab="gate">Gate Passes</button>
     <button data-tab="edits" id="tab-edits" style="display:none">Edits</button>
     <button data-tab="reports">Reports</button>
+    <button data-tab="payroll">Payroll</button>
   </nav>
 
   <!-- OVERVIEW -->
@@ -541,67 +540,98 @@
   </section>
 
   <!-- WEAVING -->
+  <!-- WEAVING + SCOREBOARD merged (item AR): one tab, a segmented ERP | Scoreboard | Compare toggle -->
   <section class="pane" data-pane="weaving" hidden>
     <div class="asof" id="wv-asof"></div>
+    <div class="subtabs" id="wv-view" style="margin-bottom:12px">
+      <button data-v="erp" aria-selected="true">ERP</button>
+      <button data-v="scb" aria-selected="false">Scoreboard</button>
+      <button data-v="cmp" aria-selected="false">Compare</button>
+    </div>
+
     <div class="grid g5" id="wv-tiles" style="margin-bottom:16px"></div>
-    <div class="card">
-      <div class="hd"><h3>Looms — efficiency, last 30 days</h3><span class="count" id="wv-floor-note"></span><span class="spacer" style="flex:1"></span><span id="wv-src-toggle" class="subtabs" style="margin:0"></span></div>
-      <div class="pad">
-        <div class="legend2" style="margin:0 4px 12px" id="wv-legend"></div>
-        <div class="floor" id="wv-floor"></div>
+
+    <!-- loom floor: shown in ERP and Scoreboard views; its source follows the main toggle (folds in #wv-src-toggle) -->
+    <div id="wv-floorwrap">
+      <div class="card">
+        <div class="hd"><h3 id="wv-floor-title">Looms — efficiency, last 30 days</h3><span class="count" id="wv-floor-note"></span></div>
+        <div class="pad">
+          <div class="legend2" style="margin:0 4px 12px" id="wv-legend"></div>
+          <div class="floor" id="wv-floor"></div>
+        </div>
       </div>
     </div>
-    <div class="card" id="wv-cmp-card"><div class="hd"><h3>Last 30 days — ERP vs scoreboard</h3><span class="count">whole shed average</span></div>
-      <div class="pad"><div class="cmp2" id="wv-cmp"></div></div></div>
-    <div class="cols">
-      <div class="card" id="wv-trend-card"><div class="hd"><h3>Scoreboard vs ERP efficiency</h3><span class="count">last 30 days</span></div><div class="cwrap"><canvas id="wv1"></canvas></div></div>
+
+    <!-- ERP view: tiles (above) + floor + grade chart + loom-by-loom + beams -->
+    <div id="wv-erpblocks">
       <div class="card"><div class="hd"><h3>Monthly production by grade</h3><span class="count">ERP · A / B / Rejection · last 12 months</span></div><div class="cwrap cwrap-scroll"><div class="cinner"><canvas id="wv2"></canvas></div></div></div>
-    </div>
-    <div class="card"><div class="hd"><h3>Loom by loom</h3><span class="count" id="wv-loomcount"></span></div><div class="tscroll"><table id="wv-looms"></table></div></div>
+      <div class="card"><div class="hd"><h3>Loom by loom</h3><span class="count" id="wv-loomcount"></span></div><div class="tscroll"><table id="wv-looms"></table></div></div>
 
-    <div class="sec" style="margin-top:8px">Beams</div>
-    <div class="grid g5" id="wv-beamstock" style="margin-bottom:8px"></div>
-    <div id="wv-weftcheck" style="margin-bottom:16px"></div>
-    <div class="card"><div class="hd"><h3>Beams on looms</h3><span class="count">fabric still to come · days left · backup ready?</span>
-        <div class="tools" style="margin:0"><a class="btn ghost" href="api/report?name=beams&fmt=pdf">⤓ On looms</a> <a class="btn ghost" href="api/report?name=sizers&fmt=pdf">⤓ At sizers</a></div></div>
-      <div class="tscroll"><table id="wv-beams"></table></div></div>
-  </section>
-
-  <!-- SCOREBOARD (items 29 + 30a) -->
-  <section class="pane" data-pane="scoreboard" hidden>
-    <div class="subtabs" id="scb-sub">
-      <button data-v="live" aria-selected="true">Live &amp; by date</button>
-      <button data-v="range">By date range</button>
-      <button data-v="compare">Compare dates</button>
+      <div class="sec" style="margin-top:8px">Beams</div>
+      <div class="grid g5" id="wv-beamstock" style="margin-bottom:8px"></div>
+      <div id="wv-weftcheck" style="margin-bottom:16px"></div>
+      <div class="card"><div class="hd"><h3>Beams on looms</h3><span class="count">fabric still to come · days left · backup ready?</span>
+          <div class="tools" style="margin:0"><a class="btn ghost" href="api/report?name=beams&fmt=pdf">⤓ On looms</a> <a class="btn ghost" href="api/report?name=sizers&fmt=pdf">⤓ At sizers</a></div></div>
+        <div class="tscroll"><table id="wv-beams"></table></div></div>
     </div>
 
-    <div id="scb-live">
-      <div class="grid g4" id="scb-live-tiles" style="margin-bottom:14px"></div>
-      <div class="card" id="scb-sensor-live-card" style="margin-bottom:16px" hidden><div class="hd"><h3>Sensor timings — running shift</h3><span class="count" id="scb-sensor-live-note"></span></div><div class="pad" id="scb-sensor-live"></div></div>
-      <div class="tools"><label class="fld">Date <input type="date" id="scb-date"></label><span class="count" id="scb-date-note"></span></div>
-      <div class="grid g4" id="scb-date-tiles" style="margin-bottom:12px"></div>
-      <div id="scb-date-out"></div>
-      <div class="card" id="scb-sensor-card" style="margin-top:14px" hidden><div class="hd"><h3>Sensor duplicate-timings (day &amp; night)</h3></div><div class="pad" id="scb-sensor"></div></div>
-    </div>
-
-    <div id="scb-range" hidden>
-      <div class="tools">
-        <label class="fld">From <input type="date" id="scb-from"></label>
-        <label class="fld">To <input type="date" id="scb-to"></label>
-        <button class="btn" id="scb-range-go">Show</button>
-        <a class="btn ghost" id="scb-range-pdf">⤓ PDF</a>
-        <a class="btn ghost" id="scb-range-csv">⤓ CSV</a>
+    <!-- Scoreboard view: the floor (above, in scoreboard mode) + Live & by date / By date range -->
+    <div id="wv-scb" hidden>
+      <div class="subtabs" id="scb-sub">
+        <button data-v="live" aria-selected="true">Live &amp; by date</button>
+        <button data-v="range">By date range</button>
       </div>
-      <div class="grid g4" id="scb-range-tiles" style="margin-bottom:12px"></div>
-      <div id="scb-range-out"></div>
-      <div class="rep-sum" id="scb-range-msg"></div>
+      <div id="scb-live">
+        <div class="grid g4" id="scb-live-tiles" style="margin-bottom:14px"></div>
+        <div class="card" id="scb-sensor-live-card" style="margin-bottom:16px" hidden><div class="hd"><h3>Sensor timings — running shift</h3><span class="count" id="scb-sensor-live-note"></span></div><div class="pad" id="scb-sensor-live"></div></div>
+        <div class="tools"><label class="fld">Date <input type="date" id="scb-date"></label><span class="count" id="scb-date-note"></span></div>
+        <div class="grid g4" id="scb-date-tiles" style="margin-bottom:12px"></div>
+        <div id="scb-date-out"></div>
+        <div class="card" id="scb-sensor-card" style="margin-top:14px" hidden><div class="hd"><h3>Sensor duplicate-timings (day &amp; night)</h3></div><div class="pad" id="scb-sensor"></div></div>
+      </div>
+      <div id="scb-range" hidden>
+        <div class="tools">
+          <label class="fld">From <input type="date" id="scb-from"></label>
+          <label class="fld">To <input type="date" id="scb-to"></label>
+          <button class="btn" id="scb-range-go">Show</button>
+          <a class="btn ghost" id="scb-range-pdf">⤓ PDF</a>
+          <a class="btn ghost" id="scb-range-csv">⤓ CSV</a>
+        </div>
+        <div class="grid g4" id="scb-range-tiles" style="margin-bottom:12px"></div>
+        <div id="scb-range-out"></div>
+        <div class="rep-sum" id="scb-range-msg"></div>
+      </div>
     </div>
 
-    <div id="scb-compare" hidden>
-      <div class="rep-sum">Tick dates to line up their shed ERP vs scoreboard efficiency.</div>
-      <div class="card"><div class="hd"><h3>Last 30 days</h3><span class="count" id="scb-cmp-note"></span></div>
-        <div class="pad"><div id="scb-cmp-dates" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
-          <div class="tscroll" id="scb-cmp-out"></div></div></div>
+    <!-- Compare view: ONE section replacing the three old duplicates (shed-avg card + 30-day trend chart + tick dates) -->
+    <div id="wv-cmpview" hidden>
+      <div class="card" id="wv-cmp-card"><div class="hd"><h3>Last 30 days — ERP vs scoreboard</h3><span class="count">whole shed average</span></div>
+        <div class="pad"><div class="cmp2" id="wv-cmp"></div></div></div>
+      <div class="card" id="wv-trend-card"><div class="hd"><h3>Scoreboard vs ERP efficiency</h3><span class="count">last 30 days</span></div><div class="cwrap"><canvas id="wv1"></canvas></div></div>
+      <div id="scb-compare">
+        <div class="rep-sum">Tick dates to line up their shed ERP vs scoreboard efficiency.</div>
+        <div class="card"><div class="hd"><h3>Last 30 days</h3><span class="count" id="scb-cmp-note"></span></div>
+          <div class="pad"><div id="scb-cmp-dates" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
+            <div class="tscroll" id="scb-cmp-out"></div></div></div>
+      </div>
+    </div>
+
+    <!-- item AR-3: Weaving reports (all three views), reusing the Reports pane machinery, filtered to weaving sections -->
+    <div class="card" id="wv-reports" style="margin-top:14px">
+      <div class="hd"><h3>Weaving reports</h3><span class="count">looms · beams · sizing · scoreboard</span></div>
+      <div class="pad">
+        <div class="tools" style="margin:0 0 8px;flex-wrap:wrap">
+          <label class="fld">Report <select id="wvr-name"></select></label>
+          <label class="fld" id="wvr-fromwrap">From <input type="date" id="wvr-from"></label>
+          <label class="fld">To <input type="date" id="wvr-to"></label>
+          <button class="btn" id="wvr-view">View</button>
+          <a class="btn ghost" id="wvr-pdf">⤓ PDF</a>
+          <a class="btn ghost" id="wvr-csv">⤓ CSV</a>
+          <button class="btn ghost" id="wvr-print">⤓ Print</button>
+        </div>
+        <div class="rep-sum" id="wvr-msg"></div>
+        <div id="wvr-out"></div>
+      </div>
     </div>
   </section>
 
@@ -794,7 +824,10 @@ function table(cols, rows, nums){
 }
 let D = null;
 var activeChip = null, curLedger = null, curLedgerData = null;
-var wvSrc = "erp";   // weaving: show ERP efficiency by default; scoreboard only when toggled (averages only - the two post on different cadences)
+var wvSrc = "erp";   // weaving floor source: follows the main ERP|Scoreboard|Compare toggle (item AR)
+// item AR: the Weaving tab's view (erp | scb | cmp), remembered per device; defaults to ERP
+var wvView = (function(){ try{ return localStorage.getItem("sl-wvview") || "erp"; }catch(e){ return "erp"; } })();
+var wvInited = false;
 var attOpen = false; // needs-attention starts collapsed so it never covers the page
 
 /* ---------- theme: Auto (sunrise/sunset) / Light / Dark, remembered per device + per login ---------- */
@@ -1592,6 +1625,65 @@ function renderLoomTable(){
   $("#wv-loomcount").textContent = (w.looms||[]).length + " looms · 30-day & this month · tap a header to sort";
   $("#wv-looms").outerHTML = `<table id="wv-looms" class="stickyloom">${head}<tbody>${body}</tbody></table>`;
 }
+// item AR: wire the Weaving view toggle once (on the tab's first open) and apply the remembered view
+function wvInit(){
+  if(wvInited) return; wvInited=true;
+  $("#wv-view").querySelectorAll("button").forEach(b=>b.onclick=()=>wvSetView(b.dataset.v));
+  initWvReports();                                   // AR-3: fill the Weaving reports card's menu
+  wvSetView(wvView);
+}
+function wvSetView(v){
+  var hasScb = !!(D&&D.weaving&&D.weaving.scoreboard_available);
+  if(v!=="erp" && !hasScb) v="erp";                  // no scoreboard -> ERP only
+  wvView=v;
+  try{ localStorage.setItem("sl-wvview", v); }catch(e){}
+  $("#wv-view").querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", b.dataset.v===v));
+  $("#wv-tiles").hidden      = v!=="erp";
+  $("#wv-floorwrap").hidden  = v==="cmp";            // floor shown in ERP + Scoreboard views
+  $("#wv-erpblocks").hidden  = v!=="erp";
+  $("#wv-scb").hidden        = v!=="scb";
+  $("#wv-cmpview").hidden     = v!=="cmp";
+  wvSrc = (v==="scb") ? "scb" : "erp";               // the floor source follows the toggle
+  if(D) renderWeaving();                              // re-render the floor/tiles for the chosen source (D is a module let, not window.D)
+  if(v==="scb") initScb();                            // lazy-load the live scoreboard
+  if(v==="cmp" && !STATIC_DATA) loadScbCompare();     // the merged Compare view
+  setTimeout(()=>Object.values(charts).forEach(ch=>ch.resize()),40);
+}
+// item AR-3: the Weaving reports card reuses the Reports pane's machinery, filtered to weaving sections
+var wvrRange={}, wvrInited=false;
+async function initWvReports(){
+  if(wvrInited) return; wvrInited=true;
+  if(STATIC_DATA){ var c=$("#wv-reports"); if(c) c.hidden=true; return; }
+  var keep={weaving:1,looms:1,beams:1,sizing:1,scoreboard:1};
+  try{
+    var j=await (await fetch("api/reports")).json();
+    var list=(j.reports||[]).filter(r=>keep[r.section]);
+    wvrRange={}; list.forEach(r=>wvrRange[r.name]=!!r.range);
+    $("#wvr-name").innerHTML = list.map(r=>`<option value="${esc(r.name)}">${esc(r.label)}</option>`).join("");
+  }catch(e){}
+  var syncFrom=()=>{ var on=!!wvrRange[$("#wvr-name").value], el=$("#wvr-from"), lbl=$("#wvr-fromwrap");
+    if(el) el.disabled=!on; if(lbl){ lbl.style.opacity=on?"":".45"; lbl.title=on?"":"From applies to range reports only"; } };
+  $("#wvr-name").onchange=syncFrom; syncFrom();
+  $("#wvr-view").onclick=loadWvReport;
+  $("#wvr-pdf").onclick=()=>{ location.href=wvrUrl("pdf"); };
+  $("#wvr-csv").onclick=()=>{ location.href=wvrUrl("csv"); };
+  $("#wvr-print").onclick=()=>window.print();
+  ["#wvr-from","#wvr-to"].forEach(s=>{ var el=$(s); if(el) el.onchange=()=>{ if($("#wvr-name").value) loadWvReport(); }; });
+}
+function wvrUrl(fmt){
+  var n=$("#wvr-name").value, to=($("#wvr-to")||{}).value, from=(wvrRange[n]?($("#wvr-from")||{}).value:"");
+  return `api/report?name=${encodeURIComponent(n)}&fmt=${fmt}`+(to?`&to=${to}`:"")+(from?`&from=${from}`:"");
+}
+async function loadWvReport(){
+  var n=$("#wvr-name").value; if(!n) return;
+  $("#wvr-msg").textContent="Loading…"; $("#wvr-out").innerHTML="";
+  try{ var r=await fetch(wvrUrl("json")); if(!r.ok){ $("#wvr-msg").textContent="Could not build this report."; return; }
+    var j=await r.json();
+    var nums=j.columns.map((_,i)=>i).filter(i=>j.rows.length && j.rows.every(row=>row[i]===""||/^[-+\d.,%\s]+$/.test(String(row[i]))));
+    $("#wvr-msg").textContent=j.title+(j.summary&&j.summary.length?" — "+j.summary.join("  ·  "):"");
+    $("#wvr-out").innerHTML=table(j.columns, j.rows.map(row=>row.map(c=>statusCell(c))), nums);
+  }catch(e){ $("#wvr-msg").textContent="Could not reach the server."; }
+}
 function renderWeaving(){
   var w=D.weaving||{}, s=w.shed||{};
   var hasScb = !!w.scoreboard_available, useScb = hasScb && wvSrc==="scb";
@@ -1603,12 +1695,13 @@ function renderWeaving(){
     tile("🏅 A-grade", (s.a_grade!=null?s.a_grade+"%":"–"), "first quality · 30 days") +
     tile("📈 Woven / day", num(s.erp_meters_day)+' <span class="cur">m</span>', "30-day avg") +
     tile("🚚 Woven this month", num((D.kpis||{}).woven_month)+' <span class="cur">m</span>', "");
-  // source toggle - ERP by default; scoreboard only on request (its data posts live vs ERP's ~3-day cadence, so only 30-day averages compare)
-  $("#wv-src-toggle").innerHTML = hasScb
-    ? '<button data-s="erp" aria-selected="'+(!useScb)+'">ERP</button><button data-s="scb" aria-selected="'+useScb+'">Scoreboard</button>' : "";
-  $("#wv-src-toggle").querySelectorAll("button").forEach(b=>b.onclick=()=>{wvSrc=b.dataset.s; renderWeaving(); rebuildCharts();});
+  // item AR: the main ERP|Scoreboard|Compare toggle (#wv-view) is the single source switch now - the old per-card
+  // #wv-src-toggle is folded into it. The toggle is shown only when the scoreboard is connected; otherwise the tab
+  // is ERP-only. The floor source (wvSrc) follows the toggle, set in wvSetView.
+  $("#wv-view").hidden = !hasScb;
+  $("#wv-floor-title").textContent = useScb ? "Looms — scoreboard efficiency, last 30 days" : "Looms — efficiency, last 30 days";
   $("#wv-legend").innerHTML = '<span><i style="background:var(--green)"></i>80%+</span><span><i style="background:var(--amber)"></i>70–80%</span><span><i style="background:var(--red)"></i>below 70%</span><span><i style="background:var(--line)"></i>no reading</span>';
-  $("#wv-floor-note").textContent = useScb? "scoreboard efficiency · 30-day avg" : (hasScb? "ERP efficiency · 30-day avg (scoreboard on toggle)" : "ERP efficiency · 30-day avg");
+  $("#wv-floor-note").textContent = useScb? "scoreboard efficiency · 30-day avg" : "ERP efficiency · 30-day avg";
   // floor: 30-day average efficiency per loom, colour-coded. No running/idle/stopped.
   $("#wv-floor").innerHTML = (w.looms||[]).map(function(l){
     var e = useScb && l.scb_eff!=null ? l.scb_eff : l.erp_eff;
@@ -2503,12 +2596,11 @@ function initScb(){
   if(STATIC_DATA){ $("#scb-live-tiles").innerHTML='<p class="muted" style="padding:6px">Open from the server for the live scoreboard.</p>'; return; }
   loadScbLive();
 }
-function scbSetView(v){
+function scbSetView(v){                               // item AR: Scoreboard sub-view is now just Live / Range; Compare moved to the Weaving Compare view
   scbView=v;
   $("#scb-sub").querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", b.dataset.v===v));
-  ["live","range","compare"].forEach(x=>$("#scb-"+x).hidden = x!==v);
+  ["live","range"].forEach(x=>$("#scb-"+x).hidden = x!==v);
   if(v==="range" && !scbEff) loadScbRange();
-  if(v==="compare") loadScbCompare();
 }
 async function loadScbLive(){
   try{
@@ -2951,6 +3043,7 @@ $("#rf-refresh").onclick=loadSavedFiles;
 var curTab="overview";
 var loaded={};
 function setTab(name){
+  if(name==="scoreboard"){ setTab("weaving"); if(window.wvSetView) wvSetView("scb"); return; }   // item AR: the old Scoreboard tab now lives inside Weaving
   curTab=name;
   document.documentElement.setAttribute("data-tab", name);     // item AE: lets a skin give the Overview a roomier header
   document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected", b.dataset.tab===name));
@@ -2963,7 +3056,7 @@ function setTab(name){
     if(name==="yf") loadYF();
     if(name==="payroll"){ initPay(); loadPay(); }
     if(name==="gate") initGate();
-    if(name==="scoreboard") initScb();
+    if(name==="weaving") wvInit();                 // item AR: wire the ERP|Scoreboard|Compare toggle on first open
     if(name==="purchasing") initPur();
     if(name==="edits") initEdits();
     if(name==="reports"){ initReports().then(()=>{ if($("#rep-name").value) loadReportNamed($("#rep-name").value); loadSavedFiles(); }); }
@@ -2972,12 +3065,13 @@ function setTab(name){
 }
 document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 
-const SECTION_TAB={Weaving:"weaving",Looms:"weaving",Beams:"weaving",Yarn:"yf",Store:"store",Finance:"finance",Payroll:"payroll"};
+const SECTION_TAB={Weaving:"weaving",Looms:"weaving",Beams:"weaving",Scoreboard:"weaving",Yarn:"yf",Store:"store",Finance:"finance",Payroll:"payroll"};
 var findTerm="";
 function openFinding(f){
   if(!f) return;
   if(f.meta && f.meta.kind==="sensor"){ openSensorEpisode(f.meta); return; }   // item D: show both looms' stop timeline
   setTab(SECTION_TAB[f.section]||"overview");
+  if(f.section==="Scoreboard" && window.wvSetView) wvSetView("scb");            // item AR: a scoreboard finding opens the Scoreboard view
   var m=((f.title||"")+" "+(f.detail||"")).match(/\b([A-Z][A-Z0-9]*-[A-Z0-9]+|LOOM[-\s]?\w+|\d{5,})\b/);
   findTerm = m ? m[1] : "";
   setTimeout(applyFilter,500); setTimeout(applyFilter,1400);   // tables on some tabs load a moment later

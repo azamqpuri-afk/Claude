@@ -2032,6 +2032,38 @@ def test_vAS_looms_sort_numerically(env):
     assert dnums == sorted(dnums)
 
 
+def test_vAR_scoreboard_merged_into_weaving():
+    # AR: the Scoreboard tab is merged into Weaving behind an ERP|Scoreboard|Compare toggle. The separate tab/pane are
+    # gone, every old element id still exists (nothing dropped), the scoreboard markup lives in the weaving pane, and
+    # no tab button points to a missing pane.
+    import pathlib
+    import re
+    import smart_layer.web as webpkg
+    html = (pathlib.Path(webpkg.__file__).parent / "dashboard.html").read_text(encoding="utf-8")
+    assert 'data-tab="scoreboard"' not in html and 'data-pane="scoreboard"' not in html
+    old_ids = ["wv-asof", "wv-tiles", "wv-floor-note", "wv-legend", "wv-floor", "wv-cmp-card", "wv-cmp",
+               "wv-trend-card", "wv1", "wv2", "wv-loomcount", "wv-looms", "wv-beamstock", "wv-weftcheck", "wv-beams",
+               "scb-sub", "scb-live", "scb-live-tiles", "scb-sensor-live-card", "scb-sensor-live-note", "scb-sensor-live",
+               "scb-date", "scb-date-note", "scb-date-tiles", "scb-date-out", "scb-sensor-card", "scb-sensor",
+               "scb-range", "scb-from", "scb-to", "scb-range-go", "scb-range-pdf", "scb-range-csv", "scb-range-tiles",
+               "scb-range-out", "scb-range-msg", "scb-compare", "scb-cmp-note", "scb-cmp-dates", "scb-cmp-out"]
+    missing = [i for i in old_ids if f'id="{i}"' not in html]
+    assert not missing, f"element ids lost in the AR merge: {missing}"
+    weaving_pane = html.split('data-pane="weaving"', 1)[1].split('data-pane=', 1)[0]
+    for i in ("wv-view", "scb-sub", "scb-live", "scb-range", "scb-compare", "wv-reports"):
+        assert f'id="{i}"' in weaving_pane, f"{i} is not inside the merged weaving pane"
+    tabs = set(re.findall(r'data-tab="([^"]+)"', html))
+    panes = set(re.findall(r'data-pane="([^"]+)"', html))
+    assert tabs <= panes, f"tab buttons with no matching pane: {tabs - panes}"
+
+
+def test_vAR_report_sections():
+    # AR-3: the report registry tags weaving-related reports so the Weaving tab can list them; the API exposes section.
+    from smart_layer import report_registry as rr
+    assert rr.section_of("production") == "weaving" and rr.section_of("beams") == "beams"
+    assert rr.section_of("sized-closing") == "sizing" and rr.section_of("stock") == ""
+
+
 from smart_layer import erp_edits as _edits   # noqa: E402
 
 

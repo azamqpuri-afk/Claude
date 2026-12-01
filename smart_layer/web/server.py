@@ -932,7 +932,8 @@ def get_response(app, path, query, check_licence=True):
     if path == "/api/sync/status":                       # progress of a manual Sync now / Full sync (no data exposed)
         return 200, app.sync_status(), "application/json", {}
     if path == "/api/reports":
-        return 200, {"reports": [{"name": n, "label": label, "range": rng} for n, label, rng in report_registry.menu()]}, "application/json", {}
+        return 200, {"reports": [{"name": n, "label": label, "range": rng, "section": report_registry.section_of(n)}
+                                 for n, label, rng in report_registry.menu()]}, "application/json", {}
     if path == "/api/reports/file":                      # download a saved report file (licensed below via the list block)
         params = {k: _unquote(v) for p in query.split("&") if "=" in p for k, v in [p.split("=", 1)]}
         body = app.report_file(params.get("name", ""))
