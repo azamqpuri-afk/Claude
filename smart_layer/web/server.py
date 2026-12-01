@@ -25,6 +25,7 @@ from .. import store
 from . import data
 
 PAGE = Path(__file__).with_name("dashboard.html")
+FLOOR_PAGE = Path(__file__).with_name("floor.html")      # item AU: the always-on factory-floor display page
 MAX_SESSIONS = 50
 
 ENTITY_LABELS = {
@@ -43,6 +44,11 @@ class App:
     def __init__(self, cfg):
         self.cfg = cfg
         self.password = str(cfg["serve"].get("password") or "")
+        # item AU: the floor display is view-only. Basic-auth users listed in [dashboard] floor_users get the floor
+        # role, and a device token ([floor] token / [dashboard] floor_token) lets a kiosk open the floor with no
+        # password. A floor role may reach ONLY /floor and /api/floor; every other route returns 403.
+        self.floor_users = set(str(u) for u in (cfg["dashboard"].get("floor_users") or []))
+        self.floor_token = str(cfg["floor"].get("token") or cfg["dashboard"].get("floor_token") or "")
         self.sessions = {}
         self.lock = threading.Lock()
         self._syncing = False
@@ -231,6 +237,15 @@ class App:
             h = _rf.cost_headline(con, self.cfg, day)
             rep = _rf.cost_per_metre(con, self.cfg, day)
             return {"headline": h, "columns": rep.columns, "rows": rep.rows, "summary": rep.summary}
+        finally:
+            con.close()
+
+    def floor_data(self):
+        """Item AU: the factory-floor display payload (no finance, no party names)."""
+        from . import data as _data
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return _data.floor_payload(con, self.cfg)
         finally:
             con.close()
 
@@ -925,6 +940,10 @@ def get_response(app, path, query, check_licence=True):
         return 200, PAGE.read_bytes(), "text/html; charset=utf-8", {}
     if path.startswith("/static/"):
         return _static_response(path[len("/static/"):])
+    if path == "/floor":                                 # item AU: the factory-floor display page (view-only)
+        return 200, FLOOR_PAGE.read_bytes(), "text/html; charset=utf-8", {}
+    if path == "/api/floor":                             # item AU: the floor payload - NO finance, NO party names
+        return 200, app.floor_data(), "application/json", {}
     if path == "/api/licence":
         st = licence.status(app.cfg)
         return 200, {"state": st.state, "message": st.message, "allowed": st.allowed,
@@ -1180,6 +1199,39 @@ def handler(app):
                     return False
             return False
 
+        def _cookie(self, name):
+            for part in self.headers.get("Cookie", "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == name:
+                    return v
+            return None
+
+        def _role(self):
+            """Item AU: 'full' (the owner's dashboard) or 'floor' (view-only shed display), or None when unauthorised.
+            A floor device token (query ?floor_token= or the sl_floor cookie) grants the floor role with NO password;
+            a basic-auth user listed in [dashboard] floor_users is floor; any other valid password is a full login."""
+            tok = app.floor_token
+            if tok:
+                qs = self.path.partition("?")[2]
+                q = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
+                if q.get("floor_token") and hmac.compare_digest(_unquote(q["floor_token"]), tok):
+                    return "floor"
+                ck = self._cookie("sl_floor")
+                if ck and hmac.compare_digest(ck, tok):
+                    return "floor"
+            h = self.headers.get("Authorization", "")
+            if h.startswith("Basic "):
+                try:
+                    user, pw = base64.b64decode(h[6:]).decode("utf-8").split(":", 1)
+                except (ValueError, UnicodeDecodeError):
+                    return None
+                if app.password and not hmac.compare_digest(pw, app.password):
+                    return None
+                return "floor" if user in app.floor_users else "full"
+            return "full" if not app.password else None
+
+        _FLOOR_PATHS = ("/floor", "/api/floor")
+
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             raw = body if isinstance(body, bytes) else json.dumps(body, default=str).encode("utf-8")
             self.send_response(code)
@@ -1197,9 +1249,12 @@ def handler(app):
             self.end_headers()
 
         def do_GET(self):
-            if not self._authorised():
+            role = self._role()
+            if role is None:
                 return self._deny()
             path, _, query = self.path.partition("?")
+            if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
+                return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
             self._emit(*get_response(app, path, query))
 
         def _emit(self, code, body, ctype, headers):
@@ -1263,8 +1318,11 @@ def handler(app):
             self.wfile.write(body)
 
         def do_POST(self):
-            if not self._authorised():
+            role = self._role()
+            if role is None:
                 return self._deny()
+            if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
+                return self._send(403, {"error": "floor display is view-only"})
             if self.path == "/api/licence":                 # install a new licence (dashboard password required)
                 from .. import licence
                 n = min(int(self.headers.get("Content-Length", 0)), 20000)

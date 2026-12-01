@@ -889,6 +889,74 @@ def test_server_requires_password(env):
         cfg.data["serve"] = {}
 
 
+def test_vAU_floor_payload_has_no_money_or_names(env):
+    # AU: the floor display payload must carry NO money, NO finance/amount fields, and NO party/customer/supplier
+    # names - it is shown on an open shed monitor. Needs-attention is limited to the floor-safe sections.
+    import json
+    import re
+    from smart_layer.web import data as _wdata
+    cfg, con = env
+    p = _wdata.floor_payload(con, cfg, END)
+    blob = json.dumps(p, default=str)
+    assert not re.search(r'(Rs|PKR|₨|US\$|\$)\s*[\d,]', blob)       # no money string anywhere
+
+    def all_keys(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                yield k
+                yield from all_keys(v)
+        elif isinstance(o, list):
+            for v in o:
+                yield from all_keys(v)
+    bad = {"amount", "rs", "cost", "price", "value", "sales", "payable", "receivable", "cash", "bank", "salary", "wage", "rate"}
+    assert not ({k.lower() for k in all_keys(p)} & bad), "a finance field leaked into the floor payload"
+
+    parties = [r[0] for r in con.execute("SELECT party_name FROM parties WHERE party_name IS NOT NULL")]
+    leaks = [x for x in parties if x and len(x) > 3 and x in blob]
+    assert not leaks, f"party names leaked onto the floor: {leaks[:3]}"
+    for k in ("mill", "looms", "production", "beams", "store", "gate", "attention", "sections"):
+        assert k in p
+    assert all(a["section"] in {"Weaving", "Looms", "Beams", "Store"} for a in p["attention"])
+
+
+def test_vAU_floor_role_is_view_only(env):
+    # AU: a floor login (device token OR a [dashboard] floor_users basic-auth user) reaches ONLY /floor and /api/floor;
+    # every other route is 403, and it can never POST. A full login still reaches everything.
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "dashboard", "floor")}
+    cfg.data["serve"] = {"password": "s3cret-pass"}
+    cfg.data["floor"] = {"token": "FLOOR-TOKEN-123"}
+    cfg.data["dashboard"] = {**(cfg.data.get("dashboard") or {}), "floor_users": ["shed"]}
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_server.handler(web_server.App(cfg)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def code(path, headers=None, data=None):
+        try:
+            req = urllib.request.Request(url + path, headers=headers or {}, data=data)
+            return urllib.request.urlopen(req).getcode()
+        except urllib.error.HTTPError as e:
+            return e.code
+    shed = {"Authorization": "Basic " + base64.b64encode(b"shed:s3cret-pass").decode()}
+    owner = {"Authorization": "Basic " + base64.b64encode(b"owner:s3cret-pass").decode()}
+    try:
+        assert code("/api/floor?floor_token=FLOOR-TOKEN-123") == 200
+        assert code("/floor?floor_token=FLOOR-TOKEN-123") == 200
+        assert code("/api/data?floor_token=FLOOR-TOKEN-123") == 403
+        assert code("/api/floor", shed) == 200
+        assert code("/api/data", shed) == 403
+        assert code("/api/ack", {**shed, "Content-Type": "application/json"}, b"{}") == 403   # floor can never POST
+        assert code("/api/data", owner) == 200
+        assert code("/api/floor", owner) == 200
+    finally:
+        httpd.shutdown()
+        for k, v in saved.items():
+            if v is None:
+                cfg.data.pop(k, None)
+            else:
+                cfg.data[k] = v
+
+
 def test_urgent_alerts_are_a_subset_and_pushed_once(env):
     cfg, con = env
     store.set_state(con, "audit_pushed", [])

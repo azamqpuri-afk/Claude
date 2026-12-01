@@ -906,6 +906,97 @@ def _sync_health(con, cfg):
             "stale": bool(live_stale or daily_stale)}
 
 
+def floor_payload(con, cfg, as_of=None):
+    """Item AU: the always-on factory FLOOR display payload. It deliberately carries NO finance (no money, cost,
+    sales, payroll) and NO party/customer/supplier names - it is shown on a shed monitor anyone can see. Sections can
+    be turned off per mill in [floor]. The mill's OWN name is allowed (it is not a party)."""
+    import re as _re
+    as_of = as_of or date.today()
+    d = as_of.isoformat()
+    fcfg = cfg["floor"]
+    sect = fcfg.get("sections") or {}
+
+    def on(name):
+        return sect.get(name, True) is not False          # every section on unless explicitly set false
+
+    w = _weaving(con, cfg, as_of)
+    scb = _scb_today(con, cfg)
+    health = _sync_health(con, cfg)
+
+    # Looms: the floor map coloured by 30-day average efficiency (scoreboard where live, else ERP), plus the looms
+    # currently stopped and how long since (from the sensor stop log), and the running-shift efficiency.
+    looms = [{"loom": l["loom"], "loom_no": l["loom_no"],
+              "eff": (l["scb_eff"] if (scb.get("scb_live") and l.get("scb_eff") is not None) else l["erp_eff"]),
+              "erp_eff": l["erp_eff"], "scb_eff": l.get("scb_eff")} for l in w["looms"]]
+    stopped = []
+    try:
+        names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+        for code, since in con.execute("""SELECT loom_code, MAX(stop_time) FROM loom_stops
+                                          WHERE restart_time IS NULL GROUP BY loom_code"""):
+            stopped.append({"loom": names.get(code, code), "loom_no": _loom_num(code), "since": str(since)[:16]})
+        stopped.sort(key=lambda r: (r["since"] or ""))
+    except Exception:
+        stopped = []
+
+    # Production today: metres so far vs the 30-day daily average, and the top / bottom 3 looms.
+    today_rows = con.execute("""SELECT COALESCE(l.loom_name, p.loom_code), SUM(p.meters)
+                                FROM loom_production p LEFT JOIN looms l ON l.loom_code = p.loom_code
+                                WHERE p.prod_date = ? GROUP BY p.loom_code""", (d,)).fetchall()
+    pr = sorted(({"loom": n, "meters": round(m or 0)} for n, m in today_rows), key=lambda r: -r["meters"])
+    production = {"today_m": round(sum((m or 0) for _, m in today_rows)),
+                  "daily_avg_m": (w["shed"] or {}).get("erp_meters_day"),
+                  "top": pr[:3], "bottom": list(reversed(pr))[:3]}
+
+    # Beams: looms finishing within warn_days, with backup readiness (ready / similar-ends / running over / none).
+    bt = beams_mod.settings(cfg)
+    warn = float(bt["warn_days"])
+    quality = {c: q for c, q in con.execute("SELECT contract_no, quality FROM contracts")}
+    beams = []
+    for r in beams_mod.beams_on_looms(con, cfg, as_of):
+        days = r["days"]
+        if days is None or days > warn:
+            continue
+        backup = "ready" if r.get("backup") else ("similar" if r.get("similar") else ("over" if r.get("over") else "none"))
+        beams.append({"loom": r["loom_name"], "beam": r["beam"], "quality": quality.get(r["contract"]),
+                      "days": round(days, 1), "to_come": (round(r["to_come"]) if r["to_come"] is not None else None),
+                      "backup": backup})
+    beams.sort(key=lambda r: r["days"])
+
+    # Store: items out of stock or below minimum, by QUANTITY only (never a value).
+    store = []
+    for r in _status_rows(con, as_of, int(cfg["reports"]["tracked_issue_days"])):
+        if r["status"] in ("OUT OF STOCK", "LOW STOCK"):
+            store.append({"item": r["item_name"], "status": r["status"], "unit": r["unit"],
+                          "stock": round(r["stock"], 2), "avg_month": round(r["avg_month"], 1)})
+    store.sort(key=lambda r: (r["status"] != "OUT OF STOCK", r["stock"]))
+
+    # Gate / dispatch: counts only today, no names.
+    gate = {"gatepass_in": int(_one(con, "SELECT COUNT(DISTINCT gatepass_id) FROM gate_passes WHERE gp_date = ? AND direction = 'in'", d) or 0),
+            "gatepass_out": int(_one(con, "SELECT COUNT(DISTINCT gatepass_id) FROM gate_passes WHERE gp_date = ? AND direction = 'out'", d) or 0),
+            "dispatch_out": int(_one(con, "SELECT COUNT(*) FROM fabric_dispatches WHERE dispatch_date = ? AND direction = 'out'", d) or 0)}
+
+    # Folding slot (future feed): shown as not connected until a folding source exists.
+    folding = {"available": False}
+
+    # Needs attention: ONLY Weaving / Looms / Beams / Store, and with any money text scrubbed out for safety.
+    keep = {"Weaving", "Looms", "Beams", "Store"}
+    money = _re.compile(r"(Rs|PKR|₨|US\$|\$)\s*[\d,]", _re.I)
+    a = audit.run(con, cfg, as_of)
+    attention = [{"severity": f.severity, "section": f.section, "title": f.title}
+                 for f in sorted(a.findings, key=lambda f: (f.severity, f.section))
+                 if f.section in keep and f.severity in ("ACTION", "CONFIRMED", "WATCH")
+                 and not money.search((f.title or "") + " " + (f.detail or ""))][:12]
+
+    return {"mill": cfg["company"]["name"], "as_of": d, "refresh_seconds": int(fcfg.get("refresh_seconds", 60)),
+            "theme_default": "dark", "last_sync": (health.get("live_at") or health.get("daily_at")),
+            "stale": bool(health.get("stale")), "scoreboard_available": w["scoreboard_available"],
+            "sections": {k: on(k) for k in ("looms", "production", "beams", "store", "gate", "folding", "attention")},
+            "shift": {"eff": scb.get("scb_eff_today"), "live": bool(scb.get("scb_live")), "shift": scb.get("scb_shift"),
+                      "from": scb.get("scb_shift_from"), "updated": scb.get("scb_updated")},
+            "looms": looms, "stopped": stopped, "production": production, "beams": beams, "store": store,
+            "gate": gate, "folding": folding, "attention": attention}
+
+
 def _beam_stock(con, cfg, as_of=None):
     """Counts of beams by where they are now - for the Weaving tab's beam-stock panel.
     on_loom / sized_waiting come from the beam snapshot. 'at sizer' is read from the ERP's own empty-beam-stock

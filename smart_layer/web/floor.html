@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Layer — Floor Display</title>
+<style>
+  /* item AU: an always-on factory-floor monitor. Dark by default, large type, one screen (no scroll) at 1080p,
+     1366–1920 wide. No finance, no names - the /api/floor payload carries none. */
+  :root{
+    --bg:#0b1020; --panel:#121a30; --panel2:#0f1627; --line:#26324f; --ink:#eaf0ff; --muted:#9fb0d0;
+    --good:#1db954; --warn:#f5a623; --crit:#ef4444; --blue:#4c8dff; --teal:#19c3b2; --chip:#1b2742;
+  }
+  :root[data-theme="light"]{
+    --bg:#f4f6fb; --panel:#fff; --panel2:#eef2fa; --line:#dce3f0; --ink:#0c1530; --muted:#5a6b8c; --chip:#2b3a5c;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+  body{display:flex;flex-direction:column;padding:14px 16px;gap:12px}
+  header{display:flex;align-items:center;gap:16px;flex:0 0 auto}
+  header .mill{font-size:30px;font-weight:800;letter-spacing:.2px}
+  header .sub{color:var(--muted);font-size:15px}
+  header .clock{margin-left:auto;font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+  header .sync{font-size:14px;color:var(--muted)}
+  header .sync.stale{color:var(--warn)}
+  .grid{flex:1 1 auto;display:grid;grid-template-columns:1.55fr 1fr 1fr;grid-template-rows:auto auto 1fr;gap:12px;min-height:0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .card h2{margin:0 0 8px;font-size:15px;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);font-weight:700;display:flex;align-items:center;gap:8px}
+  .card h2 .r{margin-left:auto;color:var(--ink);font-weight:800;text-transform:none;letter-spacing:0}
+  /* looms floor */
+  #looms{grid-column:1;grid-row:1 / span 3}
+  .floor{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:7px;overflow:auto}
+  .loom{border-radius:10px;padding:7px 8px;background:var(--chip);border:1px solid transparent;min-height:58px}
+  .loom .nm{font-size:12px;color:#fff;opacity:.92;font-weight:700}
+  .loom .ef{font-size:23px;font-weight:800;line-height:1.05;color:#fff}
+  .loom .er{font-size:11px;color:#fff;opacity:.85}
+  .loom.good{background:#12502c} .loom.warn{background:#6b4a11} .loom.crit{background:#5c1c1c}
+  .loom.old{background:#1b2742;border-color:var(--line)} .loom.old .ef,.loom.old .nm,.loom.old .er{color:var(--muted)}
+  .loom.stop{outline:3px solid var(--crit);outline-offset:-1px}
+  .shiftbar{display:flex;gap:16px;align-items:baseline;margin-bottom:8px;flex-wrap:wrap}
+  .shiftbar b{font-size:30px;font-weight:800} .shiftbar span{color:var(--muted);font-size:14px}
+  /* generic stat rows */
+  .big{font-size:40px;font-weight:800;line-height:1}
+  .unit{font-size:16px;color:var(--muted);font-weight:600}
+  .rows{overflow:auto}
+  .row{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:16px}
+  .row:last-child{border-bottom:0}
+  .row .k{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .v{font-weight:800;font-variant-numeric:tabular-nums}
+  .tag{font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px}
+  .tag.ok{background:#12502c;color:#9ff0b9} .tag.sim{background:#1f3350;color:#bcd4ff}
+  .tag.no{background:#5c1c1c;color:#ffc9c9} .tag.over{background:#3a2f12;color:#ffe29a}
+  .tag.out{background:#5c1c1c;color:#ffc9c9} .tag.low{background:#6b4a11;color:#ffe29a}
+  .muted{color:var(--muted)} .ctr{display:flex;gap:18px;flex-wrap:wrap}
+  .ctr .cell{text-align:center} .ctr .cell .n{font-size:34px;font-weight:800} .ctr .cell .l{font-size:13px;color:var(--muted)}
+  .sev{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
+  .sev.ACTION{background:var(--crit)} .sev.CONFIRMED{background:#c084fc} .sev.WATCH{background:var(--warn)}
+  .topbot{display:flex;gap:14px}.topbot>div{flex:1;min-width:0}
+  .topbot h3{margin:4px 0;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  /* reconnecting overlay */
+  #off{position:fixed;inset:0;background:rgba(6,10,22,.92);display:none;align-items:center;justify-content:center;flex-direction:column;gap:14px;z-index:9}
+  #off.on{display:flex}
+  #off .dot{width:54px;height:54px;border:5px solid var(--line);border-top-color:var(--blue);border-radius:50%;animation:sp 1s linear infinite}
+  #off .t{font-size:24px;font-weight:700} #off .s{color:var(--muted)}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  @media (max-width:1500px){ .grid{grid-template-columns:1.4fr 1fr} #looms{grid-row:1 / span 4} }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="mill" id="mill">Smart Layer</div>
+      <div class="sub">Factory floor · live</div>
+    </div>
+    <div style="text-align:right">
+      <div class="clock" id="clock">--:--</div>
+      <div class="sync" id="sync"></div>
+    </div>
+  </header>
+
+  <div class="grid">
+    <section class="card" id="looms">
+      <h2>Looms <span class="r" id="loom-head"></span></h2>
+      <div class="shiftbar" id="shiftbar"></div>
+      <div class="floor" id="floor"></div>
+    </section>
+
+    <section class="card" id="c-prod">
+      <h2>Production today <span class="r" id="prod-head"></span></h2>
+      <div class="big" id="prod-big">—</div>
+      <div class="unit" id="prod-sub"></div>
+      <div class="topbot" style="margin-top:10px">
+        <div><h3>Top looms</h3><div id="prod-top" class="rows"></div></div>
+        <div><h3>Lowest</h3><div id="prod-bot" class="rows"></div></div>
+      </div>
+    </section>
+
+    <section class="card" id="c-beams">
+      <h2>Beams finishing <span class="r" id="beams-head"></span></h2>
+      <div class="rows" id="beams"></div>
+    </section>
+
+    <section class="card" id="c-store">
+      <h2>Store — out / low <span class="r" id="store-head"></span></h2>
+      <div class="rows" id="store"></div>
+    </section>
+
+    <section class="card" id="c-gate">
+      <h2>Gate &amp; dispatch — today</h2>
+      <div class="ctr" id="gate" style="margin-top:6px"></div>
+      <h2 style="margin-top:12px">Folding — today</h2>
+      <div class="ctr" id="folding" style="margin-top:6px"></div>
+    </section>
+
+    <section class="card" id="c-att">
+      <h2>Needs attention <span class="r" id="att-head"></span></h2>
+      <div class="rows" id="att"></div>
+    </section>
+  </div>
+
+  <div id="off"><div class="dot"></div><div class="t">Reconnecting…</div><div class="s" id="off-s">waiting for the mill server</div></div>
+
+<script>
+(function(){
+  "use strict";
+  var $=function(s){return document.querySelector(s);};
+  function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
+  function num(n){ return (n==null||isNaN(n))?"—":Math.round(n).toLocaleString(); }
+
+  // item AU: remember this device's floor token in a long-lived cookie, so the kiosk reopens without the token in the URL
+  (function(){
+    var m=location.search.match(/[?&]floor_token=([^&]+)/);
+    if(m){ try{ document.cookie="sl_floor="+m[1]+"; max-age=31536000; path=/; SameSite=Lax"; }catch(e){}
+      history.replaceState(null,"",location.pathname); }
+    var t=location.search.match(/[?&]theme=(light|dark)/); if(t) document.documentElement.setAttribute("data-theme",t[1]);
+  })();
+
+  function clock(){
+    var d=new Date(), p=function(x){return (x<10?"0":"")+x;};
+    $("#clock").textContent=p(d.getHours())+":"+p(d.getMinutes());
+  }
+  setInterval(clock,1000); clock();
+
+  var REFRESH=60000, failed=0;
+  function setOff(on,msg){ $("#off").classList.toggle("on",on); if(msg) $("#off-s").textContent=msg; }
+
+  function loomCls(e){ return e==null?"old":(e>=80?"good":e>=70?"warn":"crit"); }
+
+  function render(D){
+    $("#mill").textContent = D.mill || "Smart Layer";
+    REFRESH = Math.max(10, (D.refresh_seconds||60))*1000;
+    if(D.theme_default && !/[?&]theme=/.test(location.search) && !document.documentElement.getAttribute("data-theme"))
+      document.documentElement.setAttribute("data-theme", D.theme_default);
+    // sync freshness
+    var sy=$("#sync"); sy.textContent = D.last_sync ? ("last sync "+String(D.last_sync).slice(11,16)) : "";
+    sy.classList.toggle("stale", !!D.stale);
+    var sec=D.sections||{};
+
+    // shift efficiency bar
+    var sh=D.shift||{};
+    $("#shiftbar").innerHTML = sh.eff!=null
+      ? '<div><b>'+sh.eff+'%</b> <span>shift efficiency'+(sh.shift?(" · shift "+esc(sh.shift)):"")+(sh.live?" · live":"")+(sh.updated?(" · "+esc(sh.updated)):"")+'</span></div>'
+      : '<span class="muted">No live scoreboard</span>';
+    // floor map
+    var looms=D.looms||[], stoppedSet={};
+    (D.stopped||[]).forEach(function(s){ stoppedSet[s.loom]=s.since; });
+    $("#loom-head").textContent = looms.length+" looms"+((D.stopped&&D.stopped.length)?(" · "+D.stopped.length+" stopped"):"");
+    $("#floor").innerHTML = looms.map(function(l){
+      var e=l.eff, cls=loomCls(e), st=stoppedSet[l.loom];
+      var small = st ? ("stopped "+esc(String(st).slice(11,16)||st)) : (e==null?"no reading":"");
+      return '<div class="loom '+cls+(st?' stop':'')+'"><div class="nm">'+esc(l.loom)+'</div><div class="ef">'+(e==null?"—":Math.round(e)+"%")+'</div><div class="er">'+small+'</div></div>';
+    }).join("");
+
+    // production today
+    show("#c-prod", sec.production);
+    var pr=D.production||{};
+    $("#prod-big").innerHTML = num(pr.today_m)+' <span class="unit">m woven</span>';
+    $("#prod-sub").textContent = pr.daily_avg_m!=null ? ("30-day daily average "+num(pr.daily_avg_m)+" m") : "";
+    var rowM=function(r){ return '<div class="row"><div class="k">'+esc(r.loom)+'</div><div class="v">'+num(r.meters)+' m</div></div>'; };
+    $("#prod-top").innerHTML = (pr.top||[]).map(rowM).join("") || '<div class="muted">—</div>';
+    $("#prod-bot").innerHTML = (pr.bottom||[]).map(rowM).join("") || '<div class="muted">—</div>';
+
+    // beams finishing
+    show("#c-beams", sec.beams);
+    var BK={ready:'<span class="tag ok">backup ready</span>',similar:'<span class="tag sim">similar ends</span>',over:'<span class="tag over">running over</span>',none:'<span class="tag no">no backup</span>'};
+    var beams=D.beams||[];
+    $("#beams-head").textContent = beams.length ? (beams.length+" within warn days") : "";
+    $("#beams").innerHTML = beams.length ? beams.map(function(b){
+      return '<div class="row"><div class="k">'+esc(b.loom)+' · '+esc(b.quality||b.beam||"")+'</div>'+
+             '<div class="v">'+(b.days!=null?b.days+" d":"—")+'</div>'+(BK[b.backup]||"")+'</div>';
+    }).join("") : '<div class="muted">No loom finishing soon.</div>';
+
+    // store out/low (quantity only)
+    show("#c-store", sec.store);
+    var store=D.store||[];
+    $("#store-head").textContent = store.length ? (store.length+" items") : "";
+    $("#store").innerHTML = store.length ? store.map(function(s){
+      var t = s.status==="OUT OF STOCK" ? '<span class="tag out">out</span>' : '<span class="tag low">low</span>';
+      return '<div class="row"><div class="k">'+esc(s.item)+'</div><div class="v">'+num(s.stock)+' '+esc(s.unit||"")+'</div>'+t+'</div>';
+    }).join("") : '<div class="muted">Everything in stock.</div>';
+
+    // gate / dispatch + folding
+    show("#c-gate", sec.gate || sec.folding);
+    var g=D.gate||{};
+    $("#gate").innerHTML =
+      cell(g.gatepass_in,"gate pass in")+cell(g.gatepass_out,"gate pass out")+cell(g.dispatch_out,"dispatches out");
+    var f=D.folding||{};
+    $("#folding").innerHTML = f.available
+      ? cell(f.folded,"pieces folded")+cell(f.pending,"pending review")
+      : '<div class="muted">Folding feed not connected.</div>';
+
+    // needs attention
+    show("#c-att", sec.attention);
+    var att=D.attention||[];
+    $("#att-head").textContent = att.length ? (att.length+"") : "";
+    $("#att").innerHTML = att.length ? att.map(function(a){
+      return '<div class="row"><span class="sev '+esc(a.severity)+'"></span><div class="k">'+esc(a.title)+'</div><div class="v muted">'+esc(a.section)+'</div></div>';
+    }).join("") : '<div class="muted">All clear.</div>';
+  }
+  function cell(n,l){ return '<div class="cell"><div class="n">'+num(n)+'</div><div class="l">'+esc(l)+'</div></div>'; }
+  function show(sel,on){ var el=$(sel); if(el) el.style.display = (on===false)?"none":"flex"; }
+
+  async function tick(){
+    try{
+      var r=await fetch("api/floor",{cache:"no-store"});
+      if(r.status===403){ setOff(true,"this screen is not allowed to show the floor"); return; }
+      if(!r.ok) throw new Error("http "+r.status);
+      var D=await r.json();
+      failed=0; setOff(false); render(D);
+    }catch(e){
+      failed++;
+      setOff(true, failed>1 ? "waiting for the mill server (power cut or restart?)" : "waiting for the mill server");
+    }
+    setTimeout(tick, REFRESH);
+  }
+  tick();
+})();
+</script>
+</body>
+</html>

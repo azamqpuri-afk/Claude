@@ -52,6 +52,28 @@ colour_scheme = "teal"  # default palette: teal | indigo | copper | madder | oli
 # longitude = 73.07
 # Hide-amount eye (item AN): every money figure has an eye, and a master 👁 in the header hides/shows all finance
 # numbers at once (remembered per device). No config needed — it covers all money tiles and the Finance tab.
+#
+# Floor display (item AU): an always-on shed monitor at /floor — looms, production, beams, store stock, gate counts.
+# It carries NO money and NO party/customer/supplier names, and a floor login can reach ONLY /floor. Grant it by
+# EITHER listing basic-auth user names here (they still need the [serve] password) OR a device token in [floor].
+# floor_users = ["floor", "shed"]   # these dashboard logins see only the floor display
+# floor_token = ""                   # alternatively, a long random device token (same as [floor] token below)
+
+[floor]
+# The factory-floor display (item AU). Open it at  http://<mill-pc>:<port>/floor  on an always-on monitor.
+# token = "set-a-long-random-string"   # a kiosk opens /floor?floor_token=<token> once; it is remembered on that PC
+#                                       #   (a long-lived cookie) and needs no dashboard password. Leave empty to use
+#                                       #   [dashboard] floor_users (basic-auth) instead.
+refresh_seconds = 60                   # how often the floor screen refreshes
+# Turn individual sections off if a mill does not want them (all on by default):
+# [floor.sections]
+# looms = true
+# production = true
+# beams = true
+# store = true
+# gate = true
+# folding = true      # shown as "not connected" until a folding feed exists
+# attention = true    # needs-attention, limited to Weaving / Looms / Beams / Store (never finance)
 
 [reports]
 tracked_issue_days = 60
