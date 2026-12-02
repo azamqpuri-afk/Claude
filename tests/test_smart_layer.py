@@ -919,6 +919,34 @@ def test_vAU_floor_payload_has_no_money_or_names(env):
     assert all(a["section"] in {"Weaving", "Looms", "Beams", "Store"} for a in p["attention"])
 
 
+def test_vAU_stopped_from_live_status_not_stale_stops():
+    # AU fix: "stopped now" comes ONLY from the live per-loom status (stop_code/process, 99 = running), never the
+    # historical stop log - an open stop row from yesterday must NOT make a running loom show as stopped.
+    import sqlite3
+    from smart_layer.web import data as _wdata
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE looms (loom_code TEXT, loom_name TEXT);
+        CREATE TABLE loom_monitor_live (loom_code TEXT, shift_start TEXT, stop_code TEXT, process TEXT);
+        CREATE TABLE loom_stops (loom_code TEXT, stop_time TEXT, restart_time TEXT);
+    """)
+    con.executemany("INSERT INTO looms VALUES (?,?)", [("16", "LOOM # 16"), ("26", "LOOM # 26"), ("34", "LOOM # 34")])
+    # live status today: 16 is running (99/99); 26 is in a stop (3/5); 34 is running (99/99)
+    con.executemany("INSERT INTO loom_monitor_live VALUES (?,?,?,?)", [
+        ("16", "2026-12-02 06:00", "99", "99"), ("26", "2026-12-02 06:00", "3", "5"), ("34", "2026-12-02 06:00", "99", "99")])
+    # yesterday's unclosed stops for 16 and 34 (restart NULL) - these must be ignored
+    con.executemany("INSERT INTO loom_stops VALUES (?,?,?)", [
+        ("16", "2026-12-01 11:47", None), ("34", "2026-12-01 09:00", None), ("26", "2026-12-02 07:10", None)])
+    stopped = _wdata._live_stopped_looms(con)
+    names = {s["loom"] for s in stopped}
+    assert names == {"LOOM # 26"}                          # only the loom the live status says is stopped
+    assert next(s for s in stopped if s["loom"] == "LOOM # 26")["since"] == "2026-12-02 07:10"   # since from THIS shift
+    # with no stop_code/process columns at all, nothing is reported (and no crash)
+    con.execute("DROP TABLE loom_monitor_live")
+    con.execute("CREATE TABLE loom_monitor_live (loom_code TEXT, shift_start TEXT)")
+    assert _wdata._live_stopped_looms(con) == []
+
+
 def test_vAU_item_name_falls_back_to_gatepass(env):
     # AU follow-up: a brand-new item not yet in the items master (e.g. created by a GRN) must still resolve to a name
     # from the latest gate-pass line, not show a bare code. The item master still wins when it has the name.

@@ -167,8 +167,9 @@
     (D.stopped||[]).forEach(function(s){ stoppedSet[s.loom]=s.since; });
     $("#loom-head").textContent = looms.length+" looms"+((D.stopped&&D.stopped.length)?(" · "+D.stopped.length+" stopped"):"");
     $("#floor").innerHTML = looms.map(function(l){
-      var e=l.eff, cls=loomCls(e), st=stoppedSet[l.loom];
-      var small = st ? ("stopped "+esc(String(st).slice(11,16)||st)) : (e==null?"no reading":"");
+      var e=l.eff, cls=loomCls(e), st=(l.loom in stoppedSet);
+      var sv=stoppedSet[l.loom];
+      var small = st ? (sv ? ("stopped "+esc(String(sv).slice(11,16)||sv)) : "stopped") : (e==null?"no reading":"");
       return '<div class="loom '+cls+(st?' stop':'')+'"><div class="nm">'+esc(l.loom)+'</div><div class="ef">'+(e==null?"—":Math.round(e)+"%")+'</div><div class="er">'+small+'</div></div>';
     }).join("");
 

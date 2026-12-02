@@ -906,6 +906,45 @@ def _sync_health(con, cfg):
             "stale": bool(live_stale or daily_stale)}
 
 
+def _live_stopped_looms(con):
+    """Item AU: the looms that are stopped RIGHT NOW, taken ONLY from the live per-loom status table (the vendor
+    SCREEN: loom_monitor_live), never the historical stop log. An 'open' stop row in loom_stops is NOT proof a loom
+    is stopped now (the scoreboard rewrites its restart time to the poll time, so open rows go stale), which made the
+    floor show nearly every loom as stopped. A loom is stopped when its live stop_code AND process are both an active
+    value - not the 'running' sentinel 99 - mirroring the vendor display. Returns [] when the scoreboard is
+    unavailable or those columns are not mapped, so a mill never sees false stops. 'since' is filled from the current
+    shift's open stop only (an older stop is ignored)."""
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(loom_monitor_live)")}
+    except Exception:
+        return []
+    if not ({"stop_code", "process"} <= cols):
+        return []
+    names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+    shift_day = max((str(s)[:10] for (s,) in con.execute(
+        "SELECT DISTINCT shift_start FROM loom_monitor_live WHERE shift_start IS NOT NULL")), default=None)
+    open_since = {}
+    try:
+        for code, since in con.execute("SELECT loom_code, MAX(stop_time) FROM loom_stops WHERE restart_time IS NULL GROUP BY loom_code"):
+            open_since[str(code)] = since
+    except Exception:
+        open_since = {}
+    out = []
+    for code, sc, pr in con.execute("SELECT loom_code, stop_code, process FROM loom_monitor_live"):
+        try:
+            if sc is None or pr is None or int(float(sc)) == 99 or int(float(pr)) == 99:
+                continue                                   # 99 = running / no active stop
+        except (ValueError, TypeError):
+            continue
+        since = open_since.get(str(code))
+        if since and shift_day and str(since)[:10] < shift_day:
+            since = None                                   # a pre-shift stop time is stale - ignore it
+        out.append({"loom": names.get(code, code), "loom_no": _loom_num(code),
+                    "since": (str(since)[:16] if since else None)})
+    out.sort(key=lambda r: (r["since"] or "~", r["loom_no"] if r["loom_no"] is not None else 1e9))
+    return out
+
+
 def floor_payload(con, cfg, as_of=None):
     """Item AU: the always-on factory FLOOR display payload. It deliberately carries NO finance (no money, cost,
     sales, payroll) and NO party/customer/supplier names - it is shown on a shed monitor anyone can see. Sections can
@@ -928,15 +967,7 @@ def floor_payload(con, cfg, as_of=None):
     looms = [{"loom": l["loom"], "loom_no": l["loom_no"],
               "eff": (l["scb_eff"] if (scb.get("scb_live") and l.get("scb_eff") is not None) else l["erp_eff"]),
               "erp_eff": l["erp_eff"], "scb_eff": l.get("scb_eff")} for l in w["looms"]]
-    stopped = []
-    try:
-        names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
-        for code, since in con.execute("""SELECT loom_code, MAX(stop_time) FROM loom_stops
-                                          WHERE restart_time IS NULL GROUP BY loom_code"""):
-            stopped.append({"loom": names.get(code, code), "loom_no": _loom_num(code), "since": str(since)[:16]})
-        stopped.sort(key=lambda r: (r["since"] or ""))
-    except Exception:
-        stopped = []
+    stopped = _live_stopped_looms(con)
 
     # Production today: metres so far vs the 30-day daily average, and the top / bottom 3 looms. The ERP posts
     # production in ~3-day batches, so "today" is 0 until it comes in; when the live scoreboard is connected we use

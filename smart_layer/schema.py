@@ -347,6 +347,11 @@ ENTITIES += (
          C("rpm", "REAL", "Current speed"),
          C("picks_per_inch", "REAL", "Picks per inch being woven"),
          C("quality", "TEXT", "Quality / article on the loom"),
+         # item AU: the loom's CURRENT stop state from the live screen, used for the floor's 'stopped now' list. The
+         # loom is stopped when both are an active stop value (not the vendor 'running' sentinel 99). Map the scoreboard
+         # screen's stop-code and process columns to these; left NULL, the floor simply shows no stopped looms.
+         C("stop_code", "TEXT", "Live stop code (99 = running / no active stop)"),
+         C("process", "TEXT", "Live process state (99 = running / no active stop)"),
          C("updated_at", "DATETIME", "When the monitor last updated this row")),
         key=("loom_code",),
     ),
