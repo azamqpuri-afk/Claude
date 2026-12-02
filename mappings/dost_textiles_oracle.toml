@@ -380,16 +380,16 @@ source = "scoreboard"
 # back as FLOAT ('10.0', '2.0') like LOOMSTAT.RMACH_NO, so CInt() makes them whole numbers that match the loom
 # master, [monitor] exclude_looms and the layout. Metres use the same width/delivery factor as loom_monitor
 # (picks x deliveries / (picks_per_inch x 39.37)), so UDELV is pulled too. Jet SQL rejects -- comments.
-# item AU (floor display): stop_code / process are the loom's CURRENT stop state on the live screen - the floor's
-# "stopped now" list counts a loom only when BOTH are NOT the running sentinel 99 (the same rule the vendor display
-# uses). Replace the NULLs below with the real SCREEN columns (the current stop code and the process/condition
-# column) once confirmed on the live scoreboard; left NULL, the floor just shows no stopped looms rather than a wrong
-# one. The historical LOOMSTAT stop log is NOT used for "stopped now" (its open rows go stale).
+# item AU (floor display): USTPCD / UPROC are the loom's CURRENT stop state on the live screen (verified read-only on
+# the scoreboard copy). The floor's "stopped now" list counts a loom only when BOTH are NOT the running sentinel 99
+# (USTPCD 99 = running; UPROC 99 = loom shut down) - the same rule the vendor display uses. The historical LOOMSTAT
+# stop log is NOT used for "stopped now" (its open rows go stale); it only supplies the "since" time for a loom the
+# live status already marks stopped.
 sql = """
 SELECT CInt(UMACH) AS loom_code, CInt(USHIFT) AS shift, UDATE AS shift_start,
        USHFTDUR AS elapsed_sec, UTSTPDUR AS stopped_sec, UTSTOP AS stops,
        UPROD AS picks, UDELV AS deliveries, URPM AS rpm, UPINCH AS picks_per_inch, USTDESC AS quality,
-       NULL AS stop_code, NULL AS process, ULASTEUPDATED AS updated_at
+       USTPCD AS stop_code, UPROC AS process, ULASTEUPDATED AS updated_at
 FROM SCREEN
 """
 
