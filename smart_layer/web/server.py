@@ -547,12 +547,20 @@ class App:
         finally:
             con.close()
 
-    # ---- gully / rewind yarn (item: gully tracking) --------------------------------------------
-    def gully_balance(self, day=None):
+    # ---- Gully Book + Set Yield (item: gully tracking) -----------------------------------------
+    def gully_book(self, day=None):
         from ..textile import gully
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
-            return gully.rewind_balance(con, self.cfg, day)
+            return gully.gully_book(con, self.cfg, day)
+        finally:
+            con.close()
+
+    def set_yield(self, day=None):
+        from ..textile import gully
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return gully.set_yield(con, self.cfg, day)
         finally:
             con.close()
 
@@ -595,41 +603,37 @@ class App:
         finally:
             con.close()
 
-    def save_gully_yarn(self, yarn, fields, who=""):
-        """Owner figures per yarn kept only in Smart Layer: opening_kg, waste_kg, physical_kg (+ its date). A value
-        may be entered as bags+cones instead of kg; the conversion to kg happens here so the engine only sees kg."""
+    def _save_gully_entry(self, scope, set_no, seq, kg, on, loom=None, void=None, who=""):
+        """One owner dated ledger entry (rewound yarn, or weft used) for a set, kept only in Smart Layer under the
+        key '{set_no}|{seq}'. kg + date (+ optional loom); void=1 removes an entry. Dates stored as ordinals."""
         from datetime import date as _date
-
         from .. import manual
-        from ..textile import gully as _g
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
-            key = str(yarn).strip()
-            f = dict(fields or {})
-            # bags + cones -> kg for whichever opening/physical was entered that way
-            cpb = f.pop("cone_pbag", None)
-            for base in ("opening", "physical"):
-                bags, cones = f.pop(base + "_bags", None), f.pop(base + "_cones", None)
-                if (bags not in (None, "")) or (cones not in (None, "")):
-                    ck = _g.cone_kg(self.cfg["gully"], key, cpb)
-                    bag_kg = float(self.cfg["gully"].get("bag_kg", 45.359237) or 45.359237)
-                    try:
-                        kg = float(bags or 0) * bag_kg + float(cones or 0) * ck
-                        f.setdefault(base + "_kg", round(kg, 2))
-                    except (TypeError, ValueError):
-                        pass
-            for fld in ("opening_kg", "waste_kg", "physical_kg"):
-                if fld in f and f[fld] not in (None, ""):
-                    manual.set_value(con, "gully_yarn", key, fld, f[fld], who)
-            # dates (opening / physical) are stored as ordinals; the opening date bounds what gully counts on top
-            for base, store_field in (("opening_at", "opening_at_iso"), ("physical_at", "physical_at_iso")):
-                if f.get(base):
-                    try:
-                        manual.set_value(con, "gully_yarn", key, store_field,
-                                         _date.fromisoformat(str(f[base])[:10]).toordinal(), who,
-                                         note=str(f[base])[:10])
-                    except ValueError:
-                        pass
+            key = (str(set_no).strip() + "|" + str(seq).strip())[:120]
+            if void:
+                manual.set_value(con, scope, key, "void", 1, who)
+                return {"ok": True}
+            if kg not in (None, ""):
+                manual.set_value(con, scope, key, "kg", kg, who)
+            if on:
+                try:
+                    manual.set_value(con, scope, key, "on", _date.fromisoformat(str(on)[:10]).toordinal(), who,
+                                     note=str(on)[:10])
+                except ValueError:
+                    pass
+            if loom not in (None, ""):
+                manual.set_value(con, scope, key, "loom", loom, who)
+            return {"ok": True}
+        finally:
+            con.close()
+
+    def save_gully_done(self, set_no, done, who=""):
+        """The owner's Done tick on a set (1 = fully rewound/closed, independent of pending reaching 0)."""
+        from .. import manual
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            manual.set_value(con, "gully_set", str(set_no).strip(), "done", (1 if done else 0), who)
             return {"ok": True}
         finally:
             con.close()
@@ -975,7 +979,7 @@ def get_response(app, path, query, check_licence=True):
                 "/api/store/issues", "/api/store/rates", "/api/store/slip", "/api/store/loom",
                 "/api/manual", "/api/manual/history", "/api/closing/contracts", "/api/closing/sheet",
                 "/api/closing/count-review", "/api/closing/counts-saved",
-                "/api/gully", "/api/gully/sets", "/api/gully/lines", "/api/gully/quality",
+                "/api/gully", "/api/gully/sets", "/api/gully/lines", "/api/gully/quality", "/api/setyield",
                 "/api/contracts-all", "/api/contract-report",
                 "/api/feed", "/api/feed/production", "/api/fabric/history", "/api/fabric/dispatches", "/api/finance/sales", "/api/finance/banks", "/api/finance/cost", "/api/finance/realcost", "/api/beams/live",
                 "/api/edits", "/api/edits/detail",
@@ -1040,7 +1044,7 @@ def get_response(app, path, query, check_licence=True):
             except ValueError:
                 return 400, {"error": "date must be YYYY-MM-DD"}, "application/json", {}
             return 200, app.fabric_count_review(cday), "application/json", {}
-        if path in ("/api/gully", "/api/gully/sets", "/api/gully/lines", "/api/gully/quality"):   # gully / rewind yarn
+        if path in ("/api/gully", "/api/gully/sets", "/api/gully/lines", "/api/gully/quality", "/api/setyield"):   # Gully Book / Set Yield
             try:
                 gday = date.fromisoformat(params["date"]) if params.get("date") else None
             except ValueError:
@@ -1051,7 +1055,9 @@ def get_response(app, path, query, check_licence=True):
                 return 200, app.gully_lines(gday), "application/json", {}
             if path == "/api/gully/quality":
                 return 200, app.gully_quality(gday), "application/json", {}
-            return 200, app.gully_balance(gday), "application/json", {}
+            if path == "/api/setyield":
+                return 200, app.set_yield(gday), "application/json", {}
+            return 200, app.gully_book(gday), "application/json", {}
         if path == "/api/contracts-all":                  # every contract (open + closed) for the contract-report picker
             return 200, app.contracts_all(), "application/json", {}
         if path == "/api/contract-report":                # the closing report by contract or by quality (json / pdf / xlsx)
@@ -1427,7 +1433,8 @@ def handler(app):
                     return self._send(200 if res.get("ok") else 400, res)
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
-            if self.path in ("/api/gully/set", "/api/gully/yarn", "/api/gully/line"):   # gully owner inputs
+            if self.path in ("/api/gully/set", "/api/gully/line", "/api/gully/rewound", "/api/gully/weft",
+                             "/api/gully/done"):   # Gully Book owner inputs (kept only in Smart Layer)
                 from .. import licence
                 if not licence.status(app.cfg).allowed:
                     return self._send(403, {"error": "Licence: " + licence.status(app.cfg).message})
@@ -1435,11 +1442,17 @@ def handler(app):
                     n = min(int(self.headers.get("Content-Length", 0)), 100000)
                     body = json.loads(self.rfile.read(n) or b"{}")
                     who = str(body.get("who", "")).strip()[:60]
+                    sno = str(body.get("set_no", ""))[:40]
                     if self.path == "/api/gully/set":
-                        return self._send(200, app.save_gully_set(str(body.get("set_no", ""))[:40], body.get("gate_kg"), body.get("cones"), who))
+                        return self._send(200, app.save_gully_set(sno, body.get("gate_kg"), body.get("cones"), who))
                     if self.path == "/api/gully/line":
                         return self._send(200, app.save_gully_line(str(body.get("line_id", ""))[:120], body.get("rewound"), who))
-                    return self._send(200, app.save_gully_yarn(str(body.get("yarn", ""))[:80], body.get("fields") or {}, who))
+                    if self.path == "/api/gully/done":
+                        return self._send(200, app.save_gully_done(sno, body.get("done"), who))
+                    scope = "gully_rw" if self.path == "/api/gully/rewound" else "gully_weft"
+                    return self._send(200, app._save_gully_entry(scope, sno, str(body.get("seq", ""))[:40],
+                                                                 body.get("kg"), body.get("on"),
+                                                                 body.get("loom"), body.get("void"), who))
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path != "/api/ask":

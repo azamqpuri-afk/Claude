@@ -2570,17 +2570,46 @@ def test_v0170_gully_net_of_tubes_and_balance(env):
         r1 = next(r for r in gully.gully_sets(con, cfg, END)["rows"] if str(r["set_no"]) == str(set0["set_no"]))
         assert r1["gate_cones"] == set0["cones"] + 9 and r1["cones_diff"] == -9
         assert r1["net_kg"] == pytest.approx(set0["net_kg"], abs=0.1)     # net unchanged by the cross-check
-        # book balance per yarn = opening + gully net - rewound re-used (0 on weft until marked) - waste (0)
-        bal = gully.rewind_balance(con, cfg, END)
-        yr = next((r for r in bal["rows"] if r["gully_returned_kg"] > 0), None)
-        assert yr and yr["route"] == "weft"
-        manual.set_value(con, "gully_yarn", yr["yarn"], "opening_kg", 500, "tester")
-        manual.set_value(con, "gully_yarn", yr["yarn"], "physical_kg", 100, "tester")
-        bal2 = gully.rewind_balance(con, cfg, END)
-        yr2 = next(r for r in bal2["rows"] if r["yarn"] == yr["yarn"])
-        assert yr2["book_balance_kg"] == 500 + yr2["gully_returned_kg"] - yr2["rewound_reused_kg"] - yr2["waste_kg"]
-        assert yr2["physical_kg"] == 100
-        assert yr2["difference_kg"] == yr2["book_balance_kg"] - 100
+    finally:
+        cfg.data["gully"] = saved
+
+
+def test_v0230_gully_book(env):
+    # 0.23.0 Feature B: the Gully Book - per-set net gully, owner rewound, Done, loss, pending, per-yarn roll-up.
+    cfg, con = env
+    from smart_layer import manual
+    from smart_layer.textile import gully
+    saved = cfg.data.get("gully", {})
+    cfg.data["gully"] = {**config.DEFAULTS["gully"], "reuse_to": {"default": "weft"}, "cone_weight_kg": 0.060}
+    try:
+        book = gully.gully_book(con, cfg, END)
+        assert book["rows"] and book["yarns"]
+        row = next(r for r in book["rows"] if r["net_kg"] > 0)
+        sno = str(row["set_no"])
+        assert row["pending_kg"] == pytest.approx(row["net_kg"], abs=0.1)   # nothing rewound yet -> all pending
+        assert row["rewound_kg"] == 0 and row["done"] is False and row["loss_kg"] is None
+        # owner enters two dated rewound lots for the set -> summed; pending drops; loss shows once Done
+        manual.set_value(con, "gully_rw", f"{sno}|a", "kg", 10, "t")
+        manual.set_value(con, "gully_rw", f"{sno}|a", "on", date(2026, 9, 1).toordinal(), "t")
+        manual.set_value(con, "gully_rw", f"{sno}|b", "kg", 5, "t")
+        b2 = gully.gully_book(con, cfg, END)
+        r2 = next(r for r in b2["rows"] if str(r["set_no"]) == sno)
+        assert r2["rewound_kg"] == pytest.approx(15, abs=0.01) and len(r2["rewound_entries"]) == 2
+        assert r2["pending_kg"] == pytest.approx(max(0.0, row["net_kg"] - 15), abs=0.1)
+        assert r2["loss_kg"] is None                                        # not Done yet
+        manual.set_value(con, "gully_set", sno, "done", 1, "t")
+        r3 = next(r for r in gully.gully_book(con, cfg, END)["rows"] if str(r["set_no"]) == sno)
+        assert r3["done"] is True and r3["loss_kg"] == pytest.approx(row["net_kg"] - 15, abs=0.1)
+        # a voided rewound entry stops counting
+        manual.set_value(con, "gully_rw", f"{sno}|b", "void", 1, "t")
+        r4 = next(r for r in gully.gully_book(con, cfg, END)["rows"] if str(r["set_no"]) == sno)
+        assert r4["rewound_kg"] == pytest.approx(10, abs=0.01)
+        # per-yarn roll-up: received/rewound/pending/in-stock present; weft "used" from owner weft entries
+        y = next(d for d in b2["yarns"] if gully._norm(d["yarn"]) == gully._norm(row["yarn"]))
+        assert y["received_kg"] > 0 and y["route"] == "weft"
+        manual.set_value(con, "gully_weft", f"{sno}|w", "kg", 4, "t")
+        yb = next(d for d in gully.gully_book(con, cfg, END)["yarns"] if gully._norm(d["yarn"]) == gully._norm(row["yarn"]))
+        assert yb["used_kg"] >= 4 and yb["in_stock_kg"] == yb["rewound_kg"] - yb["used_kg"]
     finally:
         cfg.data["gully"] = saved
 
@@ -2693,29 +2722,62 @@ def test_v0172_weblogic_range_reaches_newest_rotated_file(tmp_path):
     assert wl.pc_for("2026-11-07 15:30:00") == "192.168.18.177"   # found despite 87 older rotated files
 
 
-def test_v0171_opening_date_bounds_the_balance(env):
+def test_v0230_gully_start_date_bounds_the_book(env):
+    # the Gully Book / Set Yield count only sets on or after [gully].start_date.
     cfg, con = env
-    from smart_layer import manual
     from smart_layer.textile import gully
     saved = cfg.data.get("gully", {})
-    cfg.data["gully"] = {**config.DEFAULTS["gully"], "reuse_to": {"default": "weft"}}
     try:
-        # pick a yarn that has gully, and the dates of its sets
-        yarn = next((r["yarn"] for r in gully.rewind_balance(con, cfg, END)["rows"] if r["gully_returned_kg"] > 0), None)
-        assert yarn
-        dates = sorted(d for (d,) in con.execute(
-            "SELECT DISTINCT s.set_date FROM sized_sets s JOIN contracts c ON c.contract_no = s.contract_no "
-            "WHERE COALESCE(s.gullay_kg,0) > 0") if d)
+        cfg.data["gully"] = {**config.DEFAULTS["gully"], "start_date": ""}
+        all_rows = gully.gully_book(con, cfg, END)["rows"]
+        dates = sorted({str(r["set_date"])[:10] for r in all_rows if r["set_date"]})
         assert len(dates) >= 2
-        # opening dated at the latest set date: only gully AFTER it counts, so gully_returned drops vs no-date
-        full = next(r for r in gully.rewind_balance(con, cfg, END)["rows"] if r["yarn"] == yarn)
-        manual.set_value(con, "gully_yarn", yarn, "opening_kg", 1000, "t")
-        manual.set_value(con, "gully_yarn", yarn, "opening_at_iso",
-                         date.fromisoformat(dates[-1]).toordinal(), "t", note=dates[-1])
-        bounded = next(r for r in gully.rewind_balance(con, cfg, END)["rows"] if r["yarn"] == yarn)
-        assert bounded["opening_at"] == dates[-1]
-        assert bounded["gully_returned_kg"] < full["gully_returned_kg"]   # earlier sets no longer counted
-        assert bounded["opening_kg"] == 1000
+        cut = dates[len(dates) // 2]
+        cfg.data["gully"] = {**config.DEFAULTS["gully"], "start_date": cut}
+        bounded = gully.gully_book(con, cfg, END)["rows"]
+        assert len(bounded) < len(all_rows)
+        assert all(str(r["set_date"])[:10] >= cut for r in bounded if r["set_date"])
+        # Set Yield obeys the same bound
+        sy = gully.set_yield(con, cfg, END)
+        assert sy["start"] == cut and sy["rows"]
+        assert all(str(r["set_date"])[:10] >= cut for r in sy["rows"] if r["set_date"])
+    finally:
+        cfg.data["gully"] = saved
+
+
+def test_v0230_set_yield_matches_owner_numbers(env):
+    # the Set-Yield cone-length formula reproduces the owner's hand-check: cone length m = count x 768.1 x cone_lb.
+    from smart_layer.textile import gully
+    gcfg = {"actual_count": {"30/1 PC": 31}, "bag_kg": 45.359237, "bag_kg_by_yarn": {}, "cone_pbag": {}}
+    # one 100 lb bag / 24 cones -> 4.1667 lb per cone; count 31 -> ~99,200 m per cone
+    cone_lb = (gully.bag_kg_for(gcfg, "30/1 PC") * gully.LB_PER_KG) / 24
+    cone_len = gully.actual_count_for(gcfg, "30/1 PC") * gully.M_PER_LB_NE1 * cone_lb
+    # owner check set 260278: 1,265 cones, 8,855 ends -> full length/end ~ 14,174 m (ERP 14,036)
+    full_per_end = 1265 * cone_len / 8855
+    assert full_per_end == pytest.approx(14174, rel=0.01)
+    # the actual count comes from the map (31), not the parsed nominal (30)
+    assert gully.actual_count_for(gcfg, "30/1 PC") == 31
+    assert gully.actual_count_for({}, "30/1 PC") == 30          # no map -> parse the label
+    assert gully.actual_count_for({}, "2/40 PC") == 40          # ply label -> the singles count
+
+
+def test_v0230_set_yield_weaving_shrinkage(env):
+    # finished sets show a real weaving shrinkage (1 - woven/beam length over the set's finished beams); running
+    # sets show none.
+    cfg, con = env
+    from smart_layer.textile import gully
+    saved = cfg.data.get("gully", {})
+    cfg.data["gully"] = {**config.DEFAULTS["gully"], "start_date": ""}
+    try:
+        sy = gully.set_yield(con, cfg, END)
+        fin = [r for r in sy["rows"] if not r["weav_running"] and r["weav_shrink_pct"] is not None]
+        run = [r for r in sy["rows"] if r["weav_running"]]
+        assert fin and run                                      # the demo has both finished and running sets
+        assert all(r["weav_shrink_pct"] is None for r in run)   # running sets withhold the shrinkage
+        assert all(0 < r["weav_shrink_pct"] < 25 for r in fin)  # finished sets are in a sane band
+        # cone-used % and warp difference are populated on a normal set
+        r = next(r for r in sy["rows"] if r["cone_used_pct"] is not None and r["erp_len_per_end"])
+        assert 80 < r["cone_used_pct"] <= 100 and r["warp_diff_pct"] is not None
     finally:
         cfg.data["gully"] = saved
 

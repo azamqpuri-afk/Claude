@@ -588,10 +588,15 @@ def build_beams(db, lsegs, lday, end, warn=6):
         c = ORDER_COUNT.get(order, 30.0)
         lbm = ends * 1.0936 / (840.0 * c)                  # warp lb per metre (widths = 1)
         warp_kg = (lbm * length) / 2.2046                  # the YARN in the warp
-        bags, cpb, cones = max(1, round(ends / 3500)), 24, round(ends / 100) % 24
-        cones_total = bags * cpb + cones
+        # the creel is loaded cone by cone: cones x cone weight ~ the warp yarn, so the Set-Yield cone length ties
+        # back to the warp length. cone weight = one 100 lb bag / 24 cones. net gullay is a small fixed 25 kg.
+        cpb = 24
+        cone_kg = BAG_KG / cpb                             # ~1.89 kg per cone
+        cone_wt = 0.060                                    # empty cone/tube weight (matches [gully].cone_weight_kg)
+        cones_total = max(cpb, round(warp_kg / cone_kg))   # realistic creel cone count
+        bags, cones = cones_total // cpb, cones_total % cpb
         net_gullay = 25.0
-        gullay_kg = round(55.0 * cones_total / 1000 + net_gullay, 1)   # so net gullay = gullay_kg - 55g*cones = 25
+        gullay_kg = round(cone_wt * cones_total + net_gullay, 1)       # so net gullay = gullay_kg - cones*60g = 25
         yarn_sent = round(warp_kg + net_gullay, 1)                     # so net yarn used = yarn_sent - 25 = warp_kg
         sized_kg = round(warp_kg * 1.08, 1)                            # beams' gross weight after paste (pickup ~8%)
         db.execute("INSERT INTO szn_set VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -629,6 +634,10 @@ def build_beams(db, lsegs, lday, end, warn=6):
             move(first, ref, "TLM", None, set_no, order, loom, round(length))
             if not current:
                 move(last + timedelta(days=1), ref, "FLC", None, set_no, order, loom, round(length), round(meters, 1))
+                # a sizing receipt for the recent finished sets too, so Set Yield has completed beams to show a real
+                # weaving shrinkage (the beam has since left the register; its movements carry the finished metres).
+                if first - timedelta(days=3) >= end - timedelta(days=130):
+                    sized_set(set_no, first - timedelta(days=3), order, ENDS[order], length)
                 if last + timedelta(days=2) <= end:
                     move(last + timedelta(days=2), ref, "ESO", SIZER[order], None, None, None)
                     if i == len(segs) - 2:                       # the loom's other beam: at the sizer being filled

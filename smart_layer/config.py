@@ -31,6 +31,8 @@ DEFAULTS = {
                "pick_factor": 1.0936,             # metres-to-yards-ish factor in the closing-count formula
                "shrink_pct": 7},                  # default warp->fabric shrinkage for the sized-yarn closing count
     "gully": {                                    # gully / rewind-yarn tracking - see smart_layer/textile/gully.py
+        "start_date": "",                         # Gully Book / Set Yield start from this date (ISO); blank = all sets
+        "actual_count": {},                       # per-yarn REAL (actual) count, e.g. { "30/1 PC" = 31 } - else parsed from the label
         "reuse_to": {"default": "weft"},          # per-yarn reuse route: yarn label -> "sizing" | "weft"; "default" is the fallback
         "to_sizing_types": ["to_sizer"],          # yarn_movements.move_type values that mean "yarn sent to sizing"
         "party_receipt_types": ["party_receipt"], # fresh party-yarn receipts (used to tell rewound from fresh on the sizing route)

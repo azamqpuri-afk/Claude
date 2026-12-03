@@ -8,22 +8,36 @@ Background (generic to any mill, driven entirely by the mapping and [gully] conf
   gully goes back to SIZING as a small lot in the next set; for others it is used as WEFT on the looms. The ERP
   never separates that rewound yarn from fresh yarn, so the gully quietly goes untraced.
 
-This module keeps a running *book* balance per yarn (and per contract) from the ERP movements plus a few owner-
-entered, dated figures that live only in Smart Layer (never written back to the ERP):
-    book = opening + gully returned - rewound re-used - waste
-    difference = book - a later physical count
-The reuse route is per-yarn ([gully].reuse_to): "sizing" subtracts the rewound lots re-sent to sizing; "weft"
-subtracts the rewound cones the owner marks as issued to the looms. Both routes share the same opening entry.
+Two owner-facing views are built from the ERP sized-set records plus a few owner-entered, dated figures that live
+only in Smart Layer (never written back to the ERP), both counting from [gully].start_date:
 
-Nothing here is mill-specific: the yarn labels, the move_type values and the route all come from config / the
-mapping. This module does NOT touch the contract-closing code.
+  GULLY BOOK - one row per sized set: the gully the sizer returned (ERP kg, net of the empty cones/tubes), the
+    rewound yarn the owner recovered (owner-entered, dated, several entries per set summed), a Done tick, the
+    rewind loss (shown once a set is Done = net - rewound) and what is still pending to rewind (net - rewound).
+    Per yarn it rolls up to received / rewound / used / in stock / pending / loss%. "Used" is where the rewound
+    yarn went: for a sizing-route yarn it auto-matches the rewound lots re-sent to sizing (reuse rewind_lines);
+    for a weft-route yarn the owner enters the kg + date (+ optional loom) it was woven as weft.
+
+  SET YIELD - per set, the theoretical vs recorded warp length, from the cone count and the real yarn count:
+    cone length m = actual_count x 768.1 (840 yd/lb in m) x cone_lb (= bag_lb / cones_per_bag); total length =
+    cones x cone length; full length/end = total / ends; cone used % = (yarn sent - net gully) / yarn sent;
+    actual warp length/end = full length/end x cone used %, compared to the ERP set_length_m (warp length/end for
+    the whole set) as a "warping/sizing difference %". Weaving shrinkage = 1 - woven / beam set length over the
+    set's FINISHED beams (deduped to the beam instance of THAT set, panel-aware), "running" until all are off.
+
+Nothing here is mill-specific: the yarn labels, the move_type values, the route, the real counts, the bag/cone
+weights and the start date all come from config / the mapping. This module does NOT touch the contract-closing code.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
 from .. import manual
 from ..reports import Report
+
+LB_PER_KG = 1.0 / 0.45359237            # 2.2046 lb per kg
+M_PER_LB_NE1 = 768.1                    # one lb of Ne-1 yarn = 840 yards = 768.1 m (length per lb = count x this)
 
 
 # ---- small helpers ---------------------------------------------------------------------------
@@ -286,98 +300,320 @@ def rewind_lines(con, cfg, as_of=None):
     return out
 
 
-# ---- the running balance per yarn ------------------------------------------------------------
+# ---- the Gully Book and Set Yield ------------------------------------------------------------
 
-def rewind_balance(con, cfg, as_of=None):
-    """Per yarn: opening + gully returned - rewound re-used (by route) - waste = book balance, vs a physical count.
-    Returns rows (biggest untraced first) plus mill totals."""
+def _start_date(gcfg):
+    """[gully].start_date (ISO) - the Gully Book / Set Yield count only sets on or after it. Blank = all sets."""
+    s = gcfg.get("start_date")
+    try:
+        return date.fromisoformat(str(s)[:10]) if s else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _count_from_label(label):
+    """The nominal count parsed from a yarn label when the owner has not mapped an actual count. '30/1 PC' -> 30,
+    '2/40 PC' (2-ply of 40s) -> 40, '120/1 VISCOSE' -> 120. A plain number is taken as-is."""
+    s = str(label or "")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", s)
+    if m:
+        a, b = float(m.group(1)), float(m.group(2))
+        return b if a <= 4 else a                       # "2/40" -> singles count 40; "30/1" -> 30
+    m = re.search(r"(\d+(?:\.\d+)?)", s)
+    return float(m.group(1)) if m else None
+
+
+def actual_count_for(gcfg, yarn_label):
+    """The REAL (actual) count for a yarn: the [gully].actual_count map (owner-measured, e.g. a '30/1 PC' that runs
+    31), matched normalised exact-then-substring; else the count parsed from the label."""
+    v = _per_yarn(gcfg.get("actual_count"), yarn_label, None)
+    try:
+        if v not in (None, ""):
+            return float(v)
+    except (TypeError, ValueError):
+        pass
+    return _count_from_label(yarn_label)
+
+
+def _cone_pbag(gcfg, yarn_label):
+    """[gully].cone_pbag fallback cones-per-bag for a yarn (used only when the set record has no cones_per_bag)."""
+    v = _per_yarn(gcfg.get("cone_pbag"), yarn_label, None)
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ledger(con, scope):
+    """An owner dated-entry ledger kept in manual_inputs under keys '{set_no}|{seq}', each with fields kg, on (a
+    date ordinal) and optionally loom. Returns {set_no: [ {seq, kg, on (iso), loom} ]}, skipping voided entries."""
+    out = {}
+    for key, flds in manual.latest(con, scope).items():
+        if float(flds.get("void") or 0):
+            continue
+        kg = flds.get("kg")
+        if kg in (None, ""):
+            continue
+        set_no, _, seq = str(key).partition("|")
+        on = flds.get("on")
+        try:
+            on_iso = date.fromordinal(int(on)).isoformat() if on not in (None, "") else None
+        except (TypeError, ValueError, OverflowError):
+            on_iso = None
+        loom = flds.get("loom")
+        try:
+            loom = int(loom) if loom not in (None, "") else None
+        except (TypeError, ValueError):
+            loom = None
+        out.setdefault(set_no, []).append({"seq": seq, "kg": float(kg), "on": on_iso, "loom": loom})
+    for v in out.values():
+        v.sort(key=lambda e: (e["on"] or "", e["seq"]))
+    return out
+
+
+def gully_book(con, cfg, as_of=None):
+    """One row per sized set from [gully].start_date: the gully the sizer returned (net of the empty cones), the
+    owner's rewound yarn (dated entries summed), a Done tick, the rewind loss (once Done) and what is still pending
+    to rewind. Rolled up per yarn to received / rewound / used / in stock / pending / loss %."""
     as_of = as_of or date.today()
     gcfg = cfg["gully"]
-    waste_pct = float(gcfg.get("waste_pct", 0) or 0)
+    start = _start_date(gcfg)
+    sets = gully_sets(con, cfg, as_of)                       # per-set gross/net/cones/yarn (net = gully less tubes)
+    rw = _ledger(con, "gully_rw")                            # owner rewound kg per set (dated)
+    wf = _ledger(con, "gully_weft")                          # owner weft usage per set (dated, optional loom)
+    done_m = manual.latest(con, "gully_set", "done")         # {set_no: {"done": 1/0}}
 
-    # the owner's figures per yarn, incl. the opening DATE: the opening is the physical stock on that day, and only
-    # gully returned and yarn re-used AFTER it are counted on top. Normalise the yarn key so it lines up with the
-    # movement yarns, and read the opening/physical dates (stored as ordinals).
-    open_by, open_at = {}, {}
-    for k, v in manual.latest(con, "gully_yarn").items():
-        y = _norm(k)
-        open_by[y] = v
-        oa = v.get("opening_at_iso")
-        try:
-            open_at[y] = date.fromordinal(int(oa)) if oa is not None else None
-        except (TypeError, ValueError, OverflowError):
-            open_at[y] = None
-
-    def after_open(y, d):
-        oa = open_at.get(y)
-        dd = _as_date(d)
-        return (oa is None) or (dd is not None and dd > oa)
-
-    # gully returned per yarn - the NET rewind yarn (gully weight less the empty cones/tubes), attributed via the
-    # contract, taking the gate weight where the owner has weighed it. Only sets after the opening date count.
-    gully, labels, sets = {}, {}, gully_sets(con, cfg, as_of)
-    for r in sets["rows"]:
-        y = _norm(r["yarn"])
-        if y and after_open(y, r["set_date"]):
-            gully[y] = gully.get(y, 0.0) + r["net_kg"]
-
-    # rewound re-used per yarn (by route) from the ticked lines, again only after the opening date
-    reused = {}
+    # "Used" for a sizing-route yarn: the rewound lots the ERP shows re-sent to sizing (reuse the auto-match), per
+    # yarn, only on/after the start date. Weft-route "used" is the owner's weft entries (attributed to the set's yarn).
+    sizing_used = {}
     for line in rewind_lines(con, cfg, as_of):
+        if line["kind"] != "to_sizing" or not line["rewound"]:
+            continue
+        d = _as_date(line["date"])
+        if start and d and d < start:
+            continue
         y = _norm(line["yarn"])
-        labels.setdefault(y, line["yarn"])
-        if line["rewound"] and after_open(y, line["date"]):
-            reused[y] = reused.get(y, 0.0) + line["kg"]
+        sizing_used[y] = sizing_used.get(y, 0.0) + line["kg"]
 
-    yarns = set(gully) | set(reused) | set(open_by)
-    for y in yarns:
-        labels.setdefault(y, y)
+    rows = []
+    for r in sets["rows"]:
+        d = _as_date(r["set_date"])
+        if start and d and d < start:
+            continue
+        sno, y = str(r["set_no"]), r["yarn"]
+        net = r["net_kg"]
+        rwl, wfl = rw.get(sno, []), wf.get(sno, [])
+        rewound = round(sum(e["kg"] for e in rwl), 1)
+        weft_used = round(sum(e["kg"] for e in wfl), 1)
+        done = bool(float((done_m.get(sno, {}) or {}).get("done") or 0))
+        pending = round(max(0.0, net - rewound), 1)
+        loss = round(net - rewound, 1) if done else None    # rewind loss is only meaningful once the set is Done
+        rows.append({"set_no": r["set_no"], "set_date": r["set_date"], "contract": r["contract"], "yarn": y,
+                     "route": route_for(gcfg, y), "slip_kg": r["slip_kg"], "gate_kg": r["gate_kg"],
+                     "cones": r["cones"], "tube_kg": r["tube_kg"], "net_kg": net,
+                     "rewound_kg": rewound, "rewound_entries": rwl,
+                     "weft_used_kg": weft_used, "weft_entries": wfl,
+                     "done": done, "pending_kg": pending, "loss_kg": loss})
 
-    rows, tot = [], {"gully": 0.0, "reused": 0.0, "waste": 0.0, "book": 0.0, "untraced": 0.0}
-    for y in yarns:
-        label = labels.get(y, y)
-        route = route_for(gcfg, label)
-        o = open_by.get(y, {})
-        opening = float(o.get("opening_kg") or 0)
-        g = gully.get(y, 0.0)
-        used = reused.get(y, 0.0)
-        waste = float(o["waste_kg"]) if o.get("waste_kg") is not None else (g * waste_pct / 100.0)
-        book = opening + g - used - waste
-        phys = o.get("physical_kg")
-        phys = (float(phys) if phys is not None else None)
-        oat = (open_at.get(y).isoformat() if open_at.get(y) else None)
-        pat = o.get("physical_at_iso")
-        try:
-            pat = date.fromordinal(int(pat)).isoformat() if pat is not None else None
-        except (TypeError, ValueError, OverflowError):
-            pat = None
-        rows.append({"yarn": label, "route": route, "opening_kg": round(opening), "opening_at": oat,
-                     "gully_returned_kg": round(g), "rewound_reused_kg": round(used), "waste_kg": round(waste),
-                     "book_balance_kg": round(book), "physical_kg": (round(phys) if phys is not None else None),
-                     "difference_kg": (round(book - phys) if phys is not None else None),
-                     "physical_at": pat})
-        tot["gully"] += g
-        tot["reused"] += used
-        tot["waste"] += waste
-        tot["book"] += book
-    rows.sort(key=lambda r: -r["book_balance_kg"])
-    tot = {k: round(v) for k, v in tot.items()}
-    tot["untraced_bags"] = None
-    return {"date": as_of.isoformat(), "rows": rows, "totals": tot, "waste_pct": waste_pct}
+    # per-yarn roll-up
+    yt = {}
+    for row in rows:
+        y = _norm(row["yarn"])
+        d = yt.setdefault(y, {"yarn": row["yarn"] or y, "route": row["route"], "received": 0.0, "rewound": 0.0,
+                              "weft_used": 0.0, "pending": 0.0, "loss": 0.0, "done_net": 0.0, "sets": 0})
+        d["received"] += row["net_kg"]
+        d["rewound"] += row["rewound_kg"]
+        d["weft_used"] += row["weft_used_kg"]
+        d["pending"] += row["pending_kg"]
+        d["sets"] += 1
+        if row["done"]:
+            d["loss"] += (row["loss_kg"] or 0)
+            d["done_net"] += row["net_kg"]
+    yarns = []
+    for y, d in yt.items():
+        route = d["route"]
+        used = sizing_used.get(y, 0.0) if route == "sizing" else d["weft_used"]
+        in_stock = d["rewound"] - used
+        loss_pct = (100.0 * d["loss"] / d["done_net"]) if d["done_net"] else None
+        yarns.append({"yarn": d["yarn"], "route": route, "received_kg": round(d["received"]),
+                      "rewound_kg": round(d["rewound"]), "used_kg": round(used), "in_stock_kg": round(in_stock),
+                      "pending_kg": round(d["pending"]), "sets": d["sets"],
+                      "loss_pct": (round(loss_pct, 1) if loss_pct is not None else None)})
+    yarns.sort(key=lambda d: -d["pending_kg"])
+    rows.sort(key=lambda r: (str(r["set_date"]), str(r["set_no"])))
+    tot = {"received": round(sum(r["net_kg"] for r in rows)), "rewound": round(sum(r["rewound_kg"] for r in rows)),
+           "pending": round(sum(r["pending_kg"] for r in rows)),
+           "in_stock": round(sum(d["in_stock_kg"] for d in yarns)),
+           "used": round(sum(d["used_kg"] for d in yarns))}
+    return {"date": as_of.isoformat(), "start": (start.isoformat() if start else None),
+            "rows": rows, "yarns": yarns, "totals": tot}
 
 
-# ---- registry report (PDF / Excel / CLI) -----------------------------------------------------
+# ---- Set Yield: theoretical warp length vs the ERP, and weaving shrinkage ---------------------
+
+def _set_weaving(con, cfg):
+    """Per set: woven metres and weaving shrinkage from the set's beams, deduped to the beam instance of THAT set
+    (a beam number is re-used across sets) by keying on (beam, set) and merging the beams snapshot with the beam
+    movements - so a finished beam that has left the snapshot (its row now carries a later set) is still counted.
+    Shrinkage = 1 - SUM(woven / panels) / SUM(set length) over the FINISHED beams; running until all are off."""
+    length, wov, panels, fin, setof = {}, {}, {}, {}, {}
+
+    def k(beam, sno):
+        key = (_norm(beam), _norm(sno))
+        setof.setdefault(key, sno)
+        return key
+
+    try:
+        for beam, sno, st, ln, wv, bw in con.execute(
+                "SELECT beam_no, set_no, status, COALESCE(set_length_m,0), COALESCE(woven_m,0), COALESCE(bwidth,1) "
+                "FROM beams WHERE set_no IS NOT NULL AND set_no <> ''"):
+            key = k(beam, sno)
+            length[key] = max(length.get(key, 0), ln or 0)
+            wov[key] = max(wov.get(key, 0), wv or 0)
+            panels[key] = (bw or 1)
+            fin[key] = st not in ("on_loom", "sized_waiting")
+    except Exception:
+        pass
+    try:
+        for beam, sno, mt, ln, wv in con.execute(
+                "SELECT beam_no, set_no, move_type, COALESCE(length_m,0), COALESCE(woven_m,0) "
+                "FROM beam_movements WHERE set_no IS NOT NULL AND set_no <> ''"):
+            key = k(beam, sno)
+            if mt == "sized_received":
+                length[key] = max(length.get(key, 0), ln or 0)
+            if (wv or 0) > 0:
+                wov[key] = max(wov.get(key, 0), wv or 0)
+            if mt in ("from_loom_finished", "from_loom_cut"):
+                fin[key] = True
+    except Exception:
+        pass
+
+    agg = {}
+    for key in set(length) | set(wov):
+        sno = setof.get(key)
+        if sno is None:
+            continue
+        d = agg.setdefault(_norm(sno), {"set_no": sno, "n": 0, "n_fin": 0, "num": 0.0, "den": 0.0, "woven": 0.0})
+        d["n"] += 1
+        d["woven"] += wov.get(key, 0)
+        if fin.get(key):
+            d["n_fin"] += 1
+            d["num"] += wov.get(key, 0) / (panels.get(key, 1) or 1)
+            d["den"] += length.get(key, 0)
+    out = {}
+    for sn, d in agg.items():
+        running = d["n"] == 0 or d["n_fin"] < d["n"]
+        shrink = (100.0 * (1 - d["num"] / d["den"])) if d["den"] else None
+        out[sn] = {"running": running, "n": d["n"], "n_fin": d["n_fin"], "woven": round(d["woven"]),
+                   "beam_len": round(d["den"]), "shrink_pct": (round(shrink, 1) if shrink is not None else None)}
+    return out
+
+
+def set_yield(con, cfg, as_of=None):
+    """Per sized set from [gully].start_date: the theoretical warp length from the cone count and the real yarn
+    count, the cone-used %, the actual warp length/end vs the ERP set length (warping/sizing difference %), and the
+    weaving shrinkage. Rolled up per yarn."""
+    as_of = as_of or date.today()
+    gcfg = cfg["gully"]
+    start = _start_date(gcfg)
+    gs = {str(r["set_no"]): r for r in gully_sets(con, cfg, as_of)["rows"]}
+    weav = _set_weaving(con, cfg)
+    rows = []
+    for sno, sdate, sizer, cno, ends, slen, bags, cpb, loose, sent in con.execute(
+            "SELECT set_no, set_date, sizer_name, contract_no, COALESCE(ends,0), COALESCE(set_length_m,0), "
+            "COALESCE(bags,0), COALESCE(cones_per_bag,0), COALESCE(loose_cones,0), COALESCE(yarn_sent_kg,0) "
+            "FROM sized_sets WHERE set_date <= ? ORDER BY set_date, set_no", (as_of.isoformat(),)):
+        d = _as_date(sdate)
+        if start and d and d < start:
+            continue
+        g = gs.get(str(sno), {})
+        yarn = g.get("yarn")
+        cpb = cpb or _cone_pbag(gcfg, yarn) or 0
+        cones = float(bags or 0) * float(cpb or 0) + float(loose or 0)
+        count = actual_count_for(gcfg, yarn)
+        bag_lb = bag_kg_for(gcfg, yarn) * LB_PER_KG
+        cone_lb = (bag_lb / cpb) if cpb else 0
+        cone_len = (count * M_PER_LB_NE1 * cone_lb) if (count and cone_lb) else None       # metres on one cone
+        total_len = (cones * cone_len) if cone_len else None
+        full_per_end = (total_len / ends) if (total_len and ends) else None                 # if all yarn were warp
+        net_gully = g.get("net_kg", 0.0)
+        cone_used = ((sent - net_gully) / sent) if sent else None                           # fraction of cone used
+        actual_per_end = (full_per_end * cone_used) if (full_per_end is not None and cone_used is not None) else None
+        diff_pct = (100.0 * (actual_per_end - slen) / slen) if (actual_per_end is not None and slen) else None
+        w = weav.get(_norm(sno), {})
+        rows.append({"set_no": sno, "set_date": sdate, "sizer": sizer, "contract": cno, "yarn": yarn,
+                     "ends": round(ends) if ends else None, "bags": round(bags) if bags else None,
+                     "cones_per_bag": round(cpb) if cpb else None, "loose_cones": round(loose) if loose else None,
+                     "cones": round(cones) if cones else None, "actual_count": (round(count, 1) if count else None),
+                     "cone_len_m": (round(cone_len) if cone_len else None),
+                     "full_len_per_end": (round(full_per_end) if full_per_end else None),
+                     "cone_used_pct": (round(100.0 * cone_used, 1) if cone_used is not None else None),
+                     "actual_len_per_end": (round(actual_per_end) if actual_per_end else None),
+                     "erp_len_per_end": round(slen) if slen else None,
+                     "warp_diff_pct": (round(diff_pct, 1) if diff_pct is not None else None),
+                     "yarn_sent_kg": round(sent, 1) if sent else None, "net_gully_kg": round(net_gully, 1),
+                     "woven_m": w.get("woven"), "beam_len_m": w.get("beam_len"),
+                     "weav_shrink_pct": (None if w.get("running", True) else w.get("shrink_pct")),
+                     "weav_running": w.get("running", True), "beams_fin": w.get("n_fin"), "beams_n": w.get("n")})
+
+    # per-yarn summary
+    yt = {}
+    for r in rows:
+        y = _norm(r["yarn"])
+        d = yt.setdefault(y, {"yarn": r["yarn"] or y, "sets": 0, "cu": [], "wd": [], "ws": [],
+                              "woven": 0.0, "sent": 0.0, "gully": 0.0})
+        d["sets"] += 1
+        if r["cone_used_pct"] is not None:
+            d["cu"].append(r["cone_used_pct"])
+        if r["warp_diff_pct"] is not None:
+            d["wd"].append(r["warp_diff_pct"])
+        if r["weav_shrink_pct"] is not None:
+            d["ws"].append(r["weav_shrink_pct"])
+        d["woven"] += (r["woven_m"] or 0)
+        d["sent"] += (r["yarn_sent_kg"] or 0)
+        d["gully"] += (r["net_gully_kg"] or 0)
+
+    def _avg(v):
+        return round(sum(v) / len(v), 1) if v else None
+
+    yarns = []
+    for y, d in yt.items():
+        used_kg = d["sent"] - d["gully"]                                   # yarn actually consumed (net of gully)
+        yarns.append({"yarn": d["yarn"], "sets": d["sets"], "cone_used_pct": _avg(d["cu"]),
+                      "warp_diff_pct": _avg(d["wd"]), "weav_shrink_pct": _avg(d["ws"]),
+                      "actual_m_per_kg": (round(d["woven"] / used_kg, 1) if used_kg > 0 and d["woven"] else None)})
+    yarns.sort(key=lambda d: d["yarn"])
+    return {"date": as_of.isoformat(), "start": (start.isoformat() if start else None),
+            "rows": rows, "yarns": yarns}
+
+
+# ---- registry reports (PDF / Excel / CLI) ----------------------------------------------------
 
 def gully_report(con, cfg, day=None):
-    bal = rewind_balance(con, cfg, day)
-    cols = ["Yarn", "Route", "Opening kg", "Opening on", "Gully net kg", "Rewound re-used kg", "Waste kg",
-            "Book balance kg", "Physical kg", "Difference kg"]
-    rows = [[r["yarn"], r["route"], r["opening_kg"], (r["opening_at"] or ""), r["gully_returned_kg"],
-             r["rewound_reused_kg"], r["waste_kg"], r["book_balance_kg"], r["physical_kg"], r["difference_kg"]]
-            for r in bal["rows"]]
-    t = bal["totals"]
-    summary = [f"As of {bal['date']}. Book balance = opening + gully returned (net of tubes, after the opening date) "
-               "− rewound re-used − waste.",
-               f"Gully net {t['gully']:,} kg · rewound re-used {t['reused']:,} kg · "
-               f"book balance {t['book']:,} kg across {len(rows)} yarn(s)."]
-    return Report("Gully / rewind balance", cols, rows, summary)
+    book = gully_book(con, cfg, day)
+    cols = ["Yarn", "Route", "Received kg (net)", "Rewound kg", "Used kg", "In stock kg", "Pending kg", "Loss %"]
+    rows = [[r["yarn"], r["route"], r["received_kg"], r["rewound_kg"], r["used_kg"], r["in_stock_kg"],
+             r["pending_kg"], (r["loss_pct"] if r["loss_pct"] is not None else "")] for r in book["yarns"]]
+    t = book["totals"]
+    summary = [f"Gully Book as of {book['date']}" + (f", from {book['start']}." if book["start"] else "."),
+               "Net gully = the sizer's gully weight less the empty cones. Pending = net − rewound; in stock = "
+               "rewound − used (sizing lots re-sent / weft woven).",
+               f"Received {t['received']:,} kg · rewound {t['rewound']:,} kg · in stock {t['in_stock']:,} kg · "
+               f"pending to rewind {t['pending']:,} kg across {len(rows)} yarn(s)."]
+    return Report("Gully Book", cols, rows, summary)
+
+
+def set_yield_report(con, cfg, day=None):
+    sy = set_yield(con, cfg, day)
+    cols = ["Set", "Date", "Yarn", "Ends", "Cones", "Count", "Full len/end", "Cone used %", "Actual len/end",
+            "ERP len/end", "Warp diff %", "Weaving shrink %"]
+    rows = [[r["set_no"], (str(r["set_date"])[:10] if r["set_date"] else ""), r["yarn"], r["ends"], r["cones"],
+             r["actual_count"], r["full_len_per_end"], r["cone_used_pct"], r["actual_len_per_end"],
+             r["erp_len_per_end"], r["warp_diff_pct"],
+             ("running" if r["weav_running"] else (r["weav_shrink_pct"] if r["weav_shrink_pct"] is not None else ""))]
+            for r in sy["rows"]]
+    summary = [f"Set Yield as of {sy['date']}" + (f", from {sy['start']}." if sy["start"] else "."),
+               "Full length/end = cones × cone length (actual count × 768.1 × cone lb) ÷ ends. Cone used % = "
+               "(yarn sent − net gully) ÷ yarn sent. Warp diff % = actual warp length/end vs the ERP set length.",
+               f"{len(rows)} set(s) across {len(sy['yarns'])} yarn(s)."]
+    return Report("Set Yield", cols, rows, summary)

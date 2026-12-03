@@ -477,15 +477,16 @@ def build(con, cfg, as_of=None):
 
 
 def _gully_summary(con, cfg, as_of):
-    """A small Overview summary of the gully / rewind book balance (0 when no gully is recorded)."""
+    """A small Overview summary of the Gully Book: yarn still pending to rewind and rewound yarn in stock (0 when
+    no gully is recorded)."""
     from ..textile import gully
     try:
-        bal = gully.rewind_balance(con, cfg, as_of)
+        book = gully.gully_book(con, cfg, as_of)
     except Exception:
-        return {"book_kg": 0, "gully_kg": 0, "yarns": 0}
-    t = bal.get("totals", {})
-    return {"book_kg": t.get("book", 0), "gully_kg": t.get("gully", 0),
-            "reused_kg": t.get("reused", 0), "yarns": len(bal.get("rows", []))}
+        return {"pending_kg": 0, "in_stock_kg": 0, "received_kg": 0, "yarns": 0}
+    t = book.get("totals", {})
+    return {"pending_kg": t.get("pending", 0), "in_stock_kg": t.get("in_stock", 0),
+            "received_kg": t.get("received", 0), "yarns": len(book.get("yarns", []))}
 
 
 def _edits_installed(con):

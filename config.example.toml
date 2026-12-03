@@ -186,6 +186,11 @@ shrink_pct = 7           # default sizing shrinkage % (metres after shrink); per
 # per-yarn book balance = opening + gully returned (net of the empty cones/tubes) - rewound re-used - waste, against
 # a later physical count. All generic: yarn labels, move types and the route come from config / the mapping.
 [gully]
+# Gully Book + Set Yield (Yarn & Fabric -> Gully Book / Set Yield) count sets from this date (blank = all sets):
+# start_date = "2026-07-01"
+# Real (actual) yarn count per yarn, for Set Yield's cone-length (an ERP "30/1 PC" that runs 31). Matched as a
+# substring; without a match the count is parsed from the yarn label. NO lb keys - weights stay in kg (bag_kg below).
+# actual_count = { "30/1 PC" = 31, "20/1 PC" = 21 }
 # Per-yarn reuse route. "default" is the fallback; name a yarn (matched as a substring) to override it.
 reuse_to = { default = "weft" }
 # reuse_to = { "30/1 PC" = "sizing", default = "weft" }

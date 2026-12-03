@@ -33,7 +33,8 @@ REPORTS = {
     "sizer-ledger": (sizing.sizer_ledger_full,      "Sizer ledger (yarn, beams, gullay, balances)", False),
     "empty-beams":  (sizing.empty_beams,            "Empty beams in mill and at sizers (by size)", False),
     "sized-closing": (sizing.sized_yarn_closing,     "Sizing: sized-yarn closing count (per set)", False),
-    "gully":        (gully.gully_report,            "Yarn: gully / rewind balance", False),
+    "gully":        (gully.gully_report,            "Yarn: Gully Book (per yarn)", False),
+    "set-yield":    (gully.set_yield_report,        "Yarn: Set Yield (warp length + shrinkage)", False),
     "weft-consumption": (sizing.weft_consumption,    "Yarn: weft consumption vs issued", False),
     "cost-metre":   (finance.cost_per_metre,        "Finance: cost per metre (with / without sizing)", False),
     "contracts":    (contracts.contract_progress,   "Weaving: contract progress", False),
@@ -63,6 +64,7 @@ SECTIONS = {
     "production": "weaving", "value": "weaving", "contracts": "weaving",
     "beams": "beams", "weekly-beams": "beams", "sizers": "beams", "empty-beams": "beams",
     "sizer-ledger": "sizing", "sized-closing": "sizing", "weft-consumption": "sizing",
+    "gully": "sizing", "set-yield": "sizing",
 }
 
 
