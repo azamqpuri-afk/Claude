@@ -316,7 +316,7 @@ SELECT TRUNC(m.td) AS move_date, TO_CHAR(NVL(m.gp_no, m.tno)) AS doc_no, bm.bcod
        CASE m.tt WHEN 'IGP_SIZED_BEAMS' THEN 'sized_received' WHEN 'OPN_SIZED_BEAMS' THEN 'sized_received'
                  WHEN 'OGP_SIZED_BEAMS' THEN 'sized_sent_out' ELSE 'other' END AS move_type,
        a.an AS party_name, TO_CHAR(b.setno) AS set_no, TO_CHAR(c.cont_no) AS contract_no, NULL AS loom_code,
-       b.blength AS length_m, NULL AS woven_m
+       b.blength AS length_m, NULL AS woven_m, NULL AS bwidth
 FROM dostex.wybeams b JOIN dostex.wytm m ON m.trans_no = b.trans_no
 JOIN dostex.wytd d ON d.trans_no = b.trans_no AND d.sr_no = b.ref_sr
 LEFT JOIN dostex.contm c ON c.cont_id = d.cont_id LEFT JOIN dostex.beams bm ON bm.beam_id = b.beam_id
@@ -325,7 +325,7 @@ WHERE m.td >= :since AND b.beam_id IS NOT NULL
 UNION ALL
 SELECT TRUNC(m.td), TO_CHAR(m.tno), bm.bcode,
        CASE m.tt WHEN 'OGP_EMPTY_BEAMS' THEN 'empty_to_sizer' WHEN 'IGP_EMPTY_BEAMS' THEN 'empty_from_sizer' ELSE 'other' END,
-       a.an, NULL, TO_CHAR(c.cont_no), NULL, NULL, NULL
+       a.an, NULL, TO_CHAR(c.cont_no), NULL, NULL, NULL, NULL
 FROM dostex.wv_gp_beamsd d JOIN dostex.wv_gp_beamsm m ON m.trans_no = d.trans_no
 LEFT JOIN dostex.beams bm ON bm.beam_id = d.beam_id LEFT JOIN dostex.contm c ON c.cont_id = d.cont_id
 LEFT JOIN dostex.ach a ON a.ac = m.ac1
@@ -334,11 +334,12 @@ UNION ALL
 SELECT TRUNC(m.td), TO_CHAR(m.tno), bm.bcode,
        CASE WHEN m.tt = 'BEAMS_TO_LOOM' THEN 'to_loom' WHEN d.bstatus = 'COMPLETE' THEN 'from_loom_finished' ELSE 'from_loom_cut' END,
        NULL, TO_CHAR(sb.setno), TO_CHAR(c.cont_no), TO_CHAR(d.lcode), sb.blength,
-       CASE WHEN m.tt = 'BEAMS_FROM_LOOM' THEN pr.m END
+       CASE WHEN m.tt = 'BEAMS_FROM_LOOM' THEN pr.m END,
+       CASE WHEN m.tt = 'BEAMS_FROM_LOOM' THEN pr.bw END
 FROM dostex.wprdtd d JOIN dostex.wprdtm m ON m.trans_no = d.trans_no
 LEFT JOIN dostex.beams bm ON bm.beam_id = d.beam_id LEFT JOIN dostex.contm c ON c.cont_id = d.cont_id
 LEFT JOIN dostex.wybeams sb ON sb.trans_no = d.ref_tno AND sb.sr_no = d.ref_sr
-LEFT JOIN (SELECT d4.ref_tno, d4.ref_sr, SUM(NVL(d4.a,0)+NVL(d4.a2,0)+NVL(d4.b,0)+NVL(d4.c,0)+NVL(d4.cp,0)) m
+LEFT JOIN (SELECT d4.ref_tno, d4.ref_sr, SUM(NVL(d4.a,0)+NVL(d4.a2,0)+NVL(d4.b,0)+NVL(d4.c,0)+NVL(d4.cp,0)) m, MAX(d4.bwidth) bw
            FROM dostex.wprdtm m4 JOIN dostex.wprdtd d4 ON d4.trans_no = m4.trans_no WHERE m4.tt = 'PRODUCTION'
            GROUP BY d4.ref_tno, d4.ref_sr) pr ON pr.ref_tno = d.ref_tno AND pr.ref_sr = d.ref_sr
 WHERE m.tt IN ('BEAMS_TO_LOOM', 'BEAMS_FROM_LOOM') AND m.td >= :since
