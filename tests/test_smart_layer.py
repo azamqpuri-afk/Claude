@@ -2759,6 +2759,32 @@ def test_v0230_set_yield_matches_owner_numbers(env):
     assert gully.actual_count_for(gcfg, "30/1 PC") == 31
     assert gully.actual_count_for({}, "30/1 PC") == 30          # no map -> parse the label
     assert gully.actual_count_for({}, "2/40 PC") == 40          # ply label -> the singles count
+    assert gully.actual_count_for({}, "30S") == 30             # an "s" count
+    # a BARE yarn code is NOT a count -> "count not set" (not a wrong length), unless the owner maps it
+    assert gully.actual_count_for({}, "109") is None
+    assert gully.actual_count_for({}, "4") is None
+    assert gully.actual_count_for({"actual_count": {"109": 40.5}}, "109") == 40.5
+
+
+def test_v0230_set_weaving_panels_and_dedup():
+    # finished-beam shrinkage: panels from the production record (bwidth) divide the woven back to warp length; a
+    # beam whose panels look wrong (woven ~ 3x the warp) is left out and the set marked "assumed", never a wrong %.
+    import sqlite3
+    from smart_layer.textile import gully
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE beams (beam_no TEXT, set_no TEXT, status TEXT, set_length_m REAL, woven_m REAL, bwidth REAL)")
+    con.execute("CREATE TABLE beam_movements (beam_no TEXT, set_no TEXT, move_type TEXT, length_m REAL, woven_m REAL, bwidth REAL)")
+    con.executemany("INSERT INTO beam_movements VALUES (?,?,?,?,?,?)", [
+        ("B1", "SA", "sized_received", 5000, None, None), ("B1", "SA", "from_loom_finished", None, 14550, 3),   # 3-panel, bwidth carried
+        ("B2", "SB", "sized_received", 5000, None, None), ("B2", "SB", "from_loom_finished", None, 14550, None),  # 3-panel, bwidth missing
+        ("B3", "SC", "sized_received", 5000, None, 1), ("B3", "SC", "from_loom_finished", None, 4800, 1),       # reused beam no.
+        ("B3", "SD", "sized_received", 6000, None, 1), ("B3", "SD", "from_loom_finished", None, 5700, 1),
+    ])
+    w = gully._set_weaving(con, {})
+    assert not w["SA"]["running"] and w["SA"]["shrink_pct"] == pytest.approx(3.0, abs=0.5) and not w["SA"]["assumed"]
+    assert not w["SB"]["running"] and w["SB"]["shrink_pct"] is None and w["SB"]["assumed"]       # panels wrong -> withheld
+    assert w["SC"]["shrink_pct"] == pytest.approx(100 * (1 - 4800 / 5000), abs=0.1)              # SC uses only SC's woven
+    assert w["SD"]["shrink_pct"] == pytest.approx(100 * (1 - 5700 / 6000), abs=0.1)              # dedup by (beam, set)
 
 
 def test_v0230_set_yield_weaving_shrinkage(env):

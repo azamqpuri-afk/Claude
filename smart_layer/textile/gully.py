@@ -313,14 +313,17 @@ def _start_date(gcfg):
 
 def _count_from_label(label):
     """The nominal count parsed from a yarn label when the owner has not mapped an actual count. '30/1 PC' -> 30,
-    '2/40 PC' (2-ply of 40s) -> 40, '120/1 VISCOSE' -> 120. A plain number is taken as-is."""
-    s = str(label or "")
-    m = re.search(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", s)
+    '2/40 PC' (2-ply of 40s) -> 40, '120/1 VISCOSE' -> 120, '30s' -> 30. A BARE code/number (e.g. a yarn id like
+    '109' or '4') is NOT a count - it returns None so Set Yield shows "count not set" rather than a wrong length."""
+    s = str(label or "").upper()
+    m = re.search(r"(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)", s)   # a count/ply spec: "30/1", "2/40"
     if m:
         a, b = float(m.group(1)), float(m.group(2))
-        return b if a <= 4 else a                       # "2/40" -> singles count 40; "30/1" -> 30
-    m = re.search(r"(\d+(?:\.\d+)?)", s)
-    return float(m.group(1)) if m else None
+        return b if a <= 4 else a                                # "2/40" -> singles count 40; "30/1" -> 30
+    m = re.search(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*S\b", s)     # "30S", "40 S"
+    if m:
+        return float(m.group(1))
+    return None                                                  # a bare code is not a count -> "count not set"
 
 
 def actual_count_for(gcfg, yarn_label):
@@ -475,14 +478,16 @@ def _set_weaving(con, cfg):
     except Exception:
         pass
     try:
-        for beam, sno, mt, ln, wv in con.execute(
-                "SELECT beam_no, set_no, move_type, COALESCE(length_m,0), COALESCE(woven_m,0) "
+        for beam, sno, mt, ln, wv, bw in con.execute(
+                "SELECT beam_no, set_no, move_type, COALESCE(length_m,0), COALESCE(woven_m,0), bwidth "
                 "FROM beam_movements WHERE set_no IS NOT NULL AND set_no <> ''"):
             key = k(beam, sno)
             if mt == "sized_received":
                 length[key] = max(length.get(key, 0), ln or 0)
             if (wv or 0) > 0:
                 wov[key] = max(wov.get(key, 0), wv or 0)
+            if bw not in (None, "") and float(bw) > (panels.get(key) or 0):
+                panels[key] = float(bw)                 # the production record's panel count wins (wybeams' is often 1)
             if mt in ("from_loom_finished", "from_loom_cut"):
                 fin[key] = True
     except Exception:
@@ -493,18 +498,28 @@ def _set_weaving(con, cfg):
         sno = setof.get(key)
         if sno is None:
             continue
-        d = agg.setdefault(_norm(sno), {"set_no": sno, "n": 0, "n_fin": 0, "num": 0.0, "den": 0.0, "woven": 0.0})
+        d = agg.setdefault(_norm(sno), {"set_no": sno, "n": 0, "n_off": 0, "n_used": 0, "num": 0.0, "den": 0.0,
+                                        "woven": 0.0})
         d["n"] += 1
         d["woven"] += wov.get(key, 0)
         if fin.get(key):
-            d["n_fin"] += 1
-            d["num"] += wov.get(key, 0) / (panels.get(key, 1) or 1)
-            d["den"] += length.get(key, 0)
+            d["n_off"] += 1                             # off the loom (finished / cut)
+            p = panels.get(key, 1) or 1
+            warp_equiv = (wov.get(key, 0) / p) if p else 0
+            lnk = length.get(key, 0)
+            # a finished beam counts toward shrinkage only when its panels look right: warp-equivalent woven must not
+            # exceed the warp length by more than ~10% (shrinkage makes woven < warp). A 3-panel beam mapped as 1
+            # panel shows warp_equiv ~ 3x length - leave it out and mark the set "assumed" rather than print a wrong %.
+            if lnk > 0 and warp_equiv <= lnk * 1.10:
+                d["n_used"] += 1
+                d["num"] += warp_equiv
+                d["den"] += lnk
     out = {}
     for sn, d in agg.items():
-        running = d["n"] == 0 or d["n_fin"] < d["n"]
+        running = d["n"] == 0 or d["n_off"] < d["n"]    # still running until every beam is off the loom
         shrink = (100.0 * (1 - d["num"] / d["den"])) if d["den"] else None
-        out[sn] = {"running": running, "n": d["n"], "n_fin": d["n_fin"], "woven": round(d["woven"]),
+        out[sn] = {"running": running, "assumed": (d["n_off"] > 0 and d["n_used"] < d["n_off"]),
+                   "n": d["n"], "n_fin": d["n_off"], "n_used": d["n_used"], "woven": round(d["woven"]),
                    "beam_len": round(d["den"]), "shrink_pct": (round(shrink, 1) if shrink is not None else None)}
     return out
 
@@ -554,7 +569,8 @@ def set_yield(con, cfg, as_of=None):
                      "yarn_sent_kg": round(sent, 1) if sent else None, "net_gully_kg": round(net_gully, 1),
                      "woven_m": w.get("woven"), "beam_len_m": w.get("beam_len"),
                      "weav_shrink_pct": (None if w.get("running", True) else w.get("shrink_pct")),
-                     "weav_running": w.get("running", True), "beams_fin": w.get("n_fin"), "beams_n": w.get("n")})
+                     "weav_running": w.get("running", True), "weav_assumed": w.get("assumed", False),
+                     "beams_fin": w.get("n_fin"), "beams_n": w.get("n")})
 
     # per-yarn summary
     yt = {}

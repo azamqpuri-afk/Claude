@@ -282,7 +282,9 @@ ENTITIES += (
          C("contract_no", "TEXT", "Contract"),
          C("loom_code", "TEXT", "Loom"),
          C("length_m", "REAL", "Set length on the beam (for sized beams)"),
-         C("woven_m", "REAL", "Fabric woven from the beam (when taken off a loom), if known")),
+         C("woven_m", "REAL", "Fabric woven from the beam (when taken off a loom), if known"),
+         C("bwidth", "REAL", "Panels across the beam from the PRODUCTION record (3 for a 3-panel beam, 1 otherwise) - "
+                             "so a finished beam's woven metres can be divided back to the warp length for shrinkage")),
         date_column="move_date",
     ),
     Entity(
