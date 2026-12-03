@@ -32,6 +32,12 @@
   #looms{grid-column:1;grid-row:1 / span 3}
   .floor{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:7px;overflow:auto}
   .loom{border-radius:10px;padding:7px 8px;background:var(--chip);border:1px solid transparent;min-height:58px}
+  .beam{margin-top:5px}
+  .bbar{height:7px;border-radius:4px;background:rgba(255,255,255,.18);overflow:hidden}
+  .bbar i{display:block;height:100%}
+  .bl{font-size:11px;color:#fff;opacity:.92;margin-top:2px;display:flex;align-items:center;gap:5px}
+  .bk{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 auto}
+  .bk.ok{background:var(--good)} .bk.sim{background:var(--blue)} .bk.no{background:var(--crit)}
   .loom .nm{font-size:12px;color:#fff;opacity:.92;font-weight:700}
   .loom .ef{font-size:23px;font-weight:800;line-height:1.05;color:#fff}
   .loom .er{font-size:11px;color:#fff;opacity:.85}
@@ -159,8 +165,10 @@
 
     // shift efficiency bar
     var sh=D.shift||{};
+    var sheds=(D.sheds||[]).filter(function(s){return s.eff!=null;});
+    var shedTxt = sheds.length>1 ? sheds.map(function(s){return esc(s.shed)+" "+s.eff+"%";}).join(" · ") : "";
     $("#shiftbar").innerHTML = sh.eff!=null
-      ? '<div><b>'+sh.eff+'%</b> <span>shift efficiency'+(sh.shift?(" · shift "+esc(sh.shift)):"")+(sh.live?" · live":"")+(sh.updated?(" · "+esc(sh.updated)):"")+'</span></div>'
+      ? '<div><b>'+sh.eff+'%</b> <span>shift efficiency'+(sh.shift?(" · shift "+esc(sh.shift)):"")+(sh.live?" · live":"")+(D.erp_all_eff!=null?(" · ERP "+D.erp_all_eff+"%"):"")+(shedTxt?(" · "+shedTxt):"")+(sh.updated?(" · "+esc(sh.updated)):"")+'</span></div>'
       : '<span class="muted">No live scoreboard</span>';
     // floor map
     var looms=D.looms||[], stoppedSet={};
@@ -170,7 +178,17 @@
       var e=l.eff, cls=loomCls(e), st=(l.loom in stoppedSet);
       var sv=stoppedSet[l.loom];
       var small = st ? (sv ? ("stopped "+esc(String(sv).slice(11,16)||sv)) : "stopped") : (e==null?"no reading":"");
-      return '<div class="loom '+cls+(st?' stop':'')+'"><div class="nm">'+esc(l.loom)+'</div><div class="ef">'+(e==null?"—":Math.round(e)+"%")+'</div><div class="er">'+small+'</div></div>';
+      // 0.23.0: live beam-left bar (red <1d, amber 1-3, green) + backup dot
+      var bar="";
+      var b=l.beam;
+      if(b && b.pct!=null){
+        var bc = (b.days!=null && b.days<1) ? "var(--crit)" : (b.days!=null && b.days<=3 ? "var(--warn)" : "var(--good)");
+        var bk = b.backup==="ready" ? '<span class="bk ok" title="backup ready"></span>' : (b.backup==="similar" ? '<span class="bk sim" title="similar-ends beam"></span>' : '<span class="bk no" title="no sized backup"></span>');
+        var dtxt = b.days!=null ? (b.days<1?"<1d":Math.round(b.days)+"d") : "";
+        bar = '<div class="beam"><div class="bbar"><i style="width:'+Math.max(2,Math.min(100,b.pct))+'%;background:'+bc+'"></i></div>'+
+              '<div class="bl">'+num(b.m_left)+' m · '+dtxt+' '+bk+'</div></div>';
+      }
+      return '<div class="loom '+cls+(st?' stop':'')+'"><div class="nm">'+esc(l.loom)+'</div><div class="ef">'+(e==null?"—":Math.round(e)+"%")+'</div><div class="er">'+small+'</div>'+bar+'</div>';
     }).join("");
 
     // production today

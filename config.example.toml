@@ -278,6 +278,12 @@ heads = {}
 # permanently-idle looms whose 0% would drag the shed figure down the way the physical scoreboard does not.
 # exclude_looms = [10, 12]
 auto_exclude_idle = true   # also drop looms with no production AND stopped the whole shift from the LIVE tile
+# 0.23.0 Live-floor (beam balance + efficiency) screen - shown on the floor display and the Weaving "Live floor" view.
+# beam_refresh_seconds = 300   # how often the live-floor screen refreshes (efficiency + beam metres)
+# Optional shed split for the header (loom numbers per shed). Omit for a single-shed mill (header shows one figure).
+# [monitor.sheds]
+# "Shed 1" = [1,2,3,4,5,6,7,8,9,10,11,12]
+# "Shed 2" = [13,14,15,16,17,18,19,20,21,22,23,24]
 # item B3 (reboot blindness): the live sync runs every ~5 min and records its time. If the gap since the last run
 # is this many minutes or more, the PC was off / asleep / rebooted, and the owner gets one "server was off from
 # X to Y - data gap" push. Set 0 to switch the gap push off.

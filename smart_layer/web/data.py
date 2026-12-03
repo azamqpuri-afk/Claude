@@ -906,6 +906,74 @@ def _sync_health(con, cfg):
             "stale": bool(live_stale or daily_stale)}
 
 
+def _shed_of(cfg):
+    """loom number -> shed name, from [monitor] sheds = { "Shed 1" = [1,2,...], "Shed 2" = [...] }. Empty when a mill
+    runs one shed (the screen then shows a single 'All' figure). Generic - no mill specifics in the code."""
+    out = {}
+    for shed, looms in (cfg["monitor"].get("sheds") or {}).items():
+        for n in (looms or []):
+            m = _loom_num(n)
+            if m is not None:
+                out[m] = str(shed)
+    return out
+
+
+def beam_balance(con, cfg, as_of=None):
+    """0.23.0: the live beam-balance + efficiency screen shared by the floor display and the owner's Weaving tab. One
+    tile per loom - live scoreboard efficiency (current shift) with the 30-day ERP efficiency alongside, stopped-now,
+    and the beam left (LIVE = the ERP remaining at the last production entry MINUS the scoreboard metres woven since,
+    so it keeps counting down between ERP entries) with % / days / backup readiness. The header carries each shed's and
+    the whole mill's efficiency, the stopped count and the last update time. No money, no party names (floor-safe)."""
+    as_of = as_of or date.today()
+    d = as_of.isoformat()
+    w = _weaving(con, cfg, as_of)
+    stopped = {s["loom"]: s["since"] for s in _live_stopped_looms(con)}
+    scb = _scb_today(con, cfg)
+    shed_of = _shed_of(cfg)
+    # per-loom live scoreboard efficiency for the CURRENT shift (run time / shift time), from loom_monitor_live
+    live_eff = {}
+    try:
+        for code, el, st in con.execute("SELECT loom_code, COALESCE(elapsed_sec,0), COALESCE(stopped_sec,0) FROM loom_monitor_live"):
+            if (el or 0) > 0:
+                live_eff[code] = round(100.0 * max(0.0, el - (st or 0)) / el, 1)
+    except Exception:
+        live_eff = {}
+    beams = {b["loom"]: b for b in beams_mod.beams_on_looms(con, cfg, as_of)}
+    t = beams_mod.settings(cfg)
+    warn = float(t["warn_days"])
+    tiles = []
+    for l in w["looms"]:
+        code, name, no = l["code"], l["loom"], l["loom_no"]
+        b = beams.get(code)
+        beam = None
+        if b:
+            total = (b["set_length"] or 0) * (1 - (b["shrinkage"] or 0))     # weavable length of the beam
+            scb_since = _one(con, "SELECT SUM(meters) FROM loom_monitor WHERE loom_code = ? AND read_date > ? AND read_date <= ?",
+                             code, (b["last_entry"] or "0000"), d) or 0
+            m_left = max(0.0, (b["to_come"] or 0) - scb_since)               # live balance between ERP entries
+            backup = "ready" if b.get("backup") else ("similar" if b.get("similar") else "none")
+            beam = {"beam": b["beam"], "quality": b.get("contract"), "m_left": round(m_left),
+                    "pct": (round(100.0 * m_left / total) if total else None), "days": b["days"], "backup": backup}
+        tiles.append({"loom": name, "loom_no": no, "shed": shed_of.get(no),
+                      "scb_eff": (live_eff.get(code) if live_eff.get(code) is not None else l.get("scb_eff")),
+                      "erp_eff": l["erp_eff"], "stopped": code in stopped, "since": stopped.get(code), "beam": beam})
+    # header: per-shed and whole-mill live efficiency (mean of the looms' live scoreboard efficiency)
+    def _avg(vals):
+        vals = [v for v in vals if v is not None]
+        return round(sum(vals) / len(vals), 1) if vals else None
+    sheds = {}
+    for tl in tiles:
+        sheds.setdefault(tl["shed"] or "All", []).append(tl["scb_eff"])
+    header = {"sheds": [{"shed": s, "eff": _avg(v)} for s, v in sheds.items() if s != "All" or len(sheds) == 1],
+              "all_eff": (scb.get("scb_eff_today") if scb.get("scb_live") else (w["shed"] or {}).get("scb_eff")),
+              "erp_all_eff": (w["shed"] or {}).get("erp_eff"),
+              "stopped": sum(1 for tl in tiles if tl["stopped"]),
+              "updated": scb.get("scb_updated"), "warn_days": warn,
+              "refresh_seconds": int(cfg["monitor"].get("beam_refresh_seconds", 300))}
+    tiles.sort(key=lambda tl: (tl["shed"] or "", tl["loom_no"] if tl["loom_no"] is not None else 1e9))
+    return {"header": header, "tiles": tiles, "scoreboard_available": w["scoreboard_available"]}
+
+
 def _live_stopped_looms(con):
     """Item AU: the looms that are stopped RIGHT NOW, taken ONLY from the live per-loom status table (the vendor
     SCREEN: loom_monitor_live), never the historical stop log. An 'open' stop row in loom_stops is NOT proof a loom
@@ -964,10 +1032,14 @@ def floor_payload(con, cfg, as_of=None):
 
     # Looms: the floor map coloured by 30-day average efficiency (scoreboard where live, else ERP), plus the looms
     # currently stopped and how long since (from the sensor stop log), and the running-shift efficiency.
-    looms = [{"loom": l["loom"], "loom_no": l["loom_no"],
-              "eff": (l["scb_eff"] if (scb.get("scb_live") and l.get("scb_eff") is not None) else l["erp_eff"]),
-              "erp_eff": l["erp_eff"], "scb_eff": l.get("scb_eff")} for l in w["looms"]]
+    # 0.23.0: the floor's loom grid is the beam-balance + efficiency screen (same as the Weaving tab) - live shift
+    # efficiency, stopped-now, and each loom's live beam-left bar with days and backup readiness.
+    bb = beam_balance(con, cfg, as_of)
+    looms = [{"loom": t["loom"], "loom_no": t["loom_no"], "shed": t["shed"],
+              "eff": (t["scb_eff"] if t["scb_eff"] is not None else t["erp_eff"]),
+              "erp_eff": t["erp_eff"], "scb_eff": t["scb_eff"], "beam": t["beam"]} for t in bb["tiles"]]
     stopped = _live_stopped_looms(con)
+    shed_header = bb["header"]
 
     # Production today: metres so far vs the 30-day daily average, and the top / bottom 3 looms. The ERP posts
     # production in ~3-day batches, so "today" is 0 until it comes in; when the live scoreboard is connected we use
@@ -1044,6 +1116,7 @@ def floor_payload(con, cfg, as_of=None):
             "sections": {k: on(k) for k in ("looms", "production", "beams", "store", "gate", "folding", "attention")},
             "shift": {"eff": scb.get("scb_eff_today"), "live": bool(scb.get("scb_live")), "shift": scb.get("scb_shift"),
                       "from": scb.get("scb_shift_from"), "updated": scb.get("scb_updated")},
+            "sheds": shed_header["sheds"], "erp_all_eff": shed_header["erp_all_eff"],   # 0.23.0 beam-balance header
             "looms": looms, "stopped": stopped, "production": production, "beams": beams, "store": store,
             "gate": gate, "folding": folding, "attention": attention}
 

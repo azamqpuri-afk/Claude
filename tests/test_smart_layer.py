@@ -1191,6 +1191,38 @@ def test_beam_days_left_backups_and_shrinkage(env):
     assert rows["LOOM-20"]["over"]
 
 
+def test_v0230_beam_balance_live_floor(env):
+    # 0.23.0 Feature A: beam balance + live efficiency screen (floor + Weaving).
+    from smart_layer.web import data as web_data
+    cfg, con = env
+    bb = web_data.beam_balance(con, cfg, END)
+    tiles, header = bb["tiles"], bb["header"]
+    assert len(tiles) == 24
+    by = {t["loom"]: t for t in tiles}
+    # every tile has the scoreboard-first efficiency pair and beam block shape
+    for t in tiles:
+        assert set(t) >= {"loom", "loom_no", "shed", "scb_eff", "erp_eff", "stopped", "since", "beam"}
+    # LOOM-12 has the least beam left -> lowest pct, flagged for days
+    b12 = by["LOOM-12"]["beam"]
+    assert b12 is not None and b12["pct"] is not None and b12["days"] is not None
+    assert b12["backup"] in ("ready", "similar", "none")
+    # live efficiency falls back to the 30-day scb figure when loom_monitor_live has no row for the loom
+    assert any(t["scb_eff"] is not None for t in tiles)
+    # header carries the all-shed efficiency, a stopped count and the refresh cadence
+    assert header["all_eff"] is not None
+    assert isinstance(header["stopped"], int) and header["stopped"] >= 0
+    assert header["refresh_seconds"] == 300
+    assert bb["scoreboard_available"] is True
+
+
+def test_v0230_shed_of_maps_loom_numbers():
+    from smart_layer.web import data as web_data
+    cfg = {"monitor": {"sheds": {"Shed 1": [1, 2, 3], "Shed 2": [20, 21]}}}
+    m = web_data._shed_of(cfg)
+    assert m.get(1) == "Shed 1" and m.get(3) == "Shed 1" and m.get(20) == "Shed 2"
+    assert web_data._shed_of({"monitor": {}}) == {}   # no sheds configured -> empty map
+
+
 def test_autoprofile_reads_and_fingerprints(env):
     cfg, _ = env
     con, _ = erp.connect(cfg["erp"], cfg.base_dir)

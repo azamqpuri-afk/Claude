@@ -306,6 +306,17 @@
   .loom .nm{font-size:11px;font-weight:700;opacity:.85} .loom .ef{font-size:22px;font-weight:800;line-height:1.15}
   .loom .er{font-size:11px;opacity:.8} .loom .dt{font-size:11px;opacity:.78}
   .loom.good{background:var(--green)} .loom.warn{background:var(--amber)} .loom.crit{background:var(--red)} .loom.old{background:var(--line);color:var(--muted)}
+  /* 0.23.0 Live floor grid (beam balance + efficiency) */
+  .bbgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+  .bbtile{border-radius:10px;padding:9px 11px;color:#0b1210;display:flex;flex-direction:column;gap:1px}
+  .bbtile.good{background:var(--green)} .bbtile.warn{background:var(--amber)} .bbtile.crit{background:var(--red)} .bbtile.old{background:var(--line);color:var(--muted)}
+  .bbtile.stop{outline:3px solid var(--red);outline-offset:-1px}
+  .bbtile .bbn{font-size:12px;font-weight:700;opacity:.9} .bbtile .bbe{font-size:26px;font-weight:800;line-height:1.05}
+  .bbtile .bber{font-size:11px;opacity:.85}
+  .bbar{height:7px;border-radius:4px;background:rgba(0,0,0,.18);overflow:hidden;margin-top:5px} .bbar i{display:block;height:100%}
+  .bbl{font-size:11px;opacity:.9;margin-top:2px;display:flex;align-items:center;gap:5px}
+  .bbk{display:inline-block;width:8px;height:8px;border-radius:50%;flex:0 0 auto}
+  .bbk.ok{background:#0b7a33} .bbk.sim{background:var(--blue)} .bbk.no{background:#7a1414}
   .legend2{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)} .legend2 i{width:11px;height:11px;border-radius:3px;display:inline-block;margin-right:5px;vertical-align:-1px}
   .cmp2{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 4px}
   .cmpbox{background:var(--teal-soft);border-radius:12px;padding:12px 14px}
@@ -547,6 +558,7 @@
       <button data-v="erp" aria-selected="true">ERP</button>
       <button data-v="scb" aria-selected="false">Scoreboard</button>
       <button data-v="cmp" aria-selected="false">Compare</button>
+      <button data-v="live" aria-selected="false">Live floor</button>
     </div>
 
     <div class="grid g5" id="wv-tiles" style="margin-bottom:16px"></div>
@@ -614,6 +626,12 @@
           <div class="pad"><div id="scb-cmp-dates" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
             <div class="tscroll" id="scb-cmp-out"></div></div></div>
       </div>
+    </div>
+
+    <!-- 0.23.0: Live floor view — beam balance + live efficiency, same screen as the floor display, 5-min refresh -->
+    <div id="wv-liveview" hidden>
+      <div class="card"><div class="hd"><h3>Live floor — efficiency &amp; beam balance</h3><span class="count" id="wv-live-note"></span></div>
+        <div class="pad"><div id="wv-live-grid" class="bbgrid"></div></div></div>
     </div>
 
     <!-- item AR-3: Weaving reports (all three views), reusing the Reports pane machinery, filtered to weaving sections -->
@@ -1639,15 +1657,52 @@ function wvSetView(v){
   try{ localStorage.setItem("sl-wvview", v); }catch(e){}
   $("#wv-view").querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", b.dataset.v===v));
   $("#wv-tiles").hidden      = v!=="erp";
-  $("#wv-floorwrap").hidden  = v==="cmp";            // floor shown in ERP + Scoreboard views
+  $("#wv-floorwrap").hidden  = v==="cmp" || v==="live";   // floor shown in ERP + Scoreboard views
   $("#wv-erpblocks").hidden  = v!=="erp";
   $("#wv-scb").hidden        = v!=="scb";
   $("#wv-cmpview").hidden     = v!=="cmp";
+  var lv=$("#wv-liveview"); if(lv) lv.hidden = v!=="live";
   wvSrc = (v==="scb") ? "scb" : "erp";               // the floor source follows the toggle
   if(D) renderWeaving();                              // re-render the floor/tiles for the chosen source (D is a module let, not window.D)
   if(v==="scb") initScb();                            // lazy-load the live scoreboard
   if(v==="cmp" && !STATIC_DATA) loadScbCompare();     // the merged Compare view
+  if(v==="live") startLiveFloor(); else stopLiveFloor();   // 0.23.0: beam-balance grid with its own 5-min refresh
   setTimeout(()=>Object.values(charts).forEach(ch=>ch.resize()),40);
+}
+// 0.23.0: Live floor (beam balance + efficiency), the same grid the floor display shows, refreshing on its own timer
+var liveTimer=null;
+function stopLiveFloor(){ if(liveTimer){ clearTimeout(liveTimer); liveTimer=null; } }
+function loomCls2(e){ return e==null?"old":(e>=80?"good":e>=70?"warn":"crit"); }
+async function startLiveFloor(){
+  stopLiveFloor();
+  if(STATIC_DATA){ $("#wv-live-grid").innerHTML='<p class="muted" style="padding:8px">Open the dashboard from the mill server to see the live floor.</p>'; return; }
+  try{
+    var j=await (await fetch("api/beams/live",{cache:"no-store"})).json();
+    var h=j.header||{};
+    var sheds=(h.sheds||[]).filter(function(s){return s.eff!=null;});
+    var shedTxt = sheds.length>1 ? (" · "+sheds.map(function(s){return esc(s.shed)+" "+s.eff+"%";}).join(" · ")) : "";
+    $("#wv-live-note").textContent = (h.all_eff!=null?("shed "+h.all_eff+"%"):"") + (h.erp_all_eff!=null?(" · ERP "+h.erp_all_eff+"%"):"")
+      + shedTxt + " · "+(h.stopped||0)+" stopped" + (h.updated?(" · "+esc(h.updated)):"");
+    $("#wv-live-grid").innerHTML = (j.tiles||[]).map(function(t){
+      var e = t.scb_eff!=null?t.scb_eff:t.erp_eff, cls=loomCls2(e);
+      var bar="";
+      var b=t.beam;
+      if(b && b.pct!=null){
+        var bc = (b.days!=null && b.days<1)?"var(--red)":(b.days!=null && b.days<=3?"var(--amber)":"var(--green)");
+        var bk = b.backup==="ready"?'<span class="bbk ok" title="backup ready"></span>':(b.backup==="similar"?'<span class="bbk sim" title="similar-ends beam"></span>':'<span class="bbk no" title="no sized backup"></span>');
+        var dtxt = b.days!=null?(b.days<1?"<1d":Math.round(b.days)+"d"):"";
+        bar = '<div class="bbar"><i style="width:'+Math.max(2,Math.min(100,b.pct))+'%;background:'+bc+'"></i></div><div class="bbl">'+num(b.m_left)+' m · '+dtxt+' '+bk+'</div>';
+      }
+      return '<div class="bbtile '+cls+(t.stopped?' stop':'')+'"><div class="bbn">'+esc(t.loom)+'</div>'+
+             '<div class="bbe">'+(e==null?"—":Math.round(e)+"%")+'</div>'+
+             '<div class="bber">'+(t.stopped?("stopped"+(t.since?(" "+esc(String(t.since).slice(11,16)||t.since)):"")):(t.erp_eff!=null?("ERP "+Math.round(t.erp_eff)+"%"):""))+'</div>'+bar+'</div>';
+    }).join("");
+    var ms = Math.max(60, (h.refresh_seconds||300))*1000;
+    liveTimer = setTimeout(startLiveFloor, ms);
+  }catch(e){
+    $("#wv-live-grid").innerHTML='<p class="muted" style="padding:8px">Could not load the live floor.</p>';
+    liveTimer = setTimeout(startLiveFloor, 60000);
+  }
 }
 // item AR-3: the Weaving reports card reuses the Reports pane's machinery, filtered to weaving sections
 var wvrRange={}, wvrInited=false;

@@ -249,6 +249,15 @@ class App:
         finally:
             con.close()
 
+    def beam_balance(self):
+        """0.23.0: the live beam-balance + efficiency screen (shared by the floor display and the Weaving tab)."""
+        from . import data as _data
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return _data.beam_balance(con, self.cfg)
+        finally:
+            con.close()
+
     def real_cost(self, day=None):
         """Item AQ: real cash cost/metre - headline (last closed month) + the per-month real-cash table (ex-GST
         heads + GST on purchases + the FBR challan actually paid), with each month's challan status and real margin."""
@@ -968,7 +977,7 @@ def get_response(app, path, query, check_licence=True):
                 "/api/closing/count-review", "/api/closing/counts-saved",
                 "/api/gully", "/api/gully/sets", "/api/gully/lines", "/api/gully/quality",
                 "/api/contracts-all", "/api/contract-report",
-                "/api/feed", "/api/feed/production", "/api/fabric/history", "/api/fabric/dispatches", "/api/finance/sales", "/api/finance/banks", "/api/finance/cost", "/api/finance/realcost",
+                "/api/feed", "/api/feed/production", "/api/fabric/history", "/api/fabric/dispatches", "/api/finance/sales", "/api/finance/banks", "/api/finance/cost", "/api/finance/realcost", "/api/beams/live",
                 "/api/edits", "/api/edits/detail",
                 "/api/looms/efficiency", "/api/looms/days",
                 "/api/scoreboard", "/api/scoreboard/trend", "/api/scoreboard/live", "/api/sensor/episode",
@@ -1008,6 +1017,8 @@ def get_response(app, path, query, check_licence=True):
             except ValueError:
                 return 400, {"error": "date must be YYYY-MM-DD"}, "application/json", {}
             return 200, app.real_cost(cday), "application/json", {}
+        if path == "/api/beams/live":                    # 0.23.0: live beam-balance + efficiency screen
+            return 200, app.beam_balance(), "application/json", {}
         if path == "/api/store/issues":                  # last issues of one item (store drill-down)
             return 200, app.issue_history(params.get("item", ""), params.get("limit", 20)), "application/json", {}
         if path in ("/api/store/rates", "/api/store/loom"):   # rates audit / loom consumption drill (optional from/to)
