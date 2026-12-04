@@ -669,6 +669,10 @@ ENTITIES += (
          C("cp", "REAL", "Grade-CP metres"),
          C("bwidth", "REAL", "Panels across the beam on the loom (3 for a 3-panel/Mehak beam, 1 for a wide loom)"),
          C("set_no", "TEXT", "Sizing set number of the beam being woven"),
+         C("beam_id", "TEXT", "Beam the shift wove on (so two rolls on one loom-date are kept apart)"),
+         C("trans_no", "TEXT", "ERP production transaction number"),
+         C("sr_no", "REAL", "Line serial within the transaction - the A and B of one roll are adjacent sr_no; a "
+                            "loom-date with two cuts (month-end) has two A+B pairs, ordered by sr_no"),
          C("contract_no", "TEXT", "Contract"),
          C("quality", "TEXT", "Quality / sort description")),
         date_column="prod_date",

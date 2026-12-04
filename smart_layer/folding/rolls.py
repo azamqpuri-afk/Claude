@@ -50,22 +50,44 @@ def _f(gcfg, key, default):
 # ---- the ERP and scoreboard sides -----------------------------------------------------------
 
 def _erp_rolls(con):
-    """{(loom_no, date): erp_metres} - one loom-date's ERP roll = sum of its A+B shift total_mtr. Also the beam
-    panels (bwidth) and quality for that loom-date."""
-    out, meta = {}, {}
+    """ERP rolls per loom, split into A+B pairs by sr_no - because ONE loom-date can hold TWO cuts (at month-end the
+    1st's cut is booked on the previous month's last day), so a plain loom-date sum would merge two rolls into one.
+    Rows of a loom-date are ordered by sr_no and grouped into rolls, each roll taking one of each shift (a repeated
+    shift, or a second beam_id, starts a new roll). Returns ({loom: [roll dicts]}, {(loom,date): meta})."""
+    rows_by_ld = {}
     try:
-        for loom, d, tot, bw, q, sn in con.execute(
-                "SELECT loom_code, prod_date, SUM(COALESCE(total_mtr,0)), MAX(COALESCE(bwidth,1)), MAX(quality), "
-                "MAX(set_no) FROM fold_production WHERE prod_date IS NOT NULL GROUP BY loom_code, prod_date"):
+        for loom, d, shift, tot, bw, q, sn, bid, sr in con.execute(
+                "SELECT loom_code, prod_date, shift, COALESCE(total_mtr,0), COALESCE(bwidth,1), quality, set_no, "
+                "beam_id, sr_no FROM fold_production WHERE prod_date IS NOT NULL"):
             n = _loom_no(loom)
             if n is None:
                 continue
-            k = (n, str(d)[:10])
-            out[k] = (tot or 0)                            # one grouped row per loom-date already sums A + B
-            meta[k] = {"bwidth": int(bw or 1), "quality": q, "set_no": sn}
+            rows_by_ld.setdefault((n, str(d)[:10]), []).append(
+                {"shift": str(shift or ""), "total": tot or 0, "bwidth": int(bw or 1), "quality": q, "set_no": sn,
+                 "beam_id": bid, "sr": (sr if sr is not None else 0)})
     except Exception:
-        pass
-    return out, meta
+        return {}, {}
+    by_loom, meta = {}, {}
+    for (loom, d), rows in rows_by_ld.items():
+        rows.sort(key=lambda r: r["sr"])
+        groups, cur = [], None
+        for r in rows:
+            start_new = (cur is None or r["shift"] in cur["shifts"] or len(cur["shifts"]) >= 2
+                         or (cur["beam_id"] and r["beam_id"] and r["beam_id"] != cur["beam_id"]))
+            if start_new:
+                cur = {"shifts": set(), "total": 0.0, "bwidth": r["bwidth"], "quality": r["quality"],
+                       "set_no": r["set_no"], "beam_id": r["beam_id"], "sr": r["sr"], "date": d}
+                groups.append(cur)
+            cur["shifts"].add(r["shift"])
+            cur["total"] += r["total"]
+        for g in groups:
+            by_loom.setdefault(loom, []).append({"date": d, "total": round(g["total"], 1), "bwidth": g["bwidth"],
+                                                 "quality": g["quality"], "set_no": g["set_no"], "sr": g["sr"]})
+        meta[(loom, d)] = {"bwidth": max(r["bwidth"] for r in rows), "quality": rows[0]["quality"],
+                           "set_no": rows[0]["set_no"]}
+    for loom in by_loom:
+        by_loom[loom].sort(key=lambda r: (r["date"], r["sr"]))
+    return by_loom, meta
 
 
 def _loom_code_map(con):
@@ -224,19 +246,19 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
         byloom[r["loom"]].append(r)
     for loom, rs in byloom.items():
         rs.sort(key=lambda x: (x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
-        used = set()
-        erp_dates = sorted(d for (ln, d) in erp if ln == loom)
+        erp_list = [dict(e, used=False) for e in erp.get(loom, [])]   # the loom's A+B-paired ERP rolls
         med = _median([e for e in (x["forms_total_m"] for x in rs[-med_n:]) if e], )
         for i, r in enumerate(rs):
             rd = _d(r["cut_date"])
             r["prev_cut_date"] = rs[i - 1]["cut_date"] if i > 0 else None
             nxt = _d(rs[i + 1]["cut_date"]) if i + 1 < len(rs) else None
-            # ERP pairing
-            best = None
-            for ed in erp_dates:
-                if ed in used:
+            # pair to the nearest unused ERP roll in the window; among equally-near ones (a loom-date with two cuts),
+            # take the one whose total is closest to this roll's forms (so the right half of a month-end pair matches)
+            best, bestkey = None, None
+            for e in erp_list:
+                if e["used"]:
                     continue
-                edd = _d(ed)
+                edd = _d(e["date"])
                 if edd is None or rd is None:
                     continue
                 delta = (edd - rd).days
@@ -244,12 +266,15 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                     continue
                 if nxt is not None and edd >= nxt:        # never pair past the next cut
                     continue
-                if best is None or abs(delta) < abs((_d(best) - rd).days):
-                    best = ed
+                key = (abs(delta), abs((e["total"] or 0) - (r["forms_total_m"] or 0)))
+                if bestkey is None or key < bestkey:
+                    best, bestkey = e, key
             if best is not None:
-                used.add(best)
-                r["erp_total_m"] = round(erp[(loom, best)], 1)
-                r["erp_date"] = best
+                best["used"] = True
+                r["erp_total_m"] = round(best["total"], 1)
+                r["erp_date"] = best["date"]
+                if best.get("bwidth"):
+                    r["bwidth_expected"] = best["bwidth"]
             # scoreboard from the previous cut to this cut
             r["scoreboard_m"] = _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)

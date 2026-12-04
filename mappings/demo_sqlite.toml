@@ -337,7 +337,8 @@ sql = """
 SELECT log_dt AS prod_date, loom_id AS loom_code, shift_cd AS shift,
        grade_a_mtr + grade_b_mtr + reject_mtr AS total_mtr,
        grade_a_mtr AS a, 0 AS a2, grade_b_mtr AS b, reject_mtr AS c, 0 AS cp,
-       3 AS bwidth, NULL AS set_no, order_ref AS contract_no, sort_no AS quality
+       3 AS bwidth, NULL AS set_no, beam_ref AS beam_id, log_id AS trans_no, log_id AS sr_no,
+       order_ref AS contract_no, sort_no AS quality
 FROM prd_shift_log
 WHERE log_dt >= :since
 """

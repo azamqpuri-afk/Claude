@@ -29,23 +29,20 @@ def seed(con, cfg, as_of=None, limit=40, looms=6, per_loom=7):
     """Fabricate readings for the most recent CONSECUTIVE ERP loom-dates (so the scoreboard window between cuts is
     about a day, as a real daily cut would be), then rebuild the rolls. Returns the refresh summary."""
     rnd = random.Random(24)
-    erp, meta = _erp_rolls(con)
-    # the most recent `per_loom` dates for each of the first `looms` looms (daily data -> consecutive)
-    dates_by_loom = {}
-    for (loom, d) in erp:
-        dates_by_loom.setdefault(loom, []).append(d)
+    by_loom, meta = _erp_rolls(con)
+    # the most recent `per_loom` ERP rolls for each of the first `looms` looms (daily data -> consecutive dates)
     picked = []
-    for loom in sorted(dates_by_loom)[:looms]:
-        for d in sorted(dates_by_loom[loom], reverse=True)[:per_loom]:
-            picked.append(((loom, d), erp[(loom, d)]))
+    for loom in sorted(by_loom)[:looms]:
+        for e in sorted(by_loom[loom], key=lambda x: (x["date"], x["sr"]), reverse=True)[:per_loom]:
+            picked.append((loom, e["date"], e))
     rows = picked[:limit] if limit else picked
     sides3 = [str(s) for s in (cfg["folding"].get("sides") or ["P.S", "TK", "R.S"])]
     with con:
         con.execute("DELETE FROM folding_readings WHERE photo_hash LIKE 'demo:%'")
-        for i, ((loom, d), total) in enumerate(rows):
-            m = meta.get((loom, d), {})
-            bw = m.get("bwidth") or 1
-            quality = m.get("quality")
+        for i, (loom, d, e) in enumerate(rows):
+            total = e["total"]
+            bw = e.get("bwidth") or 1
+            quality = e.get("quality")
             sides = sides3 if bw >= len(sides3) else [""]
             # deliberate demo problems: a mismatch, a missing side, a form-sum error - the rest auto-accept
             mismatch = (i % 5 == 0)
@@ -55,7 +52,7 @@ def seed(con, cfg, as_of=None, limit=40, looms=6, per_loom=7):
             present = sides[:-1] if drop_side else sides
             per = form_total / max(1, len(present))
             cut_min = 14 * 60 + (i % 5) * 7
-            ph = f"demo:{loom}:{d}"
+            ph = f"demo:{loom}:{d}:{e['sr']}"
             for ix, side in enumerate(present):
                 pcs = _pieces(per, rnd.randint(2, 4), rnd)
                 box = round(sum(pcs), 1)

@@ -2865,6 +2865,30 @@ def test_v0240_folding_rolls_and_checks():
     assert 9 not in {r["loom"] for r in engine.rolls_view(con, cfg, date(2026, 12, 2), "owner")["rolls"]}
 
 
+def test_v0240_folding_two_cuts_one_date(monkeypatch):
+    # month-end: one loom-date holds TWO cuts (the ERP has two A+B pairs by sr_no). Each form roll must pair to its
+    # own ERP roll, not to the merged sum.
+    from smart_layer.folding import engine, rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L02','LOOM-02')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no, trans_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", [
+                        ("2026-11-30", "2", "A", 372, 1, 11, "2408", "B1"), ("2026-11-30", "2", "B", 316, 1, 12, "2408", "B1"),
+                        ("2026-11-30", "2", "A", 137, 1, 87, "2408", "B2"), ("2026-11-30", "2", "B", 58, 1, 88, "2408", "B2")])
+
+    def rd(h, loom, cd, ct, pieces):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, "
+                    "forms_total_m, pieces_json, ok) VALUES (?,?,?,?,?,?,?,?,1)",
+                    (h, 0, loom, cd, ct, "", sum(pieces), json.dumps([{"length": str(p)} for p in pieces])))
+    rd("r1", 2, "2026-11-30", "9:00 AM", [688])    # the 30-Nov cut (688) ...
+    rd("r2", 2, "2026-12-01", "9:00 AM", [195])    # ... and the 1-Dec cut, booked on 30-Nov in the ERP (195)
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[2])
+    rs = sorted(rolls.assemble(con, cfg, date(2026, 12, 2)), key=lambda r: r["cut_date"])
+    assert rs[0]["erp_total_m"] == 688 and rs[1]["erp_total_m"] == 195    # each half matched, not the 883 merge
+    assert all(not r["flags"] for r in rs)                                # both auto-accept
+
+
 def test_v0240_folding_run_mocked(monkeypatch):
     # the pipeline: a mocked Drive + Gemini -> readings stored -> rolls built, with no Google libraries needed.
     from smart_layer.folding import run, drive, ocr

@@ -689,12 +689,13 @@ LEFT JOIN dostex.ach se ON se.ac = c.seller
 
 [entities.fold_production]
 # 0.24 Folding: the ERP production entry that IS the folding result (WV_PROD_V, TT='PRODUCTION'). One row per loom
-# per shift (A/B) per day; the roll's ERP metres = sum of the loom-date's A+B total_mtr. BWIDTH is the panel count.
+# per shift (A/B) per day. A roll's ERP metres = one A+B pair's total_mtr; a loom-date can hold TWO cuts (month-end,
+# both dated the last day), so the engine pairs by sr_no (A and B of a roll are adjacent). BWIDTH is the panel count.
 sql = """
 SELECT TRUNC(TD) AS prod_date, TO_CHAR(LCODE) AS loom_code, SHIFT AS shift,
        NVL(TOTAL_MTR, 0) AS total_mtr, NVL(A, 0) AS a, NVL(A2, 0) AS a2, NVL(B, 0) AS b, NVL(C, 0) AS c,
-       NVL(CP, 0) AS cp, NVL(BWIDTH, 1) AS bwidth, TO_CHAR(SET_NO) AS set_no, TO_CHAR(CONT_NO) AS contract_no,
-       QUALITY AS quality
+       NVL(CP, 0) AS cp, NVL(BWIDTH, 1) AS bwidth, TO_CHAR(SET_NO) AS set_no, TO_CHAR(BEAM_ID) AS beam_id,
+       TO_CHAR(TRANS_NO) AS trans_no, SR_NO AS sr_no, TO_CHAR(CONT_NO) AS contract_no, QUALITY AS quality
 FROM dostex.wv_prod_v
 WHERE TT = 'PRODUCTION' AND TD >= :since
 """
