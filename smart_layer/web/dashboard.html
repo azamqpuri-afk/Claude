@@ -755,6 +755,7 @@
   <!-- GATE PASSES -->
   <section class="pane" data-pane="gate" hidden>
     <div class="grid g4" id="gate-tiles" style="margin-bottom:16px"></div>
+    <div id="gate-photocheck"></div>
     <div class="tools">
       <label class="fld">🔎 <input id="gate-q" placeholder="Search gate pass, party, item, vehicle"></label>
       <label class="fld">Type <select id="gate-type"><option value="">All types</option></select></label>
@@ -2562,7 +2563,31 @@ function initGate(){
       tile("🏷 Types", num(new Set(j.rows.map(r=>r[0])).size), "");
     if(!gateReady){ gateReady=true; [...new Set(j.rows.map(r=>r[0]))].filter(Boolean).sort().forEach(t=>$("#gate-type").insertAdjacentHTML("beforeend",`<option>${esc(t)}</option>`)); }
   }).catch(()=>{});
+  loadGatePhotoCheck();
   loadGate();
+}
+/* 0.24 Gate: the photo-vs-ERP check (only shows when the Gate module is on and has checks) */
+var GATE_DIFF={party:"party differs",vehicle:"vehicle differs",line_count:"line count differs",qty:"quantity differs"};
+function loadGatePhotoCheck(){
+  if(STATIC_DATA) return;
+  fetch("api/gate/checks").then(r=>r.json()).then(j=>{
+    var all=j.checks||[]; if(!all.length){ $("#gate-photocheck").innerHTML=""; return; }
+    var review=all.filter(c=>c.status!=="ok");
+    var head=`<div class="hd"><h3>📷 Gate photo check</h3><span class="count">${all.length} checked · ${review.length} need a look · ${all.length-review.length} OK</span></div>`;
+    var rows=all.map(function(c){
+      var fl=(c.diffs||[]).map(function(d){return '<span class="tag low" style="font-size:10px">'+esc(GATE_DIFF[d]||d)+'</span>';}).join(" ");
+      var st=c.status==="ok"?'<span class="tag ok">OK</span>':(c.status==="unmatched"?'<span class="tag mid">no ERP pass</span>':'<span class="tag low">check</span>');
+      return '<tr><td>'+esc((c.direction||"").toUpperCase())+'</td><td>'+esc(c.ge_no||c.gp_no||"")+'</td><td class="muted">'+esc(c.gp_date||"")+'</td>'+
+        '<td>'+esc(c.party||"—")+(c.party&&c.erp_party&&c.diffs.indexOf("party")>=0?' <span class="muted">vs '+esc(c.erp_party)+'</span>':'')+'</td>'+
+        '<td>'+esc(c.vehicle||"—")+(c.diffs.indexOf("vehicle")>=0&&c.erp_vehicle?' <span class="muted">vs '+esc(c.erp_vehicle)+'</span>':'')+'</td>'+
+        '<td class="num">'+(c.read_qty==null?"—":num(c.read_qty))+(c.diffs.indexOf("qty")>=0&&c.erp_qty!=null?' <span class="muted">vs '+num(c.erp_qty)+'</span>':'')+'</td>'+
+        '<td>'+st+' '+fl+'</td><td>'+(c.status!=="ok"?'<button class="btn ghost ga-acc" data-c="'+esc(c.check_id)+'">Accept</button>':'')+'</td></tr>';
+    }).join("");
+    $("#gate-photocheck").innerHTML='<div class="card" style="margin-bottom:16px">'+head+'<div class="tscroll"><table class="edtbl"><thead><tr><th>Dir</th><th>GE/GP</th><th>Date</th><th>Party</th><th>Vehicle</th><th>Qty</th><th>Status</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+    $("#gate-photocheck").querySelectorAll(".ga-acc").forEach(function(b){ b.onclick=function(){
+      fetch("api/gate/action",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({check_id:b.dataset.c,action:"accept",who:""})})
+        .then(r=>r.json()).then(function(k){ if(k.ok) loadGatePhotoCheck(); }); }; });
+  }).catch(()=>{ $("#gate-photocheck").innerHTML=""; });
 }
 var gateData=null;
 function loadGate(){

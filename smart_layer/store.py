@@ -199,6 +199,24 @@ def create(con):
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_pieces_l ON folding_pieces (loom, cut_date, quality)")
     con.execute("CREATE TABLE IF NOT EXISTS folding_actions "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, roll_id TEXT, action TEXT, detail TEXT)")
+    # 0.24 Gate: the gate-pass slip photos, what the OCR read off them, and how they compare to the ERP gate pass.
+    # Store-only, never written to the ERP. A hash blocks the same photo twice; photos within a few minutes are one pass.
+    con.execute("CREATE TABLE IF NOT EXISTS gate_photos "
+                "(hash TEXT PRIMARY KEY, drive_id TEXT, filename TEXT, captured_at TEXT, fetched_at TEXT, caption TEXT, "
+                " direction TEXT, ge_no TEXT, check_id TEXT, status TEXT, reason TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS gate_reads "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, photo_hash TEXT, model TEXT, read_at TEXT, direction TEXT, "
+                " ge_no TEXT, gp_no TEXT, slip_date TEXT, party TEXT, vehicle TEXT, lines_json TEXT, raw_json TEXT, "
+                " ok INTEGER, note TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_reads_p ON gate_reads (photo_hash)")
+    con.execute("CREATE TABLE IF NOT EXISTS gate_checks "
+                "(check_id TEXT PRIMARY KEY, direction TEXT, ge_no TEXT, gp_no TEXT, gp_date TEXT, type TEXT, "
+                " party TEXT, vehicle TEXT, erp_party TEXT, erp_vehicle TEXT, erp_lines INTEGER, read_lines INTEGER, "
+                " erp_qty REAL, read_qty REAL, diffs_json TEXT, photo_hashes TEXT, status TEXT, "
+                " created_at TEXT, updated_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_checks_k ON gate_checks (direction, ge_no)")
+    con.execute("CREATE TABLE IF NOT EXISTS gate_actions "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, check_id TEXT, action TEXT, detail TEXT)")
     con.commit()
 
 

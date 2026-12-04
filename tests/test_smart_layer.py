@@ -2955,6 +2955,89 @@ def test_v0240_folding_demo_pipeline():
     assert engine.rolls_view(con, cfg, END, "all")["count"] == summ["rolls"]
 
 
+# ------------------------------------------------------------------- 0.24 Gate
+
+def _gate_cfg(**over):
+    return {"gate": {**config.DEFAULTS["gate"], "enabled": True, **over},
+            "folding": {**config.DEFAULTS["folding"]}}
+
+
+def test_v0240_gate_match_and_compare():
+    from smart_layer.gate import engine
+    con = store.open_store(":memory:")
+    # two ERP gate passes: one IN (ge 640, two lines) and one OUT (ge 668)
+    con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, "
+                    "vehicle, item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+                        ("A", "10", "640", "2026-11-20", "in", "IGP yarn", "Nishat", "LES-123", "30/1 PC", 500, "kg"),
+                        ("A", "10", "640", "2026-11-20", "in", "IGP yarn", "Nishat", "LES-123", "40/1 PC", 300, "kg"),
+                        ("B", "22", "668", "2026-11-21", "out", "OGP fabric", "Al-Karam", "KHI-999", "grey", 1200, "m")])
+    passes, by_ge, by_gp = engine._erp_passes(con)
+    assert len(passes) == 2 and by_ge[("in", "640")]["line_count"] == 2 and by_ge[("in", "640")]["total_qty"] == 800
+
+    def photo(h, direc, ge, party, veh, lines, cap_dt="2026-11-20 10:00:00"):
+        con.execute("INSERT INTO gate_photos (hash, captured_at, caption, direction, ge_no, status) VALUES (?,?,?,?,?, 'read')",
+                    (h, cap_dt, f"{direc} {ge}", direc, ge))
+        con.execute("INSERT INTO gate_reads (photo_hash, direction, ge_no, party, vehicle, lines_json, ok) VALUES (?,?,?,?,?,?,1)",
+                    (h, direc, ge, party, veh, json.dumps(lines)))
+    # a clean IN slip (matches 640), a vehicle-mismatch OUT slip (668), and an unmatched slip (ge 999)
+    photo("p1", "in", "640", "Nishat Mills", "LES-123", [{"qty": 500, "unit": "kg"}, {"qty": 300, "unit": "kg"}])
+    photo("p2", "out", "668", "Al-Karam", "KHI-000", [{"qty": 1200, "unit": "m"}], "2026-11-21 10:00:00")
+    photo("p3", "in", "999", "Someone", "XX-1", [{"qty": 5, "unit": "kg"}], "2026-11-22 10:00:00")
+    con.commit()
+    cfg = _gate_cfg()
+    engine.refresh(con, cfg, date(2026, 11, 23))
+    by = {c["ge_no"]: c for c in engine.checks_view(con, cfg, audience="all")["checks"]}
+    assert by["640"]["status"] == "ok" and not by["640"]["diffs"]        # party fuzzy-matches, qty + lines match
+    assert by["668"]["status"] == "review" and "vehicle" in by["668"]["diffs"]
+    assert by["999"]["status"] == "unmatched"
+    assert engine.checks_view(con, cfg, audience="review")["count"] == 2  # the mismatch + the unmatched
+    # the owner accepts the vehicle one -> it clears
+    engine.log_action(con, by["668"]["check_id"], "accept", "owner", "full")
+    engine.refresh(con, cfg, date(2026, 11, 23))
+    assert {c["ge_no"]: c for c in engine.checks_view(con, cfg)["checks"]}["668"]["status"] == "ok"
+
+
+def test_v0240_gate_caption_parse():
+    from smart_layer.gate import run
+    assert run.parse_caption("IN 640") == ("in", "640")
+    assert run.parse_caption("OUT GE-668") == ("out", "668")
+    assert run.parse_caption("O 668") == ("out", "668")
+    assert run.parse_caption("inward gate entry 1203") == ("in", "1203")
+
+
+def test_v0240_gate_run_mocked(monkeypatch):
+    from smart_layer.gate import run, ocr, engine
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, vehicle, "
+                "item, qty, uom) VALUES ('A','10','640','2026-11-20','in','IGP yarn','Nishat','LES-1','y',500,'kg')")
+    monkeypatch.setattr(run, "poll", lambda con, cfg, download=True: {
+        "ok": True, "new": [{"hash": "g1", "mime": "image/jpeg", "bytes": b"x", "direction": "in", "ge_no": "640"}]})
+    monkeypatch.setattr(ocr, "read_slip", lambda con, cfg, b, mime="image/jpeg": {
+        "ok": True, "model": "mock", "direction": "in", "ge_no": "640", "party": "Nishat", "vehicle": "LES-1",
+        "lines": [{"qty": 500, "unit": "kg"}]})
+    res = run.run(con, _gate_cfg(), date(2026, 11, 23))
+    assert res["read"] == 1 and res["checks"] == 1 and res["ok"] == 1
+
+
+def test_v0240_gate_demo_pipeline():
+    import tempfile
+    from smart_layer.gate import demo as gdemo, engine
+    tmp = Path(tempfile.mkdtemp())
+    build_demo_erp.build(tmp / "demo_erp.db", END)
+    (tmp / "config.toml").write_text(
+        '[company]\nname="T"\n[erp]\ndriver="sqlite"\npath="demo_erp.db"\nmapping="%s"\n[store]\npath="store.db"\n'
+        '[gate]\nenabled=true\n' % (ROOT / "mappings" / "demo_sqlite.toml").as_posix())
+    cfg = config.load(tmp / "config.toml")
+    e = erp.ERP(*erp.connect(cfg["erp"], cfg.base_dir), erp.Mapping(cfg.path(cfg["erp"]["mapping"])),
+                cfg["sources"], cfg.base_dir)
+    con = store.open_store(cfg.path(cfg["store"]["path"]))
+    store.sync(con, e, 400, log=lambda *_: None)
+    assert con.execute("SELECT COUNT(*) FROM gate_passes WHERE ge_no IS NOT NULL").fetchone()[0] > 0
+    summ = gdemo.seed(con, cfg, END)
+    assert summ["checks"] > 10 and summ["ok"] > 0 and summ["review"] > 0
+    assert engine.checks_view(con, cfg, END, "all")["count"] == summ["checks"]
+
+
 def test_v0171_line_tick_keyed_by_date_doc_yarn(env):
     cfg, con = env
     from smart_layer import manual

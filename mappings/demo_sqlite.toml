@@ -266,7 +266,7 @@ FROM hr_loan WHERE loan_dt >= :since
 
 [entities.gate_passes]
 sql = """
-SELECT gp_id AS gatepass_id, gp_no AS gp_no, gp_dt AS gp_date, io AS direction, gtype AS type,
+SELECT gp_id AS gatepass_id, gp_no AS gp_no, rowid AS ge_no, gp_dt AS gp_date, io AS direction, gtype AS type,
        NULL AS party_code, party AS party_name, vehicle AS vehicle, driver AS driver,
        NULL AS item_code, item AS item, qty AS qty, uom AS uom, NULL AS contract_no, beam AS beam_no, entered_by AS entered_by
 FROM gatepass WHERE gp_dt >= :since

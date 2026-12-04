@@ -492,6 +492,8 @@ ENTITIES += (
         "Numbers repeat across types and over time, so each slip is identified by gatepass_id, not the bare number.",
         (C("gatepass_id", "TEXT", "Unique slip id (type + number + date), so same-numbered passes never clash", True),
          C("gp_no", "TEXT", "Gate pass number as written on the slip", True),
+         C("ge_no", "TEXT", "Gate-entry number (the gate register's GE_NO; the key a gate photo's caption carries). "
+                            "Separate IN / OUT series; absent on some OUT passes, where gp_no + type + date is used"),
          C("gp_date", "DATE", "Gate pass date", True),
          C("direction", "TEXT", "'in' = came into the mill, 'out' = left the mill", True),
          C("type", "TEXT", "Kind of gate pass (OGP fabric, IGP yarn, store GRN, empty beam to sizer ...)", True),

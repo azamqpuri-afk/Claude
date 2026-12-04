@@ -537,7 +537,7 @@ FROM u WHERE u.n_acc = 1 AND u.n_emp = 1
 [entities.gate_passes]
 sql = """
 SELECT g.dt || '-' || TO_CHAR(g.gp_no) || '-' || TO_CHAR(g.gp_date, 'YYYYMMDD') AS gatepass_id,
-       TO_CHAR(g.gp_no) AS gp_no, TRUNC(g.gp_date) AS gp_date,
+       TO_CHAR(g.gp_no) AS gp_no, TO_CHAR(g.ge_no) AS ge_no, TRUNC(g.gp_date) AS gp_date,
        CASE g.mt WHEN 'I' THEN 'in' ELSE 'out' END AS direction,
        CASE g.dt WHEN 'GPOUT' THEN 'OGP fabric' WHEN 'GPIN' THEN 'IGP fabric'
                  WHEN 'IGP_YARN' THEN 'IGP yarn' WHEN 'OGP_YARN' THEN 'OGP yarn'
@@ -551,7 +551,7 @@ SELECT g.dt || '-' || TO_CHAR(g.gp_no) || '-' || TO_CHAR(g.gp_date, 'YYYYMMDD') 
 FROM dostex.gate_reg_v g WHERE g.gp_date >= :since
 UNION ALL
 SELECT 'EB-' || m.tt || '-' || m.gp_no || '-' || TO_CHAR(m.gp_date, 'YYYYMMDD'),
-       m.gp_no, TRUNC(m.gp_date), CASE WHEN m.tt = 'OGP_EMPTY_BEAMS' THEN 'out' ELSE 'in' END,
+       m.gp_no, CAST(NULL AS VARCHAR2(50)), TRUNC(m.gp_date), CASE WHEN m.tt = 'OGP_EMPTY_BEAMS' THEN 'out' ELSE 'in' END,
        CASE m.tt WHEN 'OGP_EMPTY_BEAMS' THEN 'Empty beam to sizer'
                  WHEN 'IGP_EMPTY_BEAMS' THEN 'Empty beam back' ELSE m.tt END,
        m.ac1, a.an, m.vehicle, m.driver,
@@ -564,7 +564,7 @@ LEFT JOIN dostex.ach a ON a.ac = m.ac1
 WHERE m.tt IN ('OGP_EMPTY_BEAMS', 'IGP_EMPTY_BEAMS') AND m.gp_date >= :since
 UNION ALL
 SELECT 'SB-' || m.tt || '-' || m.gp_no || '-' || TO_CHAR(m.gp_date, 'YYYYMMDD'),
-       m.gp_no, TRUNC(m.gp_date), 'in', 'Sized beam in',
+       m.gp_no, CAST(NULL AS VARCHAR2(50)), TRUNC(m.gp_date), 'in', 'Sized beam in',
        NVL(m.ac1, m.ac2), a.an, m.vehicle, m.driver,
        CAST(NULL AS VARCHAR2(50)), CAST(NULL AS VARCHAR2(200)), CAST(NULL AS NUMBER), 'beam',
        CAST(NULL AS NUMBER), CAST(NULL AS NUMBER), CAST(NULL AS NUMBER), CAST(NULL AS NUMBER),

@@ -148,6 +148,34 @@ def _folding_tick(cfg):
         print(f"Folding tick skipped: {str(e)[:120]}")
 
 
+def _gate_tick(cfg):
+    """0.24 Gate: one pipeline tick on the live sync (poll Drive, read new gate slips, rebuild the checks). Silent
+    no-op when off or unconfigured; never breaks the sync."""
+    try:
+        from . import gate
+        if not gate.enabled(cfg):
+            return
+        res = gate.run.run(_store(cfg), cfg)
+        if res.get("read") or res.get("failed"):
+            print(f"Gate: read {res.get('read', 0)} slip(s), {res.get('review', 0)} need review.")
+    except Exception as e:
+        print(f"Gate tick skipped: {str(e)[:120]}")
+
+
+def cmd_gate(cfg, args):
+    from . import gate
+    con = _store(cfg)
+    if getattr(args, "seed_demo", False):
+        from .gate import demo as gdemo
+        print("Seeding demo gate reads:", gdemo.seed(con, cfg))
+        return 0
+    if not gate.enabled(cfg):
+        print("Gate is off. Set [gate] enabled = true (and drive_folder / credentials_file / the Gemini key).")
+        return 0
+    print(gate.run.run(con, cfg))
+    return 0
+
+
 def cmd_folding(cfg, args):
     from . import folding
     con = _store(cfg)
@@ -180,6 +208,7 @@ def _cmd_sync(cfg, args):
         res = store.sync(_store(cfg), e, days, entities=ent, full_history=(), fabric_history=False,
                          short_history=short, track_changes=True)
         _folding_tick(cfg)                               # 0.24 Folding: poll Drive + read new forms (no-op when off)
+        _gate_tick(cfg)                                  # 0.24 Gate: poll Drive + read new gate slips (no-op when off)
         return _sync_exit(res)
     print(f"Syncing from {e.mapping.name} (last {cfg['sync']['history_days']} days; full history for yarn and fabric)")
     res = store.sync(_store(cfg), e, cfg["sync"]["history_days"], entities=args.entities,
@@ -801,6 +830,8 @@ def main(argv=None):
     fo = sub.add_parser("folding")                        # 0.24 Folding: run the pipeline / seed demo / import the sheet
     fo.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo readings")
     fo.add_argument("--import", dest="import_sheet", help="one-time import of the approved Piece Log (xlsx/csv export)")
+    ga = sub.add_parser("gate")                           # 0.24 Gate: run the pipeline / seed demo
+    ga.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo gate reads")
     mg = sub.add_parser("morning")
     mg.add_argument("--date")
     ns = sub.add_parser("night-sensor")
@@ -878,13 +909,13 @@ def main(argv=None):
         return rc
     cfg = config.load(args.config)
     if args.cmd in ("sync", "report", "audit", "ask", "notify-changes", "morning", "night-sensor", "weft-check",
-                    "run-scheduled", "folding"):
+                    "run-scheduled", "folding", "gate"):
         from .licence import require                      # licence can be installed from its own Licence screen
         require(cfg)
     return {"check": cmd_check, "sync": cmd_sync, "report": cmd_report, "audit": cmd_audit, "ask": cmd_ask, "serve": cmd_serve,
             "dashboard": cmd_dashboard, "autoprofile": cmd_autoprofile, "notify-changes": cmd_notify_changes,
             "morning": cmd_morning, "night-sensor": cmd_night_sensor, "weft-check": cmd_weft_check,
-            "run-scheduled": cmd_run_scheduled, "folding": cmd_folding,
+            "run-scheduled": cmd_run_scheduled, "folding": cmd_folding, "gate": cmd_gate,
             "status": cmd_status, "grants": cmd_grants, "licence": cmd_licence,
             "install-mapping": cmd_install_mapping,
             "set-password": cmd_set_password}[args.cmd](cfg, args)

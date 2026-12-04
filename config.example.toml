@@ -235,6 +235,21 @@ reuse_to = { default = "weft" }
 # token = "a-long-random-device-token"  # or a device token: open /folding?prod_token=...
 # ocr_prompt = "..."                    # override the built-in form-reading prompt ({VALID} = valid_looms); blank = built-in
 
+# 0.24 Gate (Gate Passes → photo check). OFF by default. Reads the gate-pass slip photos the gate's WhatsApp webhook
+# saves to a Drive folder, and compares party / vehicle / line count / quantity against the ERP gate pass (matched on
+# direction + GE number, or gp_no + date). A mismatch goes to owner review. Needs the Gemini key + a Drive SA (may be
+# the same service account as folding).
+[gate]
+# enabled = true
+# drive_folder = "0A1b2c3...."          # the Drive folder the gate webhook writes slip photos into
+# credentials_file = "C:/SmartLayer/folding-sa.json"   # Drive service account (blank = reuse folding's)
+# start_date = "2026-11-01"
+# window_min = 3                        # photos from the gate within this many minutes = one gate pass
+# qty_tol_pct = 2                       # a line qty is "off" when it differs from the ERP by more than this %
+# match_days = 2                        # match a photo set to an ERP gate pass within this many days (gp_no fallback)
+# gemini_models = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]   # GEMINI_API_KEY in .env
+# ocr_prompt = "..."                    # override the built-in gate-slip prompt; blank = built-in
+
 [cost]
 # Map a ledger account_group or head name to a cost bucket for the cost-per-metre report.
 # Buckets: store | payroll | power | sizing | other. Example:

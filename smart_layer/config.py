@@ -73,6 +73,20 @@ DEFAULTS = {
         "daily_read_limit": 0,                     # 0 = no cap; else stop reading after this many Gemini calls in a day
         "users": [],                              # basic-auth logins for the production "Roll differences" screen (role = production)
         "token": ""},                             # device token for the production screen (like the floor token)
+    "gate": {                                     # 0.24 Gate: read the gate-pass slip photos and compare vs the ERP gate pass
+        "enabled": False,                         # OFF by default
+        "drive_folder": "",                       # Drive folder the gate WhatsApp webhook saves photos into
+        "credentials_file": "",                   # Drive service-account JSON (Viewer); blank = idle (may share folding's)
+        "start_date": "",                         # read gate photos from this date on (ISO); blank = all
+        "gemini_key_env": "GEMINI_API_KEY",       # env var holding the Gemini key
+        "gemini_models": ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+        "model_skip_hours": 6, "max_retries_per_model": 2,
+        "ocr_prompt": "",                         # the gate-slip OCR prompt (blank = built-in generic)
+        "window_min": 3,                          # photos from the gate within this many minutes = one gate pass
+        "qty_tol_pct": 2.0,                       # a line qty is "off" when it differs from the ERP by more than this %
+        "match_days": 2,                          # match a photo set to an ERP gate pass within this many days
+        "poll_seconds": 300, "daily_read_limit": 0,
+        "users": [], "token": ""},                # gate review login (role = production) / device token
     "cost": {"heads": {},                         # map a ledger account_group/head -> a cost bucket (store/payroll/power/sizing/other)
              "closed_requires": ["store", "payroll"]},   # a month is "closed" (month-end entries posted) when these buckets are all > 0
     "monitor": {                                  # loom-monitor (scoreboard) efficiency

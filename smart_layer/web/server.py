@@ -703,6 +703,25 @@ class App:
         finally:
             con.close()
 
+    # ---- 0.24 Gate ----------------------------------------------------------------------------
+    def gate_checks(self, audience="all", day=None):
+        from .. import gate
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return gate.engine.checks_view(con, self.cfg, day, audience=audience)
+        finally:
+            con.close()
+
+    def save_gate_action(self, check_id, action, who="", role="", detail=""):
+        from .. import gate
+        if action not in ("accept", "dispute", "rematch"):
+            return {"ok": False, "error": "not allowed"}
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return gate.engine.log_action(con, str(check_id)[:160], action, who, role, str(detail)[:500])
+        finally:
+            con.close()
+
     def closing_counts(self, day, party, quality=None):
         """The warp/weft closing counts in effect for a party's closing, prefilled for the editable dashboard panel,
         plus the party's qualities and any cross-party fabric deliveries."""
@@ -1031,6 +1050,14 @@ def get_response(app, path, query, check_licence=True):
                                               end=p.get("end")), "application/json", {}
         aud = "folder" if path == "/api/folding/differences" else ("owner" if path == "/api/folding/review" else "all")
         return 200, app.folding_rolls(audience=aud, day=day, loom=loom), "application/json", {}
+    if path in ("/api/gate/checks", "/api/gate/review"):      # 0.24 Gate photo checks
+        p = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+        day = None
+        try:
+            day = date.fromisoformat(p["date"]) if p.get("date") else None
+        except ValueError:
+            pass
+        return 200, app.gate_checks(audience=("review" if path == "/api/gate/review" else "all"), day=day), "application/json", {}
     if path == "/api/licence":
         st = licence.status(app.cfg)
         return 200, {"state": st.state, "message": st.message, "allowed": st.allowed,
@@ -1435,6 +1462,15 @@ def handler(app):
                     body = json.loads(self.rfile.read(n) or b"{}")
                     return self._send(200, app.save_folding_action(
                         str(body.get("roll_id", ""))[:120], str(body.get("action", ""))[:40],
+                        str(body.get("who", "")).strip()[:60], role, str(body.get("detail", ""))[:500]))
+                except Exception as e:
+                    return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
+            if self.path == "/api/gate/action":              # 0.24: owner action on a gate check (accept / dispute)
+                try:
+                    n = min(int(self.headers.get("Content-Length", 0)), 20000)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    return self._send(200, app.save_gate_action(
+                        str(body.get("check_id", ""))[:160], str(body.get("action", ""))[:40],
                         str(body.get("who", "")).strip()[:60], role, str(body.get("detail", ""))[:500]))
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
