@@ -2888,6 +2888,17 @@ def test_v0240_folding_two_cuts_one_date(monkeypatch):
     assert rs[0]["erp_total_m"] == 688 and rs[1]["erp_total_m"] == 195    # each half matched, not the 883 merge
     assert all(not r["flags"] for r in rs)                                # both auto-accept
 
+    # the real Oracle also has a loom-date where B comes BEFORE A in the second roll (30-Nov loom 9: A5,B6,B53,A54).
+    # The split keys on sr_no + "a repeated shift starts a new roll", so it must not require A first.
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L09','LOOM-09')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no, trans_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", [
+                        ("2026-11-30", "9", "A", 400, 1, 5, "2410", "C1"), ("2026-11-30", "9", "B", 300, 1, 6, "2410", "C1"),
+                        ("2026-11-30", "9", "B", 150, 1, 53, "2410", "C2"), ("2026-11-30", "9", "A", 120, 1, 54, "2410", "C2")])
+    con.commit()
+    nine = sorted(rolls._erp_rolls(con)[0][9], key=lambda e: e["sr"])
+    assert [e["total"] for e in nine] == [700, 270]                      # [A5+B6], [B53+A54] - B-before-A still pairs
+
 
 def test_v0240_folding_run_mocked(monkeypatch):
     # the pipeline: a mocked Drive + Gemini -> readings stored -> rolls built, with no Google libraries needed.
