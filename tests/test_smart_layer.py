@@ -2808,6 +2808,118 @@ def test_v0230_set_yield_weaving_shrinkage(env):
         cfg.data["gully"] = saved
 
 
+# ------------------------------------------------------------------- 0.24 Folding
+
+def _fold_cfg(**over):
+    return {"folding": {**config.DEFAULTS["folding"], "enabled": True, "valid_looms": [5, 7, 9], **over}}
+
+
+def test_v0240_folding_parse():
+    from smart_layer.folding import parse
+    assert parse.piece_length("198-4") == 198 + 4 / 16        # metres - sixteenths
+    assert parse.piece_length("198.4") == 198 + 4 / 16        # dot is the same separator, NOT a decimal
+    assert parse.piece_length("37") == 37                     # bare = whole metres
+    assert parse.piece_length("274-12") == 274 + 12 / 16
+    assert parse.piece_length("") is None and parse.piece_length("x") is None
+    assert parse.pieces_total([{"length": "50"}, {"length": "25-8"}]) == 75.5
+    assert parse.is_rejected({"circled": True}) and parse.is_rejected({"grade": "C"})
+    assert not parse.is_rejected({"grade": "A"})
+    assert parse.parse_time("2-45 PM") == 14 * 60 + 45 and parse.parse_time("09:07 AM") == 9 * 60 + 7
+
+
+def test_v0240_folding_rolls_and_checks():
+    from smart_layer.folding import engine, rolls
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
+                    [("L05", "LOOM-05"), ("L07", "LOOM-07"), ("L09", "LOOM-09")])
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-01", "5", "A", 150, 3, "Q90"), ("2026-12-01", "5", "B", 150, 3, "Q90"),
+                     ("2026-12-01", "7", "A", 120, 3, "Q60"), ("2026-12-01", "7", "B", 130, 3, "Q60"),
+                     ("2026-12-01", "9", "A", 120, 1, "Q40")])
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-11-30", "L05", 150), ("2026-12-01", "L05", 155), ("2026-12-01", "L07", 400)])
+
+    def rd(h, ix, loom, ct, side, pieces, total, q="Q90"):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "written_total, forms_total_m, pieces_json, ok) VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+                    (h, ix, loom, "2026-12-01", ct, side, q, total, sum(pieces),
+                     json.dumps([{"length": str(p)} for p in pieces])))
+    rd("h1", 0, 5, "2:00 PM", "P.S", [50, 50], "100"); rd("h1", 1, 5, "2:05 PM", "TK", [60, 40], "100")
+    rd("h1", 2, 5, "2:10 PM", "R.S", [100], "100")
+    rd("h2", 0, 7, "3:00 PM", "P.S", [100], "100", "Q60"); rd("h2", 1, 7, "3:02 PM", "TK", [100], "100", "Q60")
+    rd("h3", 0, 9, "4:00 PM", "", [50, 40], "100", "Q40")   # pieces 90 but box 100 -> form_sum
+    con.commit()
+    cfg = _fold_cfg()
+    rs = {r["loom"]: r for r in rolls.assemble(con, cfg, date(2026, 12, 2))}
+    assert rs[5]["erp_total_m"] == 300 and rs[5]["forms_total_m"] == 300      # ERP = A + B
+    assert rs[5]["status"] == "accepted" and not rs[5]["flags"]               # matches -> auto-accept
+    assert "erp_mismatch" in rs[7]["flags"] and "sides_missing" in rs[7]["flags"]
+    assert "form_sum" in rs[9]["flags"]
+    engine.refresh(con, cfg, date(2026, 12, 2))
+    folder = {r["loom"] for r in engine.rolls_view(con, cfg, date(2026, 12, 2), "folder")["rolls"]}
+    owner = {r["loom"] for r in engine.rolls_view(con, cfg, date(2026, 12, 2), "owner")["rolls"]}
+    assert 7 in folder and 9 in owner and 5 not in folder and 5 not in owner
+    # the owner accepts loom 9 -> it clears
+    engine.log_action(con, rs[9]["roll_id"], "accept", "owner", "full")
+    engine.refresh(con, cfg, date(2026, 12, 2))
+    assert 9 not in {r["loom"] for r in engine.rolls_view(con, cfg, date(2026, 12, 2), "owner")["rolls"]}
+
+
+def test_v0240_folding_run_mocked(monkeypatch):
+    # the pipeline: a mocked Drive + Gemini -> readings stored -> rolls built, with no Google libraries needed.
+    from smart_layer.folding import run, drive, ocr
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L05','LOOM-05')")
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) "
+                "VALUES ('2026-12-01','5','A',200,1,'Q90')")
+    monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {
+        "ok": True, "new": [{"hash": "p1", "drive_id": "d1", "filename": "f.jpg", "mime": "image/jpeg", "bytes": b"x"}]})
+    monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
+        "ok": True, "model": "mock", "forms": [{"loom_no": "5", "cut_date": "01-12-26", "cut_time": "2:00 PM",
+        "side": "", "quality": "Q90", "written_total": "200", "pieces": [{"length": "120"}, {"length": "80"}]}]})
+    res = run.run(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 2))
+    assert res["read"] == 1 and res["rolls"] == 1
+    assert con.execute("SELECT COUNT(*) FROM folding_readings").fetchone()[0] == 1
+    assert con.execute("SELECT status FROM folding_rolls").fetchone()[0] == "accepted"   # 200 forms = 200 ERP
+
+
+def test_v0240_folding_migrate(tmp_path):
+    from smart_layer.folding import migrate, engine
+    con = store.open_store(":memory:")
+    csv = tmp_path / "piecelog.csv"
+    csv.write_text("Form ID,Timestamp,Loom No,Quality,Cut Date,Cut Time,Side,Piece No,Grade,Circled,Reject,Length,Status,Link\n"
+                   "F1,01/11/2026 10:00,5,Q90,01-11-26,2:00 PM,P.S,1,A,FALSE,,120.5,OK,\n"
+                   "F1,01/11/2026 10:00,5,Q90,01-11-26,2:00 PM,P.S,2,C,TRUE,,30.0,OK,\n"
+                   "F2,15/10/2026 10:00,5,Q90,15-10-26,2:00 PM,P.S,1,A,FALSE,,99.0,OK,\n")  # before start -> skipped
+    r = migrate.import_piece_log(con, _fold_cfg(start_date="2026-11-01"), str(csv))
+    assert r["imported"] == 2 and r["skipped"] >= 1
+    log = engine.piece_log(con, _fold_cfg())
+    assert len(log["rows"]) == 2 and any(p["rejected"] for p in log["rows"])
+
+
+def test_v0240_folding_demo_pipeline():
+    # fold_production maps from the demo ERP; the demo seeder populates readings; the views come back populated.
+    import tempfile
+    from smart_layer.folding import demo as fdemo, engine
+    tmp = Path(tempfile.mkdtemp())
+    build_demo_erp.build(tmp / "demo_erp.db", END)
+    (tmp / "config.toml").write_text(
+        '[company]\nname="T"\n[erp]\ndriver="sqlite"\npath="demo_erp.db"\nmapping="%s"\n[store]\npath="store.db"\n'
+        '[folding]\nenabled=true\nstart_date="2026-09-01"\nvalid_looms=[1,2,3,4,5,6]\n'
+        % (ROOT / "mappings" / "demo_sqlite.toml").as_posix())
+    cfg = config.load(tmp / "config.toml")
+    e = erp.ERP(*erp.connect(cfg["erp"], cfg.base_dir), erp.Mapping(cfg.path(cfg["erp"]["mapping"])),
+                cfg["sources"], cfg.base_dir)
+    con = store.open_store(cfg.path(cfg["store"]["path"]))
+    store.sync(con, e, 400, log=lambda *_: None)
+    assert con.execute("SELECT COUNT(*) FROM fold_production").fetchone()[0] > 0
+    summ = fdemo.seed(con, cfg, END)
+    assert summ["rolls"] > 10 and summ["accepted"] > 0 and summ["problem"] > 0
+    s = engine.summary(con, cfg, END)
+    assert s["total_m"] > 0 and s["by_quality"]
+    assert engine.rolls_view(con, cfg, END, "all")["count"] == summ["rolls"]
+
+
 def test_v0171_line_tick_keyed_by_date_doc_yarn(env):
     cfg, con = env
     from smart_layer import manual

@@ -226,8 +226,10 @@
     $("#gate").innerHTML =
       cell(g.gatepass_in,"gate pass in")+cell(g.gatepass_out,"gate pass out")+cell(g.dispatch_out,"dispatches out");
     var f=D.folding||{};
+    var missTxt = (f.missing||[]).map(function(m){ return 'Loom '+m.loom+': '+m.side+' form missing'; }).join(' · ');
     $("#folding").innerHTML = f.available
-      ? cell(f.folded,"pieces folded")+cell(f.pending,"pending review")
+      ? cell(f.rolls,"rolls today")+cell(f.need,"need a look")+cell(Math.round(f.meters||0),"metres")+
+        (missTxt?'<div class="muted" style="width:100%;margin-top:6px">'+missTxt+'</div>':'')
       : '<div class="muted">Folding feed not connected.</div>';
 
     // needs attention

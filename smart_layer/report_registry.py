@@ -12,6 +12,17 @@ from datetime import date, timedelta
 from .reports import finance, gatepass, payroll, production, reconcile, stock, store_extra
 from .textile import beams, closing, contracts, gully, pilferage, sizing, stock_position
 
+
+def _folding_rolls(con, cfg, day=None):     # lazy so the folding package (and its guarded Google imports) load on demand
+    from .folding import report
+    return report.rolls_report(con, cfg, day)
+
+
+def _folding_pieces(con, cfg, day=None):
+    from .folding import report
+    return report.piece_log_report(con, cfg, day)
+
+
 REPORTS = {
     "stock":        (stock.stock_status,            "Store: stock status (out / low / in stock)", False),
     "zero":         (stock.new_zero,                "Store: items newly at zero", False),
@@ -35,6 +46,8 @@ REPORTS = {
     "sized-closing": (sizing.sized_yarn_closing,     "Sizing: sized-yarn closing count (per set)", False),
     "gully":        (gully.gully_report,            "Yarn: Gully Book (per yarn)", False),
     "set-yield":    (gully.set_yield_report,        "Yarn: Set Yield (warp length + shrinkage)", False),
+    "folding-rolls": (_folding_rolls,                "Folding: rolls vs ERP + scoreboard", False),
+    "folding-pieces": (_folding_pieces,              "Folding: piece log", False),
     "weft-consumption": (sizing.weft_consumption,    "Yarn: weft consumption vs issued", False),
     "cost-metre":   (finance.cost_per_metre,        "Finance: cost per metre (with / without sizing)", False),
     "contracts":    (contracts.contract_progress,   "Weaving: contract progress", False),
@@ -65,6 +78,7 @@ SECTIONS = {
     "beams": "beams", "weekly-beams": "beams", "sizers": "beams", "empty-beams": "beams",
     "sizer-ledger": "sizing", "sized-closing": "sizing", "weft-consumption": "sizing",
     "gully": "sizing", "set-yield": "sizing",
+    "folding-rolls": "folding", "folding-pieces": "folding",
 }
 
 

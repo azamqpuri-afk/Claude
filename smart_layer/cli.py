@@ -133,6 +133,40 @@ def cmd_sync(cfg, args):
         return _cmd_sync(cfg, args)
 
 
+def _folding_tick(cfg):
+    """0.24 Folding: one pipeline tick on the live sync (poll Drive, read new forms, rebuild rolls). Silent no-op
+    when the module is off or its libraries/keys are not set - it must never break the sync."""
+    try:
+        from . import folding
+        if not folding.enabled(cfg):
+            return
+        con = _store(cfg)
+        res = folding.run.run(con, cfg)
+        if res.get("read") or res.get("failed"):
+            print(f"Folding: read {res.get('read', 0)} form photo(s), {res.get('problem', 0)} roll(s) need review.")
+    except Exception as e:                                # folding problems never fail the sync
+        print(f"Folding tick skipped: {str(e)[:120]}")
+
+
+def cmd_folding(cfg, args):
+    from . import folding
+    con = _store(cfg)
+    if getattr(args, "seed_demo", False):
+        from .folding import demo as fdemo
+        print("Seeding demo folding readings:", fdemo.seed(con, cfg))
+        return 0
+    if getattr(args, "import_sheet", None):
+        from .folding import migrate
+        print(migrate.import_piece_log(con, cfg, args.import_sheet))
+        return 0
+    if not folding.enabled(cfg):
+        print("Folding is off. Set [folding] enabled = true (and drive_folder / credentials_file / the Gemini key).")
+        return 0
+    res = folding.run.run(con, cfg)
+    print(res)
+    return 0
+
+
 def _cmd_sync(cfg, args):
     e = _open_erp(cfg)
     short = {"loom_stops": int(cfg["sync"].get("loom_stops_days", 14))}   # cap the huge raw stop log
@@ -143,8 +177,10 @@ def _cmd_sync(cfg, args):
             print("Nothing to sync: none of the named data sets are refreshed by the live sync.")
             return 0
         print(f"Live sync from {e.mapping.name} (last {days} days: {', '.join(ent)})")  # rest are left to the daily sync
-        return _sync_exit(store.sync(_store(cfg), e, days, entities=ent, full_history=(), fabric_history=False,
-                                     short_history=short, track_changes=True))
+        res = store.sync(_store(cfg), e, days, entities=ent, full_history=(), fabric_history=False,
+                         short_history=short, track_changes=True)
+        _folding_tick(cfg)                               # 0.24 Folding: poll Drive + read new forms (no-op when off)
+        return _sync_exit(res)
     print(f"Syncing from {e.mapping.name} (last {cfg['sync']['history_days']} days; full history for yarn and fabric)")
     res = store.sync(_store(cfg), e, cfg["sync"]["history_days"], entities=args.entities,
                      full_history=cfg["sync"].get("full_history", store.FULL_HISTORY), short_history=short)
@@ -762,6 +798,9 @@ def main(argv=None):
     im.add_argument("file", help="the new mapping package (.map that the mill was sent, or a .toml)")
     sub.add_parser("serve")
     sub.add_parser("notify-changes")                     # live-sync pushes: new production + OGP fabric
+    fo = sub.add_parser("folding")                        # 0.24 Folding: run the pipeline / seed demo / import the sheet
+    fo.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo readings")
+    fo.add_argument("--import", dest="import_sheet", help="one-time import of the approved Piece Log (xlsx/csv export)")
     mg = sub.add_parser("morning")
     mg.add_argument("--date")
     ns = sub.add_parser("night-sensor")
@@ -839,13 +878,13 @@ def main(argv=None):
         return rc
     cfg = config.load(args.config)
     if args.cmd in ("sync", "report", "audit", "ask", "notify-changes", "morning", "night-sensor", "weft-check",
-                    "run-scheduled"):
+                    "run-scheduled", "folding"):
         from .licence import require                      # licence can be installed from its own Licence screen
         require(cfg)
     return {"check": cmd_check, "sync": cmd_sync, "report": cmd_report, "audit": cmd_audit, "ask": cmd_ask, "serve": cmd_serve,
             "dashboard": cmd_dashboard, "autoprofile": cmd_autoprofile, "notify-changes": cmd_notify_changes,
             "morning": cmd_morning, "night-sensor": cmd_night_sensor, "weft-check": cmd_weft_check,
-            "run-scheduled": cmd_run_scheduled,
+            "run-scheduled": cmd_run_scheduled, "folding": cmd_folding,
             "status": cmd_status, "grants": cmd_grants, "licence": cmd_licence,
             "install-mapping": cmd_install_mapping,
             "set-password": cmd_set_password}[args.cmd](cfg, args)

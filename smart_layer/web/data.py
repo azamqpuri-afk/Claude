@@ -473,7 +473,22 @@ def build(con, cfg, as_of=None):
         "weaving": _weaving(con, cfg, as_of),
         "yarn_fabric": _yarn_fabric(con, cfg, as_of),
         "gully": _gully_summary(con, cfg, as_of),
+        "folding": _folding_summary(con, cfg, as_of),
     }
+
+
+def _folding_summary(con, cfg, as_of):
+    """A small Overview summary of Folding (None when the module is off): rolls, how many need the owner, and the
+    metres folded."""
+    try:
+        from .. import folding
+        if not folding.enabled(cfg):
+            return None
+        s = folding.engine.summary(con, cfg, as_of)
+        return {"rolls": sum(s["counts"].values()), "need": s["counts"].get("problem", 0),
+                "accepted": s["counts"].get("accepted", 0), "meters": s["total_m"]}
+    except Exception:
+        return None
 
 
 def _gully_summary(con, cfg, as_of):
@@ -1099,8 +1114,24 @@ def floor_payload(con, cfg, as_of=None):
             "gatepass_out": int(_one(con, "SELECT COUNT(DISTINCT gatepass_id) FROM gate_passes WHERE gp_date = ? AND direction = 'out'", d) or 0),
             "dispatch_out": int(_one(con, "SELECT COUNT(*) FROM fabric_dispatches WHERE dispatch_date = ? AND direction = 'out'", d) or 0)}
 
-    # Folding slot (future feed): shown as not connected until a folding source exists.
+    # Folding slot (0.24): today's rolls and the specific side forms still missing. No names or money. Shown as not
+    # connected until the Folding module is turned on.
     folding = {"available": False}
+    try:
+        from .. import folding as _folding
+        if _folding.enabled(cfg):
+            fsum = _folding.engine.summary(con, cfg, as_of)
+            miss = []
+            for rid, loom, sm in con.execute("SELECT roll_id, loom, sides_missing FROM folding_rolls "
+                                             "WHERE cut_date = ? AND sides_missing <> ''", (d,)):
+                for s in str(sm).split(","):
+                    if s:
+                        miss.append({"loom": loom, "side": s})
+            folding = {"available": True, "rolls": sum(fsum["counts"].values()),
+                       "need": fsum["counts"].get("problem", 0), "meters": fsum["total_m"],
+                       "missing": miss[:8]}
+    except Exception:
+        folding = {"available": False}
 
     # Needs attention: ONLY Weaving / Looms / Beams / Store, and with any money text scrubbed out for safety.
     keep = {"Weaving", "Looms", "Beams", "Store"}

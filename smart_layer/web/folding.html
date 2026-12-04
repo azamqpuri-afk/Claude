@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Layer — Roll Differences</title>
+<style>
+  :root{ --bg:#0b1020; --panel:#121a30; --line:#26324f; --ink:#eaf0ff; --muted:#9fb0d0; --chip:#1a2340;
+         --good:#2ecc71; --warn:#f0a020; --crit:#e74c3c; --blue:#5aa0ff; }
+  html,body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  header{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  h1{font-size:20px;margin:0} .sub{color:var(--muted);font-size:13px}
+  .wrap{padding:14px 16px;max-width:1100px;margin:0 auto}
+  .roll{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 12px}
+  .rh{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .rh b{font-size:17px} .pill{font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px;background:var(--chip)}
+  .pill.bad{background:#5c1c1c;color:#ffc9c9} .pill.warn{background:#6b4a11;color:#ffe29a}
+  table{border-collapse:collapse;margin:8px 0;font-size:14px;width:100%}
+  th,td{padding:5px 10px;text-align:right;border-bottom:1px solid var(--line)} th:first-child,td:first-child{text-align:left}
+  th{color:var(--muted);font-weight:600;font-size:12px}
+  .grid{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}
+  .pc{font-size:12px;background:var(--chip);border-radius:6px;padding:2px 7px} .pc.rej{background:#5c1c1c;color:#ffc9c9}
+  .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{font:inherit;font-size:13px;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--chip);color:var(--ink);cursor:pointer}
+  button.ok{background:#12502c;border-color:#1c6b3c} button.warn{background:#5a3c0e;border-color:#6b4a11}
+  .msg{color:var(--muted);font-size:12px;margin-left:6px} .empty{color:var(--muted);text-align:center;padding:50px}
+  .diff.pos{color:var(--warn)} .diff.neg{color:var(--blue)}
+</style>
+</head>
+<body>
+<header><h1>Roll differences</h1><span class="sub" id="sub">Forms vs ERP — metres only</span>
+  <span class="sub" id="whoami" style="margin-left:auto"></span></header>
+<div class="wrap" id="out"><p class="empty">Loading…</p></div>
+<script>
+(function(){
+  var m = location.search.match(/[?&]prod_token=([^&]+)/);
+  if(m){ try{ document.cookie = "sl_prod="+m[1]+"; max-age=31536000; path=/; SameSite=Lax"; }catch(e){} }
+})();
+var $ = function(s){ return document.querySelector(s); };
+var esc = function(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); };
+var num = function(n){ return n==null?"—":Number(n).toLocaleString(); };
+var LABELS = {erp_mismatch:"forms ≠ ERP", scoreboard_low:"ERP below scoreboard", no_erp:"no ERP entry yet", no_forms:"ERP roll, no forms"};
+var WHO = "";
+
+async function load(){
+  var data = {rolls:[]};
+  try{ data = await (await fetch("api/folding/differences")).json(); }catch(e){ $("#out").innerHTML='<p class="empty">Could not reach the server.</p>'; return; }
+  var rolls = data.rolls || [];
+  $("#sub").textContent = rolls.length + " roll(s) need a look — metres only, no names or money";
+  if(!rolls.length){ $("#out").innerHTML = '<p class="empty">✓ Nothing to check. Every roll matches the ERP.</p>'; return; }
+  var html = "";
+  for(var i=0;i<rolls.length;i++){ html += card(rolls[i]); }
+  $("#out").innerHTML = html;
+  bind();
+}
+function card(r){
+  var flags = (r.folder_flags||[]).map(function(f){ return '<span class="pill bad">'+esc(LABELS[f]||f)+'</span>'; }).join(" ");
+  var diff = r.diff_m;
+  var diffc = diff==null?"":(diff>=0?"pos":"neg");
+  var rows = '<table><tr><th>Loom '+esc(r.loom)+' · cut '+esc(r.cut_date)+(r.cut_time?' '+esc(r.cut_time):'')+'</th><th>Metres</th></tr>'+
+    '<tr><td>Forms total ('+esc((r.sides_present||[]).join(" + ")||"—")+')</td><td><b>'+num(r.forms_total_m)+'</b></td></tr>'+
+    '<tr><td>ERP roll (A+B'+(r.erp_date&&r.erp_date!=r.cut_date?', '+esc(r.erp_date):'')+')</td><td>'+num(r.erp_total_m)+'</td></tr>'+
+    (r.scoreboard_m!=null?'<tr><td>Scoreboard</td><td>'+num(r.scoreboard_m)+'</td></tr>':'')+
+    '<tr><td>Difference</td><td class="diff '+diffc+'"><b>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</b></td></tr></table>';
+  return '<div class="roll" data-roll="'+esc(r.roll_id)+'"><div class="rh"><b>Loom '+esc(r.loom)+'</b> '+flags+'</div>'+rows+
+    '<div class="grid" id="pc-'+esc(r.roll_id)+'"></div>'+
+    '<div class="acts"><button class="ok" data-a="corrected">I fixed the ERP</button>'+
+    '<button class="warn" data-a="dispute">ERP is right — reading is wrong</button>'+
+    '<button data-a="form_resent">Form missing — photo resent</button>'+
+    '<span class="msg"></span></div></div>';
+}
+async function bind(){
+  document.querySelectorAll(".roll").forEach(function(div){
+    var rid = div.dataset.roll;
+    fetch("api/folding/pieces?roll="+encodeURIComponent(rid)).then(function(r){return r.json();}).then(function(j){
+      var g = document.getElementById("pc-"+rid); if(!g) return;
+      g.innerHTML = (j.pieces||[]).map(function(p){ return '<span class="pc'+(p.rejected?" rej":"")+'">'+(p.side?esc(p.side)+" ":"")+num(p.length_m)+(p.grade?" "+esc(p.grade):"")+'</span>'; }).join("");
+    }).catch(function(){});
+    div.querySelectorAll("button").forEach(function(b){
+      b.onclick = function(){
+        var detail = "";
+        if(b.dataset.a==="dispute"){ detail = prompt("Why is the ERP right (short note for the owner)?")||""; if(!detail) return; }
+        var msg = div.querySelector(".msg"); msg.textContent = "Saving…";
+        fetch("api/folding/action",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({roll_id:rid, action:b.dataset.a, who:WHO, detail:detail})})
+          .then(function(r){return r.json();}).then(function(j){ msg.textContent = j.ok?"Sent. It clears at the next sync.":("Could not save: "+(j.error||"")); })
+          .catch(function(){ msg.textContent="Could not reach the server."; });
+      };
+    });
+  });
+}
+load();
+setInterval(load, 300000);
+</script>
+</body>
+</html>

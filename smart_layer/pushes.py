@@ -270,10 +270,29 @@ def morning_summary(cfg, con, d=None):
     edits_line = _edits_by_user_line(con, d, cfg)          # item 31: one "edits by user" line when the history layer is on
     if edits_line:
         body += f"\n{edits_line}"
+    fold_line = _folding_line(con, cfg)                     # 0.24: one folding line (rolls / OK / need you)
+    if fold_line:
+        body += f"\n{fold_line}"
     outbox.queue(con, f"morning-{d.isoformat()}", f"Morning summary {d:%d-%b}", body, tags="sunrise")
     outbox.flush(con, cfg)
     outbox.prune(con)                                      # keep the outbox from growing forever (daily)
     return body
+
+
+def _folding_line(con, cfg):
+    """0.24: the morning Folding line — rolls read, how many matched the ERP, how many need the owner. Nothing when
+    the module is off or no rolls have been read."""
+    try:
+        from . import folding
+        if not folding.enabled(cfg):
+            return None
+        c = folding.engine.summary(con, cfg).get("counts", {})
+        total = sum(c.values())
+        if not total:
+            return None
+        return f"📒 Folding: {total} roll(s) · {c.get('accepted', 0)} OK · {c.get('problem', 0)} need you"
+    except Exception:
+        return None
 
 
 def night_sensor(cfg, con, d=None):

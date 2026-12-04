@@ -10,3 +10,8 @@ pytest>=8              # tests
 # pymysql>=1.1         # MySQL / MariaDB
 reportlab>=4          # PDF reports
 openpyxl>=3.1         # Excel export (with live formulas)
+
+# 0.24 Folding module only (OCR of the paper forms). Install these on the mill PC that runs Folding:
+# google-genai>=1              # read the form photos with Gemini
+# google-api-python-client>=2  # pull the photos from the Drive folder
+# google-auth>=2               # the Drive service account

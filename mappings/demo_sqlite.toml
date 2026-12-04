@@ -8,7 +8,7 @@
 [mapping]
 name = "MillPro ERP (demo) - Sitara Weaving"
 version = "1.0.0"
-app_version = "0.23.0"
+app_version = "0.24.0"
 
 [entities.items]
 sql = """
@@ -328,4 +328,16 @@ SELECT cont_no AS contract_no, cont_dt AS contract_date, ctype AS contract_type,
        yarn AS yarn_code, yarn AS yarn_name, brand AS brand, bags AS bags, rate AS rate, delivery_dt AS delivery_date,
        pay_term AS payment_term, status AS status
 FROM yarn_cont WHERE cont_dt >= :since
+"""
+
+[entities.fold_production]
+# 0.24 Folding demo: the per-loom-shift production stands in for WV_PROD_V. bwidth is set to 3 so the demo exercises
+# the P.S / TK / R.S three-sided roll (a real mill maps BWIDTH from its production view).
+sql = """
+SELECT log_dt AS prod_date, loom_id AS loom_code, shift_cd AS shift,
+       grade_a_mtr + grade_b_mtr + reject_mtr AS total_mtr,
+       grade_a_mtr AS a, 0 AS a2, grade_b_mtr AS b, reject_mtr AS c, 0 AS cp,
+       3 AS bwidth, NULL AS set_no, order_ref AS contract_no, sort_no AS quality
+FROM prd_shift_log
+WHERE log_dt >= :since
 """

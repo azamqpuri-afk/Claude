@@ -651,6 +651,30 @@ ENTITIES += (
     ),
 )
 
+ENTITIES += (
+    Entity(
+        "fold_production",
+        "0.24 Folding - the ERP production entry that IS the folding result, one row per loom per shift (A/B) per day "
+        "(e.g. Dost's WV_PROD_V, TT='PRODUCTION'). The folder types it from the paper forms; Smart Layer reconciles "
+        "the forms it reads from photos against it. The roll's ERP metres = sum(total_mtr) over a loom+date's A+B "
+        "rows. Optional: a mill maps it only when the Folding module is used.",
+        (C("prod_date", "DATE", "Production date (the cut day)", True),
+         C("loom_code", "TEXT", "Loom (looms.loom_code / the loom number)", True),
+         C("shift", "TEXT", "Shift code (A / B)", True),
+         C("total_mtr", "REAL", "Fabric metres entered for this loom-shift (= a + a2 + b + c + cp)"),
+         C("a", "REAL", "Grade-A metres"),
+         C("a2", "REAL", "Grade-A2 metres"),
+         C("b", "REAL", "Grade-B metres"),
+         C("c", "REAL", "Grade-C metres"),
+         C("cp", "REAL", "Grade-CP metres"),
+         C("bwidth", "REAL", "Panels across the beam on the loom (3 for a 3-panel/Mehak beam, 1 for a wide loom)"),
+         C("set_no", "TEXT", "Sizing set number of the beam being woven"),
+         C("contract_no", "TEXT", "Contract"),
+         C("quality", "TEXT", "Quality / sort description")),
+        date_column="prod_date",
+    ),
+)
+
 BY_NAME = {e.name: e for e in ENTITIES}
 
 

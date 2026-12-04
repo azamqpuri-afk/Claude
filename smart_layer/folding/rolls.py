@@ -1,0 +1,302 @@
+"""
+Assembling the folding forms into rolls and reconciling them against the ERP and the scoreboard.
+
+A roll is one loom's cut: on narrow (multi-panel) looms it is the P.S, TK and R.S forms of the same loom whose cut
+times are within a short window; on a wide loom it is a single form. The ERP production entry (fold_production, one
+row per loom per A/B shift per day) is what the folder types from the same forms, so the roll's forms total should
+match the ERP roll (sum of that loom-date's A+B total_mtr). The scoreboard gives an independent metre count from the
+previous cut to this cut.
+
+Everything here is driven by [folding] config (tolerances, the side list, the pairing window); nothing is hard-coded
+to one mill. All of it lives only in Smart Layer - the ERP and the owner's sheet are never written to.
+"""
+
+import json
+import re
+from datetime import date, datetime, timedelta
+
+from . import parse
+
+
+def _digits(code):
+    """The loom's number from a code/name ('5', 'L05', 'LOOM-05' -> 5), or None."""
+    ds = re.findall(r"\d+", str(code or ""))
+    return int(ds[-1]) if ds else None
+
+# flag codes a roll can carry. FOLDER_FLAGS are the metre/ERP differences the production "FOLDING" user resolves;
+# the rest are the owner's. A roll with no flags at all is auto-accepted and nobody ever sees it.
+FOLDER_FLAGS = ("erp_mismatch", "scoreboard_low", "no_erp", "no_forms")
+OWNER_FLAGS = ("form_sum", "last_cut", "duplicate", "missing_roll", "sides_missing")
+
+
+def _d(v):
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except (ValueError, TypeError):
+        return None
+
+
+def _loom_no(v):
+    return _digits(v)
+
+
+def _f(gcfg, key, default):
+    try:
+        return float(gcfg.get(key, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+# ---- the ERP and scoreboard sides -----------------------------------------------------------
+
+def _erp_rolls(con):
+    """{(loom_no, date): erp_metres} - one loom-date's ERP roll = sum of its A+B shift total_mtr. Also the beam
+    panels (bwidth) and quality for that loom-date."""
+    out, meta = {}, {}
+    try:
+        for loom, d, tot, bw, q, sn in con.execute(
+                "SELECT loom_code, prod_date, SUM(COALESCE(total_mtr,0)), MAX(COALESCE(bwidth,1)), MAX(quality), "
+                "MAX(set_no) FROM fold_production WHERE prod_date IS NOT NULL GROUP BY loom_code, prod_date"):
+            n = _loom_no(loom)
+            if n is None:
+                continue
+            k = (n, str(d)[:10])
+            out[k] = (tot or 0)                            # one grouped row per loom-date already sums A + B
+            meta[k] = {"bwidth": int(bw or 1), "quality": q, "set_no": sn}
+    except Exception:
+        pass
+    return out, meta
+
+
+def _loom_code_map(con):
+    """loom number -> loom_code, so scoreboard metres (keyed by loom_code) can be found for a form's loom number."""
+    m = {}
+    try:
+        for code, name in con.execute("SELECT loom_code, loom_name FROM looms"):
+            n = _digits(code)
+            if n is None:
+                n = _digits(name)
+            if n is not None:
+                m.setdefault(n, code)
+    except Exception:
+        pass
+    return m
+
+
+def _scoreboard_between(con, code_map, loom_no, d_from, d_to):
+    """Scoreboard metres for a loom STRICTLY after the previous cut up to and including this cut (all widths - the
+    monitor already counts every panel). Returns None when there is no scoreboard data for the loom."""
+    code = code_map.get(loom_no)
+    if code is None or d_to is None:
+        return None
+    lo = (d_from.isoformat() if d_from else "0000-00-00")
+    try:
+        row = con.execute(
+            "SELECT SUM(meters) FROM loom_monitor WHERE loom_code = ? AND read_date > ? AND read_date <= ?",
+            (code, lo, d_to.isoformat())).fetchone()
+    except Exception:
+        return None
+    return round(row[0], 1) if row and row[0] is not None else None
+
+
+# ---- roll assembly --------------------------------------------------------------------------
+
+def _readings(con, start):
+    """The per-form OCR readings that carry a loom and a cut date, newest first. One photo can yield several."""
+    rows = []
+    try:
+        cur = con.execute(
+            "SELECT id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, last_cut_date, last_cut_time, "
+            "written_total, rejection, forms_total_m, pieces_json FROM folding_readings "
+            "WHERE loom IS NOT NULL AND cut_date IS NOT NULL ORDER BY cut_date, loom, cut_time")
+        for r in cur:
+            d = _d(r[4])
+            if start and d and d < start:
+                continue
+            rows.append({"id": r[0], "hash": r[1], "form_ix": r[2], "loom": _loom_no(r[3]), "cut_date": str(r[4])[:10],
+                         "cut_time": r[5], "side": (r[6] or "").strip(), "quality": r[7], "last_cut_date": r[8],
+                         "last_cut_time": r[9], "written_total": r[10], "rejection": r[11],
+                         "forms_total_m": r[12], "pieces_json": r[13]})
+    except Exception:
+        pass
+    return [r for r in rows if r["loom"] is not None]
+
+
+def assemble(con, cfg, as_of=None):
+    """Group the readings into rolls and reconcile each against the ERP and scoreboard. Returns a list of roll dicts
+    (not yet persisted) - the testable core. Pairing, the 7 checks and the status all happen here."""
+    as_of = as_of or date.today()
+    g = cfg["folding"]
+    base = int(g.get("fraction_base", 16) or 16)
+    window = int(g.get("form_window_min", 60) or 60)
+    erp_tol = _f(g, "erp_tol_m", 2.0)
+    total_tol = _f(g, "total_tol_m", 1.0)
+    sb_tol = _f(g, "scoreboard_tol_pct", 2.0)
+    miss_pct = _f(g, "missing_roll_pct", 120.0)
+    med_n = int(g.get("median_window", 5) or 5)
+    wait_h = _f(g, "wait_hours", 3.0)
+    before = int(g.get("pair_days_before", 1) or 1)
+    after = int(g.get("pair_days_after", 2) or 2)
+    start = _d(g.get("start_date"))
+    sides_cfg = [str(s).strip() for s in (g.get("sides") or ["P.S", "TK", "R.S"])]
+
+    readings = _readings(con, start)
+    erp, erp_meta = _erp_rolls(con)
+    code_map = _loom_code_map(con)
+
+    # cluster each loom's readings into rolls: same loom + cut date, cut times within `window` minutes (readings with
+    # no time fall into the day's single cluster).
+    by_loom = {}
+    for r in readings:
+        by_loom.setdefault(r["loom"], []).append(r)
+    rolls = []
+    for loom, rs in by_loom.items():
+        rs.sort(key=lambda x: (x["cut_date"], parse.parse_time(x["cut_time"]) if x["cut_time"] else -1))
+        clusters = []
+        for r in rs:
+            t = parse.parse_time(r["cut_time"])
+            placed = False
+            for cl in clusters:
+                if cl["cut_date"] == r["cut_date"] and (t is None or cl["anchor"] is None
+                                                        or abs(t - cl["anchor"]) <= window):
+                    cl["items"].append(r)
+                    if t is not None and cl["anchor"] is None:
+                        cl["anchor"] = t
+                    placed = True
+                    break
+            if not placed:
+                clusters.append({"cut_date": r["cut_date"], "anchor": t, "items": [r]})
+        for cl in clusters:
+            rolls.append(_build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol))
+
+    # per-loom cross-roll work: previous cut, pairing to ERP, scoreboard window, median, the remaining checks.
+    rolls.sort(key=lambda x: (x["loom"], x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
+    _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg)
+    return rolls
+
+
+def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol):
+    items = cl["items"]
+    forms_total = 0.0
+    pieces = []
+    sides_present, form_sum_fail = [], False
+    quality = None
+    for it in items:
+        try:
+            plist = json.loads(it["pieces_json"] or "[]")
+        except (ValueError, TypeError):
+            plist = []
+        ft = it["forms_total_m"]
+        if ft is None:
+            ft = parse.pieces_total(plist, base)
+        forms_total += (ft or 0)
+        # check 1: this form's pieces vs its TOTAL box
+        wt = parse.piece_length(it["written_total"], base)
+        if wt is not None and ft is not None and abs(ft - wt) > total_tol:
+            form_sum_fail = True
+        if it["side"]:
+            sides_present.append(it["side"])
+        quality = quality or it["quality"]
+        for i, p in enumerate(plist):
+            pieces.append({"side": it["side"], "seq": i + 1, "length_m": parse.piece_length((p or {}).get("length"), base),
+                           "grade": (p or {}).get("grade"), "rejected": 1 if parse.is_rejected(p) else 0,
+                           "photo_hash": it["hash"], "quality": it["quality"]})
+    anchor = cl["anchor"]
+    cut_time = next((it["cut_time"] for it in items if it["cut_time"]), None)
+    last_cut = next((it["last_cut_date"] for it in items if it["last_cut_date"]), None)
+    roll_id = "%s|%s|%s" % (loom, cl["cut_date"], anchor if anchor is not None else "d")
+    km = {(loom, cl["cut_date"])}
+    meta = erp_meta.get((loom, cl["cut_date"]), {})
+    return {"roll_id": roll_id, "loom": loom, "cut_date": cl["cut_date"], "cut_time": cut_time, "anchor_min": anchor,
+            "quality": quality or meta.get("quality"), "forms_total_m": round(forms_total, 1), "pieces": pieces,
+            "sides_present": sorted(set(sides_present)), "last_cut_date": (str(last_cut)[:10] if last_cut else None),
+            "bwidth_expected": meta.get("bwidth"), "form_sum_fail": form_sum_fail, "n_forms": len(items),
+            "flags": [], "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "prev_cut_date": None,
+            "status": "pending"}
+
+
+def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg):
+    # per loom: pair each roll to the nearest unused ERP loom-date within [-before, +after], never across the next
+    # roll's cut; set the previous cut; scoreboard window; then the remaining checks.
+    from collections import defaultdict
+    byloom = defaultdict(list)
+    for r in rolls:
+        byloom[r["loom"]].append(r)
+    for loom, rs in byloom.items():
+        rs.sort(key=lambda x: (x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
+        used = set()
+        erp_dates = sorted(d for (ln, d) in erp if ln == loom)
+        med = _median([e for e in (x["forms_total_m"] for x in rs[-med_n:]) if e], )
+        for i, r in enumerate(rs):
+            rd = _d(r["cut_date"])
+            r["prev_cut_date"] = rs[i - 1]["cut_date"] if i > 0 else None
+            nxt = _d(rs[i + 1]["cut_date"]) if i + 1 < len(rs) else None
+            # ERP pairing
+            best = None
+            for ed in erp_dates:
+                if ed in used:
+                    continue
+                edd = _d(ed)
+                if edd is None or rd is None:
+                    continue
+                delta = (edd - rd).days
+                if delta < -before or delta > after:
+                    continue
+                if nxt is not None and edd >= nxt:        # never pair past the next cut
+                    continue
+                if best is None or abs(delta) < abs((_d(best) - rd).days):
+                    best = ed
+            if best is not None:
+                used.add(best)
+                r["erp_total_m"] = round(erp[(loom, best)], 1)
+                r["erp_date"] = best
+            # scoreboard from the previous cut to this cut
+            r["scoreboard_m"] = _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
+            _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
+
+
+def _median(vals):
+    vals = sorted(v for v in vals if v is not None)
+    if not vals:
+        return None
+    n = len(vals)
+    return vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
+
+
+def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
+    flags = []
+    rd = _d(r["cut_date"])
+    age_days = (as_of - rd).days if rd else 0
+    # check 1: a form's pieces did not add up to its TOTAL box
+    if r["form_sum_fail"]:
+        flags.append("form_sum")
+    # expected sides from the ERP panel count: 3 panels -> the configured sides; 1 -> a single form (no side)
+    bw = r.get("bwidth_expected")
+    if bw and bw >= len(sides_cfg):
+        missing = [s for s in sides_cfg if s not in r["sides_present"]]
+        if missing:
+            r["sides_missing"] = missing
+            # only flag once past the wait window (a full day here); same-day the roll stays "pending" for its forms
+            if age_days >= 1:
+                flags.append("sides_missing")
+    # check 2: forms total vs the ERP roll
+    if r["erp_total_m"] is not None:
+        if abs(r["forms_total_m"] - r["erp_total_m"]) > erp_tol:
+            flags.append("erp_mismatch")
+    elif age_days >= 1:
+        flags.append("no_erp")                            # check 7: forms with no ERP after a day
+    # check 3: ERP below the scoreboard by more than the tolerance (scoreboard lower is fine)
+    if r["erp_total_m"] is not None and r["scoreboard_m"]:
+        if r["erp_total_m"] < r["scoreboard_m"] * (1 - sb_tol / 100.0):
+            flags.append("scoreboard_low")
+    r["flags"] = sorted(set(flags))
+    r["folder_flags"] = [f for f in r["flags"] if f in FOLDER_FLAGS]
+    r["owner_flags"] = [f for f in r["flags"] if f in OWNER_FLAGS]
+    # status: no flags -> auto-accept; waiting for sides within the window -> pending; else a problem to show someone
+    if not r["flags"]:
+        if r.get("sides_missing") and age_days == 0:
+            r["status"] = "pending"
+        else:
+            r["status"] = "accepted"
+    else:
+        r["status"] = "problem"

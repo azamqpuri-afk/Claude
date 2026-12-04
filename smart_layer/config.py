@@ -48,6 +48,31 @@ DEFAULTS = {
         "default_gully_cones": {},                # per-yarn fallback gully-cone count per set, when the set record has no cone detail
         "weight_ratio_low": 0.5,                  # yarn-ledger data check: flag a line if kg / (bags x bag_kg) is below this ...
         "weight_ratio_high": 2.0},                # ... or above this (a weight typed in the bags box, or bags with no weight)
+    "folding": {                                  # 0.24 Folding: read the paper folding forms (photos) and reconcile vs the ERP
+        "enabled": False,                         # OFF by default - the whole module does nothing until a mill turns it on
+        "drive_folder": "",                       # Google Drive folder id the WhatsApp webhook saves form photos into
+        "credentials_file": "",                   # path to the Drive service-account JSON (Viewer); blank = module idle
+        "start_date": "",                         # read forms from this date on (ISO); blank = all
+        "gemini_key_env": "GEMINI_API_KEY",       # env var (from .env) holding the Gemini API key - never the key itself
+        "gemini_models": ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],   # tried best-first; a form is read once unless a check fails
+        "model_skip_hours": 6,                    # a model refused for quota is skipped for this long
+        "max_retries_per_model": 2,               # OCR retries per model (with backoff) before the next model
+        "ocr_prompt": "",                         # the mill's OCR prompt (blank = the built-in generic one); {VALID} = valid_looms
+        "valid_looms": [],                        # loom numbers that can appear on a form (reject OCR noise)
+        "sides": ["P.S", "TK", "R.S"],            # the three sides of a roll a form can be for
+        "fraction_base": 16,                      # "198-4" piece notation = 198 + 4/16 m
+        "total_tol_m": 1.0,                       # check 1: a form's pieces must equal its TOTAL box within this
+        "erp_tol_m": 2.0,                         # check 2: forms total must equal the ERP roll within this
+        "scoreboard_tol_pct": 2.0,                # check 3: flag if the ERP roll is below the scoreboard by more than this %
+        "missing_roll_pct": 120.0,               # check 6: a cut with no form if scoreboard metres > this % of the loom's median roll
+        "median_window": 5,                       # ... median over the loom's last this-many rolls
+        "wait_hours": 3.0,                        # wait up to this long for a roll's missing side forms before flagging
+        "form_window_min": 60,                    # forms of one loom + cut date within this many minutes = one roll
+        "pair_days_before": 1, "pair_days_after": 2,   # pair a roll to an ERP production entry within -1 / +2 days (month-end cuts)
+        "poll_seconds": 300,                      # Drive poll cadence (runs on the live sync)
+        "daily_read_limit": 0,                     # 0 = no cap; else stop reading after this many Gemini calls in a day
+        "users": [],                              # basic-auth logins for the production "Roll differences" screen (role = production)
+        "token": ""},                             # device token for the production screen (like the floor token)
     "cost": {"heads": {},                         # map a ledger account_group/head -> a cost bucket (store/payroll/power/sizing/other)
              "closed_requires": ["store", "payroll"]},   # a month is "closed" (month-end entries posted) when these buckets are all > 0
     "monitor": {                                  # loom-monitor (scoreboard) efficiency

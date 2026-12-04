@@ -7,4 +7,4 @@ connected by a mapping file; everything else is written once.
 """
 
 PRODUCT = "Project Smart Layer by Azam Puri"
-__version__ = "0.23.0"
+__version__ = "0.24.0"

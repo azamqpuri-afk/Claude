@@ -26,6 +26,7 @@ from . import data
 
 PAGE = Path(__file__).with_name("dashboard.html")
 FLOOR_PAGE = Path(__file__).with_name("floor.html")      # item AU: the always-on factory-floor display page
+FOLDING_PAGE = Path(__file__).with_name("folding.html")  # 0.24: the production "Roll differences" screen
 MAX_SESSIONS = 50
 
 ENTITY_LABELS = {
@@ -49,6 +50,11 @@ class App:
         # password. A floor role may reach ONLY /floor and /api/floor; every other route returns 403.
         self.floor_users = set(str(u) for u in (cfg["dashboard"].get("floor_users") or []))
         self.floor_token = str(cfg["floor"].get("token") or cfg["dashboard"].get("floor_token") or "")
+        # 0.24 Folding: the production user "FOLDING" gets the production role (the view-only "Roll differences"
+        # screen) - metres only, no finance or names, can POST only his folder actions.
+        self.production_users = set(str(u) for u in ((cfg["folding"].get("users") or [])
+                                                     + (cfg["dashboard"].get("production_users") or [])))
+        self.production_token = str(cfg["folding"].get("token") or "")
         self.sessions = {}
         self.lock = threading.Lock()
         self._syncing = False
@@ -649,6 +655,54 @@ class App:
         finally:
             con.close()
 
+    # ---- 0.24 Folding -------------------------------------------------------------------------
+    def folding_rolls(self, audience="all", day=None, loom=None):
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.engine.rolls_view(con, self.cfg, day, audience=audience, loom=loom)
+        finally:
+            con.close()
+
+    def folding_pieces(self, roll_id):
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.engine.pieces(con, str(roll_id)[:120])
+        finally:
+            con.close()
+
+    def folding_summary(self, day=None):
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.engine.summary(con, self.cfg, day)
+        finally:
+            con.close()
+
+    def folding_piece_log(self, loom=None, quality=None, start=None, end=None):
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.engine.piece_log(con, self.cfg, loom=loom, quality=quality, start=start, end=end)
+        finally:
+            con.close()
+
+    def save_folding_action(self, roll_id, action, who="", role="", detail=""):
+        """An owner or folder action on a roll (accept / dispute / corrected / form_resent / remove_form / reread).
+        Only logged in Smart Layer; the roll clears on its own at the next sync when the ERP matches."""
+        from .. import folding
+        allowed_owner = {"accept", "remove_form", "reread", "corrected"}
+        allowed_folder = {"corrected", "dispute", "form_resent"}
+        allowed = allowed_folder if role == "production" else (allowed_owner | allowed_folder)
+        if action not in allowed:
+            return {"ok": False, "error": "not allowed"}
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.engine.log_action(con, str(roll_id)[:120], action, who, role, str(detail)[:500])
+        finally:
+            con.close()
+
     def closing_counts(self, day, party, quality=None):
         """The warp/weft closing counts in effect for a party's closing, prefilled for the editable dashboard panel,
         plus the party's qualities and any cross-party fabric deliveries."""
@@ -957,6 +1011,26 @@ def get_response(app, path, query, check_licence=True):
         return 200, FLOOR_PAGE.read_bytes(), "text/html; charset=utf-8", {}
     if path == "/api/floor":                             # item AU: the floor payload - NO finance, NO party names
         return 200, app.floor_data(), "application/json", {}
+    if path == "/folding":                               # 0.24: the production folder's "Roll differences" page
+        return 200, FOLDING_PAGE.read_bytes(), "text/html; charset=utf-8", {}
+    if path in ("/api/folding/rolls", "/api/folding/review", "/api/folding/differences", "/api/folding/pieces",
+                "/api/folding/summary", "/api/folding/piece-log"):   # 0.24 Folding (licence checked below for the owner views)
+        p = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+        loom = int(p["loom"]) if str(p.get("loom", "")).isdigit() else None
+        day = None
+        try:
+            day = date.fromisoformat(p["date"]) if p.get("date") else None
+        except ValueError:
+            pass
+        if path == "/api/folding/pieces":
+            return 200, app.folding_pieces(p.get("roll", "")), "application/json", {}
+        if path == "/api/folding/summary":
+            return 200, app.folding_summary(day), "application/json", {}
+        if path == "/api/folding/piece-log":
+            return 200, app.folding_piece_log(loom=loom, quality=p.get("quality"), start=p.get("start"),
+                                              end=p.get("end")), "application/json", {}
+        aud = "folder" if path == "/api/folding/differences" else ("owner" if path == "/api/folding/review" else "all")
+        return 200, app.folding_rolls(audience=aud, day=day, loom=loom), "application/json", {}
     if path == "/api/licence":
         st = licence.status(app.cfg)
         return 200, {"state": st.state, "message": st.message, "allowed": st.allowed,
@@ -1228,14 +1302,20 @@ def handler(app):
             A floor device token (query ?floor_token= or the sl_floor cookie) grants the floor role with NO password;
             a basic-auth user listed in [dashboard] floor_users is floor; any other valid password is a full login."""
             tok = app.floor_token
+            qs = self.path.partition("?")[2]
+            q = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
             if tok:
-                qs = self.path.partition("?")[2]
-                q = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
                 if q.get("floor_token") and hmac.compare_digest(_unquote(q["floor_token"]), tok):
                     return "floor"
                 ck = self._cookie("sl_floor")
                 if ck and hmac.compare_digest(ck, tok):
                     return "floor"
+            if app.production_token:                          # 0.24: the folder's device token / cookie
+                if q.get("prod_token") and hmac.compare_digest(_unquote(q["prod_token"]), app.production_token):
+                    return "production"
+                ck = self._cookie("sl_prod")
+                if ck and hmac.compare_digest(ck, app.production_token):
+                    return "production"
             h = self.headers.get("Authorization", "")
             if h.startswith("Basic "):
                 try:
@@ -1244,10 +1324,15 @@ def handler(app):
                     return None
                 if app.password and not hmac.compare_digest(pw, app.password):
                     return None
-                return "floor" if user in app.floor_users else "full"
+                if user in app.floor_users:
+                    return "floor"
+                if user in app.production_users:
+                    return "production"
+                return "full"
             return "full" if not app.password else None
 
         _FLOOR_PATHS = ("/floor", "/api/floor")
+        _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary")
 
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             raw = body if isinstance(body, bytes) else json.dumps(body, default=str).encode("utf-8")
@@ -1272,6 +1357,8 @@ def handler(app):
             path, _, query = self.path.partition("?")
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
+            if role == "production" and path not in self._PRODUCTION_PATHS:   # 0.24: the folder reaches only his screen
+                return self._emit(403, {"error": "folding screen only"}, "application/json; charset=utf-8", {})
             self._emit(*get_response(app, path, query))
 
         def _emit(self, code, body, ctype, headers):
@@ -1340,6 +1427,17 @@ def handler(app):
                 return self._deny()
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
+            if role == "production" and self.path != "/api/folding/action":   # 0.24: the folder posts only his actions
+                return self._send(403, {"error": "folding screen only"})
+            if self.path == "/api/folding/action":           # 0.24: owner / folder action on a roll
+                try:
+                    n = min(int(self.headers.get("Content-Length", 0)), 20000)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    return self._send(200, app.save_folding_action(
+                        str(body.get("roll_id", ""))[:120], str(body.get("action", ""))[:40],
+                        str(body.get("who", "")).strip()[:60], role, str(body.get("detail", ""))[:500]))
+                except Exception as e:
+                    return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path == "/api/licence":                 # install a new licence (dashboard password required)
                 from .. import licence
                 n = min(int(self.headers.get("Content-Length", 0)), 20000)

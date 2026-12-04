@@ -214,6 +214,27 @@ reuse_to = { default = "weft" }
 # bag_kg_by_yarn = { "120/1 VISCOSE" = 22.68 }   # per-yarn bag weight (e.g. 50 lb bags) so they are not mis-flagged
 # cone_pbag = { "30/1 PC" = 24 }         # cones per bag (else taken from the yarn stock)
 
+# 0.24 Folding (Weaving → Folding, and the folder's own /folding screen). OFF by default. Smart Layer reads the
+# paper folding-form photos the owner's WhatsApp webhook saves to a Google Drive folder, with Gemini, and reconciles
+# each roll against the ERP production (fold_production / WV_PROD_V) and the scoreboard. Everything stays in Smart
+# Layer — the ERP and the sheet are never written to. Needs: a Gemini key in .env, and a Drive service account.
+[folding]
+# enabled = true
+# drive_folder = "0A1b2c3...."          # the Drive folder id the webhook writes form photos into
+# credentials_file = "C:/SmartLayer/folding-sa.json"   # Drive service account (Viewer)
+# start_date = "2026-11-01"             # read forms from this date on
+# GEMINI_API_KEY lives in the .env next to config.toml (never here). Models are tried best-first:
+# gemini_models = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+# valid_looms = [1,2,3,4,5,6,7,8,9]     # loom numbers that can appear on a form (reject OCR noise)
+# sides = ["P.S", "TK", "R.S"]          # the three sides of a roll; fraction_base = 16 for "198-4" (= 198 + 4/16 m)
+# total_tol_m = 1                       # a form's pieces must equal its TOTAL box within this
+# erp_tol_m = 2                         # forms total must equal the ERP roll within this
+# scoreboard_tol_pct = 2                # flag if the ERP roll is below the scoreboard by more than this %
+# The folder "FOLDING" gets the production role (the /folding "Roll differences" screen — metres only, no names/money):
+# users = ["FOLDING"]                   # basic-auth logins for that screen
+# token = "a-long-random-device-token"  # or a device token: open /folding?prod_token=...
+# ocr_prompt = "..."                    # override the built-in form-reading prompt ({VALID} = valid_looms); blank = built-in
+
 [cost]
 # Map a ledger account_group or head name to a cost bucket for the cost-per-metre report.
 # Buckets: store | payroll | power | sizing | other. Example:

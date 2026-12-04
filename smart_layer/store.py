@@ -172,6 +172,33 @@ def create(con):
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT, key TEXT, field TEXT, value REAL, "
                 " note TEXT, who TEXT, at TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_manual_inputs_k ON manual_inputs (scope, key, field)")
+    # 0.24 Folding: the paper folding forms read from photos, assembled into rolls and reconciled vs the ERP. All of
+    # this lives ONLY in Smart Layer (never written back to the ERP or the owner's sheet). One photo can hold several
+    # forms (P.S / TK / R.S of a loom), so readings key on (photo hash, form index); a hash blocks the same photo twice.
+    con.execute("CREATE TABLE IF NOT EXISTS folding_photos "
+                "(hash TEXT PRIMARY KEY, drive_id TEXT, filename TEXT, captured_at TEXT, fetched_at TEXT, "
+                " status TEXT, roll_id TEXT, reason TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS folding_readings "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, photo_hash TEXT, form_ix INTEGER, model TEXT, read_at TEXT, "
+                " loom INTEGER, cut_date TEXT, cut_time TEXT, side TEXT, quality TEXT, last_cut_date TEXT, "
+                " last_cut_time TEXT, written_total TEXT, written_fresh TEXT, rejection TEXT, lp_np TEXT, "
+                " folding_meters REAL, forms_total_m REAL, pieces_json TEXT, box_json TEXT, raw_json TEXT, "
+                " ok INTEGER, note TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_folding_readings_p ON folding_readings (photo_hash)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_folding_readings_l ON folding_readings (loom, cut_date)")
+    con.execute("CREATE TABLE IF NOT EXISTS folding_rolls "
+                "(roll_id TEXT PRIMARY KEY, loom INTEGER, cut_date TEXT, cut_time TEXT, prev_cut_date TEXT, "
+                " quality TEXT, bwidth_expected INTEGER, sides_present TEXT, sides_missing TEXT, forms_total_m REAL, "
+                " erp_total_m REAL, erp_date TEXT, scoreboard_m REAL, flags_json TEXT, status TEXT, "
+                " created_at TEXT, updated_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_folding_rolls_l ON folding_rolls (loom, cut_date)")
+    con.execute("CREATE TABLE IF NOT EXISTS folding_pieces "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, roll_id TEXT, loom INTEGER, cut_date TEXT, side TEXT, "
+                " quality TEXT, seq INTEGER, length_m REAL, grade TEXT, rejected INTEGER, source TEXT, photo_hash TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_folding_pieces_r ON folding_pieces (roll_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_folding_pieces_l ON folding_pieces (loom, cut_date, quality)")
+    con.execute("CREATE TABLE IF NOT EXISTS folding_actions "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, roll_id TEXT, action TEXT, detail TEXT)")
     con.commit()
 
 
@@ -197,6 +224,7 @@ FULL_HISTORY = ("yarn_movements", "fabric_dispatches", "beam_movements",     # c
 CURSOR_ENTITIES = ("erp_change_events", "erp_change_values")
 
 LIVE_ENTITIES = ("loom_production", "loom_monitor", "loom_monitor_live", "loom_stops", "gate_passes", "stock_balances",
+                 "fold_production",                            # 0.24 Folding: current production for roll reconciliation
                  "store_issues", "store_receipts", "store_returns", "yarn_stock", "fabric_stock",
                  "erp_change_events", "erp_change_values", "erp_doc_headers",   # edits appear within 5 min and drive the edit pushes
                  "purchase_indents", "purchase_orders",        # indents/POs refresh through the day
