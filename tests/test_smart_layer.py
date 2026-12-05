@@ -3300,6 +3300,55 @@ def test_v0240_ledger_no_forms_yet():
     assert "555" in d["totals"]["explain"]
 
 
+def test_v0240_ledger_running_equals_footer():
+    # regression (peer, loom 6 Nov): the running ΣERP−Σscoreboard must end exactly at the footer, and a missing-ERP
+    # form roll must explain the gap. No scoreboard day may be dropped by the first-row window anchor.
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L06','LOOM # 6')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no) VALUES (?,?,?,?,1,?)",
+                    [("2026-11-10", "6", "A", 1000, 1),                       # paired with the 10-Nov form
+                     ("2026-11-20", "6", "A", 280, 2),                        # no form -> erp_no_form
+                     ("2026-11-30", "6", "A", 85, 3)])                        # the closing cut, paired with 85
+    for h, cd, ct, tot in [("a", "2026-11-10", "9:00 AM", 1000), ("b", "2026-11-30", "8:28 AM", 85),
+                           ("c", "2026-11-30", "8:33 AM", 191)]:             # 191 never entered in the ERP
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,6,?,?,'',?,?,1)", (h, cd, ct, tot, json.dumps([{"length": str(tot)}])))
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-11-10", "L06", 1000), ("2026-11-20", "L06", 300), ("2026-11-30", "L06", 256)])  # Σ=1556
+    con.commit()
+    d = looms.ledger(con, _ledger_cfg(), "L06", date(2026, 11, 1), date(2026, 11, 30))
+    assert d["totals"]["diff_erp_scb"] == 1365 - 1556                        # ERP 1365 vs scoreboard 1556 = -191
+    assert d["rows"][-1]["run_erp_scb"] == d["totals"]["diff_erp_scb"]       # running ends at the footer
+    assert "191" in d["totals"]["explain"] and "erp_no_form" in {r["mark"] for r in d["rows"]}
+
+
+def test_v0240_ledger_late_form_not_falsely_ok():
+    # regression (peer, loom 22 Oct): forms whose ERP date is in range but differ from the ERP must NOT read 'ok', and
+    # the no-forms window explanation must still hold for the earlier part of the month (decided per row).
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L22','LOOM # 22')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no) VALUES (?,?,?,?,1,?)",
+                    [("2026-09-28", "22", "A", 800, 1),
+                     ("2026-10-15", "22", "A", 900, 2), ("2026-10-22", "22", "A", 871, 3),
+                     ("2026-10-31", "22", "A", 232, 4)])                      # a late ERP roll the 1-Nov form pairs to
+    # a 1-Nov cut form (ERP-dated 31-Oct) whose metres are well off the ERP roll -> must be erp_mismatch, not ok
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                "pieces_json, ok) VALUES ('f',0,22,'2026-11-01','8:00 AM','',312,?,1)", (json.dumps([{"length": "312"}]),))
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-10-10", "L22", 900), ("2026-10-18", "L22", 800), ("2026-10-21", "L22", 626)])
+    con.commit()
+    cfg = {"folding": {**config.DEFAULTS["folding"], "enabled": True, "valid_looms": [22], "start_date": "2026-11-01"},
+           "monthly_check": dict(config.DEFAULTS["monthly_check"])}
+    d = looms.ledger(con, cfg, "L22", date(2026, 10, 1), date(2026, 10, 31))
+    marks = {r["date"]: r["mark"] for r in d["rows"]}
+    assert marks.get("2026-10-15") == "no_forms" and marks.get("2026-10-22") == "no_forms"   # before folding start
+    late = [r for r in d["rows"] if r.get("cut_note") == "2026-11-01"]
+    assert late and late[0]["mark"] == "erp_mismatch"                        # the late form is NOT falsely 'ok'
+    assert "roll) not entered" in d["totals"]["explain"]                     # window shortfall still explained
+
+
 def test_v0240_ledger_all_and_loom_list():
     from smart_layer.web import looms
     con = _ledger_con()

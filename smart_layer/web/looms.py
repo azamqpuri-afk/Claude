@@ -364,6 +364,7 @@ def ledger(con, cfg, code, d0=None, d1=None):
     d1 = d1 or date.today()
     d0 = d0 or date(d1.year, d1.month, 1)
     lo, hi = d0.isoformat(), d1.isoformat()
+    g = cfg["folding"]
     loom_no = _loom_no_of(con, code)
     name = dict(con.execute("SELECT loom_code, loom_name FROM looms")).get(code, code)
     allrolls = frolls.assemble(con, cfg, date.today()) if loom_no is not None else []
@@ -382,29 +383,49 @@ def ledger(con, cfg, code, d0=None, d1=None):
         erpd = frolls._d(str(r["erp_date"])[:10]) if r["erp_date"] else None
         lr.append({"kind": "form", "cut_date": cutd, "erp_date": erpd, "erp_m": r["erp_total_m"],
                    "forms_m": r["forms_total_m"], "cut_time": r["cut_time"], "sides": r["sides_present"],
-                   "info": r.get("info") or [], "seq": cutd or erpd, "member": erpd or cutd})
+                   "info": r.get("info") or [], "mismatch": "erp_mismatch" in (r.get("flags") or []),
+                   "seq": cutd or erpd, "member": erpd or cutd})
     for e in erp_by_loom.get(loom_no, []):
         if (str(e["date"])[:10], round(e["total"], 1)) in paired:
             continue                                           # a paired ERP roll is represented by its form row
         ed = frolls._d(str(e["date"])[:10])
         lr.append({"kind": "erp_only", "cut_date": None, "erp_date": ed, "erp_m": round(e["total"], 1),
-                   "forms_m": None, "cut_time": None, "sides": [], "info": [], "seq": ed, "member": ed})
+                   "forms_m": None, "cut_time": None, "sides": [], "info": [], "mismatch": False,
+                   "seq": ed, "member": ed})
     lr.sort(key=lambda x: (x["seq"] or date.min, frolls._sortmin(x["cut_time"]) if x["kind"] == "form" else 0))
     in_rng = lambda m: m is not None and d0 <= m <= d1       # noqa: E731
-    has_forms = any(x["kind"] == "form" and in_rng(x["member"]) for x in lr)
+    inrange = [x for x in lr if in_rng(x["member"])]
+    has_forms = any(x["kind"] == "form" for x in inrange)
+    # an ERP roll with no form is only a genuine "missing form" (⚠) once folding is actually reading this loom. Before
+    # [folding].start_date (or on a loom that has no forms at all) it is just a period folding does not cover: mark it
+    # "no forms yet" and judge it by ERP vs the scoreboard window instead. Decided per row by date, not per loom.
+    start = frolls._d(g.get("start_date"))
+    loom_has_form = any(x["kind"] == "form" for x in lr)
+
+    def _erp_mark(ed):
+        if start:
+            return "no_forms" if (ed and ed < start) else "erp_no_form"
+        return "erp_no_form" if loom_has_form else "no_forms"
 
     out, sum_scb, sum_erp, sum_forms = [], 0.0, 0.0, 0.0
-    prev_seq = None                                           # advances for EVERY roll, so the first in-range row's
-    for x in lr:                                              # window anchors at the PREVIOUS roll's cut, not its own
-        win = _mon_window(con, loom_no, prev_seq, x["seq"])   # scoreboard from the previous cut to this cut
-        prev_seq = x["seq"] or prev_seq
-        if not in_rng(x["member"]):
-            continue
+    day = timedelta(days=1)
+    for i, x in enumerate(inrange):
+        # the row windows TILE the whole range [d0, d1]: the first row reaches back to the range start (so no scoreboard
+        # day is dropped between the previous month's closing cut and the first in-range roll), the last row runs to the
+        # range end; in between each window is cut-to-cut. So Σ windows = the loom's scoreboard over [d0, d1], and the
+        # running ΣERP−Σscoreboard ends exactly at the footer (which then matches the calendar month check).
+        lower = (d0 - day) if i == 0 else inrange[i - 1]["seq"]
+        if lower is None or lower < d0 - day:
+            lower = d0 - day
+        upper = x["seq"]
+        if i == len(inrange) - 1 and (upper is None or upper < d1):
+            upper = d1
+        win = _mon_window(con, loom_no, lower, upper if upper and upper >= lower else lower)
         erp_m, forms_m = x["erp_m"], x["forms_m"]
         if x["kind"] == "form":
-            mark = "ok" if erp_m is not None else "form_no_erp"
+            mark = ("form_no_erp" if erp_m is None else ("erp_mismatch" if x["mismatch"] else "ok"))
         else:
-            mark = "no_forms" if not has_forms else "erp_no_form"
+            mark = _erp_mark(x["seq"])
         sum_forms += forms_m or 0
         if erp_m is not None:
             sum_erp += erp_m
@@ -423,19 +444,17 @@ def ledger(con, cfg, code, d0=None, d1=None):
     erp_total = round(sum_erp)                                # = Σ of the in-range rolls' ERP (same set as the running)
     forms_total = round(sum_forms)
     explain = ""
-    if has_forms:
-        missing = [r for r in out if r["mark"] == "form_no_erp" and r["forms_m"]]
-        gap = erp_total - scb_total
-        if missing and gap < 0:
-            add = sum(r["forms_m"] for r in missing)
-            biggest = max(missing, key=lambda r: r["forms_m"])
-            if abs(gap + add) <= max(5, 0.02 * (scb_total or 1)):
-                explain = (f"missing ERP roll {biggest['forms_m']:,.0f} m on {biggest['date']} covers the {gap:,.0f} m"
-                           if len(missing) == 1 else
-                           f"{len(missing)} form rolls not entered in the ERP ({add:,.0f} m) cover the {gap:,.0f} m")
+    missing = [r for r in out if r["mark"] == "form_no_erp" and r["forms_m"]]
+    gap = erp_total - scb_total
+    if missing and gap < 0 and abs(gap + sum(r["forms_m"] for r in missing)) <= max(5, 0.02 * (scb_total or 1)):
+        add = sum(r["forms_m"] for r in missing)
+        biggest = max(missing, key=lambda r: r["forms_m"])
+        explain = (f"missing ERP roll {biggest['forms_m']:,.0f} m on {biggest['date']} covers the {gap:,.0f} m"
+                   if len(missing) == 1 else
+                   f"{len(missing)} form rolls not entered in the ERP ({add:,.0f} m) cover the {gap:,.0f} m")
     else:
-        # no forms yet: name the window where the scoreboard most exceeds the ERP - about one roll not entered
-        shorts = [r for r in out if r.get("scb_short_m") and r["scb_short_m"] > 0]
+        # name the window where the scoreboard most exceeds the ERP (a period with no form) - about one roll not entered
+        shorts = [r for r in out if r["mark"] == "no_forms" and r.get("scb_short_m") and r["scb_short_m"] > 0]
         if shorts:
             b = max(shorts, key=lambda r: r["scb_short_m"])
             if b["scb_short_m"] >= max(50, 0.03 * (b["scb_m"] or 1)):
@@ -469,15 +488,24 @@ def ledger_all(con, cfg, d0=None, d1=None):
             code_by_no.setdefault(int(ds[0]), code)
     looms = sorted(set(scb_by_no) | {r["loom"] for r in allrolls if r["loom"] is not None}
                    | set(erp_by_loom.keys()))
+    start = frolls._d(cfg["folding"].get("start_date"))
     rows = []
     for n in looms:
         rolls = [r for r in allrolls if r["loom"] == n and lo <= str(r["cut_date"])[:10] <= hi]
         erp_rolls = [e for e in erp_by_loom.get(n, []) if lo <= str(e["date"])[:10] <= hi]
+        loom_has_form = any(r["loom"] == n for r in allrolls)
         paired = {(str(r["erp_date"])[:10], round(r["erp_total_m"], 1)) for r in rolls if r["erp_total_m"] is not None}
         no_erp = sum(1 for r in rolls if r["erp_total_m"] is None)
-        # only count "ERP roll with no form" when forms actually cover this loom in the range; otherwise an ERP roll
-        # with no form is just a period folding does not reach yet, not a missing form
-        no_form = sum(1 for e in erp_rolls if (str(e["date"])[:10], round(e["total"], 1)) not in paired) if rolls else 0
+        # only count "ERP roll with no form" (⚠) once folding reads this loom: an ERP roll before [folding].start_date,
+        # or on a loom with no forms at all, is a period folding does not cover - not a missing form
+        def _is_missing_form(e):
+            ed = frolls._d(str(e["date"])[:10])
+            if (str(e["date"])[:10], round(e["total"], 1)) in paired:
+                return False
+            if start:
+                return bool(ed and ed >= start)
+            return loom_has_form
+        no_form = sum(1 for e in erp_rolls if _is_missing_form(e))
         erp_m = round(sum(e["total"] for e in erp_rolls))
         scb_m = round(scb_by_no.get(n, 0) or 0)
         if not (erp_m or scb_m or rolls):
