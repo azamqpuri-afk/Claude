@@ -60,6 +60,9 @@ DEFAULTS = {
         "ocr_prompt": "",                         # the mill's OCR prompt (blank = the built-in generic one); {VALID} = valid_looms
         "valid_looms": [],                        # loom numbers that can appear on a form (reject OCR noise)
         "sides": ["P.S", "TK", "R.S"],            # the three sides of a roll a form can be for
+        "estimate_missing_sides": True,           # a cut on a multi-width loom always has every side; a missing form is a
+                                                  # photo/OCR miss, not missing fabric - estimate it as the mean of the present sides
+        "est_side_tol_pct": 5.0,                  # ... but only when the present sides agree within this % (else it is a misread)
         "fraction_base": 16,                      # "198-4" piece notation = 198 + 4/16 m
         "total_tol_m": 1.0,                       # check 1: a form's pieces must equal its TOTAL box within this
         "erp_tol_m": 2.0,                         # check 2: forms total must equal the ERP roll within this

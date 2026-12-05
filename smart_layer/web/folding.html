@@ -55,14 +55,23 @@ async function load(){
 }
 function card(r){
   var flags = (r.folder_flags||[]).map(function(f){ return '<span class="pill bad">'+esc(LABELS[f]||f)+'</span>'; }).join(" ");
+  var est = r.estimated_sides||{};
+  var estkeys = Object.keys(est);
+  // a side form the camera missed on a multi-width roll: shown amber/italic and labelled "est."; the paper must still
+  // be resent so the real reading can replace the estimate
+  var estrows = estkeys.map(function(s){ return '<tr style="color:#d98a00;font-style:italic"><td>'+esc(s)+' — est. (form not received)</td><td><b>'+num(est[s])+'</b></td></tr>'; }).join("");
+  var estnote = estkeys.length?'<span class="pill" style="background:#fff3dc;color:#9a6700">'+esc(estkeys.join(", "))+' form missing — send photo</span>':"";
   var diff = r.diff_m;
   var diffc = diff==null?"":(diff>=0?"pos":"neg");
+  var total = (r.est_total_m!=null?r.est_total_m:r.forms_total_m);
   var rows = '<table><tr><th>Loom '+esc(r.loom)+' · cut '+esc(r.cut_date)+(r.cut_time?' '+esc(r.cut_time):'')+'</th><th>Metres</th></tr>'+
     '<tr><td>Forms total ('+esc((r.sides_present||[]).join(" + ")||"—")+')</td><td><b>'+num(r.forms_total_m)+'</b></td></tr>'+
+    estrows+
+    (r.est_total_m!=null?'<tr style="color:#d98a00"><td>Roll total (real + est.)</td><td><b>'+num(r.est_total_m)+'</b></td></tr>':'')+
     '<tr><td>ERP roll (A+B'+(r.erp_date&&r.erp_date!=r.cut_date?', '+esc(r.erp_date):'')+')</td><td>'+num(r.erp_total_m)+'</td></tr>'+
     (r.scoreboard_m!=null?'<tr><td>Scoreboard</td><td>'+num(r.scoreboard_m)+'</td></tr>':'')+
     '<tr><td>Difference</td><td class="diff '+diffc+'"><b>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</b></td></tr></table>';
-  return '<div class="roll" data-roll="'+esc(r.roll_id)+'"><div class="rh"><b>Loom '+esc(r.loom)+'</b> '+flags+'</div>'+rows+
+  return '<div class="roll" data-roll="'+esc(r.roll_id)+'"><div class="rh"><b>Loom '+esc(r.loom)+'</b> '+flags+' '+estnote+'</div>'+rows+
     '<div class="grid" id="pc-'+esc(r.roll_id)+'"></div>'+
     '<div class="acts"><button class="ok" data-a="corrected">I fixed the ERP</button>'+
     '<button class="warn" data-a="dispute">ERP is right — reading is wrong</button>'+

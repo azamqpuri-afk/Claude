@@ -1780,7 +1780,7 @@ async function startLiveFloor(){
 var FOLD_LABELS = {form_sum:"pieces ≠ TOTAL", erp_mismatch:"forms ≠ ERP", scoreboard_low:"ERP below scoreboard",
   last_cut:"last-cut mismatch", duplicate:"duplicate", missing_roll:"cut with no form", no_erp:"no ERP yet",
   no_forms:"ERP, no forms", sides_missing:"a side missing", dispute:"folder dispute"};
-var FOLD_INFO = {date_differs:"date differs on a form", cut_time:"cut time?"};   // non-blocking notes on a roll
+var FOLD_INFO = {date_differs:"date differs on a form", cut_time:"cut time?", side_estimated:"side form estimated"};   // non-blocking notes on a roll
 async function loadFolding(){
   var probonly = $("#fold-probonly") && $("#fold-probonly").checked;
   var sum={counts:{},total_m:0,by_quality:[]}, data={rolls:[]};
@@ -1789,7 +1789,7 @@ async function loadFolding(){
   var c=sum.counts||{};
   $("#fold-tiles").innerHTML =
     tile("📒 Rolls", num((c.accepted||0)+(c.problem||0)+(c.pending||0)), "folded rolls")+
-    tile("✓ Auto-accepted", num(c.accepted||0), "matched the ERP")+
+    tile("✓ Auto-accepted", num(c.accepted||0), (c.estimated?num(c.estimated)+" with a side estimated":"matched the ERP"))+
     tile("👀 Need you", num(c.problem||0), "a difference to resolve", (c.problem>0?"accent":""))+
     tile("📏 Metres", num(Math.round(sum.total_m||0)), "pieces logged");
   var rows=(data.rolls||[]).map(function(r){
@@ -1798,7 +1798,7 @@ async function loadFolding(){
     var diff=r.diff_m, dc=(diff!=null&&Math.abs(diff)>2)?'style="color:var(--amber)"':"";
     var st=r.status==="accepted"?'<span class="tag ok">accepted</span>':(r.status==="pending"?'<span class="tag mid">pending</span>':'<span class="tag low">needs you</span>');
     return '<tr class="fr edrow" data-roll="'+esc(r.roll_id)+'"><td>'+esc(r.loom)+'</td><td class="muted">'+esc(r.cut_date)+(r.cut_time?' '+esc(r.cut_time):'')+'</td>'+
-      '<td>'+esc(r.quality||"—")+'</td><td class="num">'+num(r.forms_total_m)+'</td><td class="num">'+num(r.erp_total_m)+'</td>'+
+      '<td>'+esc(r.quality||"—")+'</td><td class="num">'+num(r.forms_total_m)+(r.est_total_m!=null?' <span style="color:var(--amber)">(est '+num(r.est_total_m)+')</span>':"")+'</td><td class="num">'+num(r.erp_total_m)+'</td>'+
       '<td class="num" '+dc+'>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</td><td class="num muted">'+num(r.scoreboard_m)+'</td><td>'+st+' '+flags+' '+info+'</td></tr>';
   }).join("");
   $("#fold-body").innerHTML = (data.rolls||[]).length

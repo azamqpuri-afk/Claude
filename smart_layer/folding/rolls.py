@@ -257,6 +257,7 @@ def _merge_partials(rolls, erp, erp_tol, sides_cfg, span=2):
                 # keep `a` (it sorts first: earlier date, more sides) and fold `b` into it
                 a["pieces"] = (a["pieces"] or []) + (b["pieces"] or [])
                 a["forms_total_m"] = combined
+                a["side_m"] = {**(a.get("side_m") or {}), **(b.get("side_m") or {})}
                 a["sides_present"] = sorted(sa | sb)
                 a["n_forms"] = a.get("n_forms", 0) + b.get("n_forms", 0)
                 a["form_sum_fail"] = a.get("form_sum_fail") or b.get("form_sum_fail")
@@ -270,6 +271,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol):
     forms_total = 0.0
     pieces = []
     sides_present, form_sum_fail = [], False
+    side_m = {}
     quality = None
     for it in items:
         try:
@@ -286,6 +288,8 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol):
             form_sum_fail = True
         if it["side"]:
             sides_present.append(it["side"])
+            if ft is not None:
+                side_m[it["side"]] = round((side_m.get(it["side"], 0) or 0) + ft, 1)   # metres per side (for estimating a missing one)
         quality = quality or it["quality"]
         for i, p in enumerate(plist):
             pieces.append({"side": it["side"], "seq": i + 1, "length_m": parse.piece_length((p or {}).get("length"), base),
@@ -299,9 +303,11 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol):
     meta = erp_meta.get((loom, cl["cut_date"]), {})
     return {"roll_id": roll_id, "loom": loom, "cut_date": cl["cut_date"], "cut_time": cut_time, "anchor_min": anchor,
             "quality": quality or meta.get("quality"), "forms_total_m": round(forms_total, 1), "pieces": pieces,
-            "sides_present": sorted(set(sides_present)), "last_cut_date": (str(last_cut)[:10] if last_cut else None),
+            "sides_present": sorted(set(sides_present)), "side_m": side_m,
+            "last_cut_date": (str(last_cut)[:10] if last_cut else None),
             "bwidth_expected": meta.get("bwidth"), "form_sum_fail": form_sum_fail, "n_forms": len(items),
-            "flags": [], "info": [], "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "prev_cut_date": None,
+            "flags": [], "info": [], "estimated_sides": {}, "est_total_m": None,
+            "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "prev_cut_date": None,
             "status": "pending"}
 
 
@@ -375,6 +381,28 @@ def _median(vals):
     return vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
 
 
+def _estimate_sides(r, g, sides_cfg, missing):
+    """Estimate each missing side of a multi-width roll as the mean of the present sides (to 1/16 m), but only when
+    the module is on AND the present sides agree within est_side_tol_pct (otherwise a present form is itself likely a
+    misread, so estimating would hide a real problem). Sets r['estimated_sides'] and r['est_total_m']; returns True
+    when an estimate was made."""
+    if not g.get("estimate_missing_sides", True):
+        return False
+    side_m = r.get("side_m") or {}
+    vals = [side_m[s] for s in r["sides_present"] if side_m.get(s)]
+    if not vals:
+        return False
+    if len(vals) >= 2:
+        mean = sum(vals) / len(vals)
+        tol = _f(g, "est_side_tol_pct", 5.0)
+        if not mean or (max(vals) - min(vals)) / mean * 100.0 > tol:
+            return False                                   # present sides disagree -> likely a misread, don't estimate
+    est = round(sum(vals) / len(vals) * 16) / 16.0         # mean of the present sides, to the nearest sixteenth
+    r["estimated_sides"] = {s: est for s in missing}
+    r["est_total_m"] = round((r["forms_total_m"] or 0) + est * len(missing), 1)
+    return True
+
+
 def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
     flags = []
     rd = _d(r["cut_date"])
@@ -384,18 +412,26 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
         flags.append("form_sum")
     # expected sides from the ERP panel count: 3 panels -> the configured sides; 1 -> a single form (no side)
     bw = r.get("bwidth_expected")
+    estimated = False
     if bw and bw >= len(sides_cfg):
         missing = [s for s in sides_cfg if s not in r["sides_present"]]
         if missing:
             r["sides_missing"] = missing
-            # only flag once past the wait window (a full day here); same-day the roll stays "pending" for its forms
-            if age_days >= 1:
-                flags.append("sides_missing")
-    # check 2: forms total vs the ERP roll. When a whole side's form is missing (sides_missing), the forms are short by
-    # that side's metres, so a plain compare always trips - instead scale the ERP by the fraction of sides present and
-    # only flag erp_mismatch if even that is off (±2%). A complete roll uses the flat erp_tol.
+            # a cut on a multi-width loom always has every side, so a missing form is a photo/OCR miss, not missing
+            # fabric. When the present sides agree, estimate each missing side as their mean (rounded to 1/16 m) and
+            # judge the roll on real+estimated; the missing form is then INFO ("send photo"), not a review item.
+            estimated = _estimate_sides(r, g, sides_cfg, missing)
+            if not estimated and age_days >= 1:
+                flags.append("sides_missing")             # couldn't estimate (sides disagree / no base) -> review
+    # check 2: forms total vs the ERP roll (using real+estimated when a side was estimated). A complete roll, or an
+    # estimated one, uses the flat erp_tol; a roll still short with no estimate scales the ERP by the sides present.
+    cmp_total = r["est_total_m"] if estimated else r["forms_total_m"]
     if r["erp_total_m"] is not None:
-        if r.get("sides_missing"):
+        if estimated:
+            if abs(cmp_total - r["erp_total_m"]) > erp_tol:
+                flags.append("erp_mismatch")              # estimate does not match -> review, both totals shown
+                flags.append("sides_missing")             # ... with the missing side noted as the likely cause
+        elif r.get("sides_missing"):
             present, expected = len(r["sides_present"]), len(sides_cfg)
             if present and expected:
                 scaled = r["erp_total_m"] * present / expected
@@ -403,8 +439,10 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
                     flags.append("erp_mismatch")
         elif abs(r["forms_total_m"] - r["erp_total_m"]) > erp_tol:
             flags.append("erp_mismatch")
-    elif age_days >= 1:
+    elif age_days >= 1 and not estimated:
         flags.append("no_erp")                            # check 7: forms with no ERP after a day
+    if estimated and "erp_mismatch" not in flags:
+        r.setdefault("info", []).append("side_estimated")  # matched (or no ERP yet): OK, just a form to resend
     # check 3 (ERP below the scoreboard) is NOT done here - it needs the neighbouring roll, so _scoreboard_pass runs it
     # after every roll's other checks are in and the previous roll's status is known.
     r["flags"] = sorted(set(flags))

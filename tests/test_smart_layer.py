@@ -2954,8 +2954,9 @@ def test_v0240_folding_scoreboard_gated():
 
 
 def test_v0240_folding_sides_missing_suppresses_mismatch():
-    # a roll with a whole side's form missing is short by that side's metres; the plain forms-vs-ERP compare would
-    # always trip erp_mismatch. Scale the ERP by sides-present/expected: flag only if even that is off.
+    # the scaled-ERP fallback (used when a missing side is NOT estimated - here estimation is off): a roll short by a
+    # whole side would always trip a plain forms-vs-ERP compare, so scale the ERP by sides-present/expected and flag
+    # only if even that is off.
     from smart_layer.folding import rolls
     con = store.open_store(":memory:")
     con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L07','LOOM-07')")
@@ -2966,10 +2967,11 @@ def test_v0240_folding_sides_missing_suppresses_mismatch():
         con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
                     "pieces_json, ok) VALUES (?,0,7,'2026-12-01','2:00 PM',?,?,?,1)",
                     (h, side, total, json.dumps([{"length": str(total)}])))
+    cfg = _fold_cfg(valid_looms=[7], estimate_missing_sides=False)
     # only 2 of the 3 sides present; forms 200 ~= 300 * 2/3 -> the missing side explains it, no erp_mismatch
     rd("a", "P.S", 100); rd("b", "TK", 100)
     con.commit()
-    r = rolls.assemble(con, _fold_cfg(valid_looms=[7]), date(2026, 12, 3))[0]
+    r = rolls.assemble(con, cfg, date(2026, 12, 3))[0]
     assert "sides_missing" in r["flags"]
     assert "erp_mismatch" not in r["flags"]                 # suppressed - the gap is the missing side, not a misread
 
@@ -2977,7 +2979,7 @@ def test_v0240_folding_sides_missing_suppresses_mismatch():
     con.execute("DELETE FROM folding_readings")
     rd("c", "P.S", 40); rd("d", "TK", 40)                   # 80 vs 300*2/3=200 -> genuinely off
     con.commit()
-    r2 = rolls.assemble(con, _fold_cfg(valid_looms=[7]), date(2026, 12, 3))[0]
+    r2 = rolls.assemble(con, cfg, date(2026, 12, 3))[0]
     assert "sides_missing" in r2["flags"] and "erp_mismatch" in r2["flags"]
 
 
@@ -3035,6 +3037,61 @@ def test_v0240_folding_scoreboard_cut_time():
     con.commit()
     rs2 = {r["cut_date"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 5))}
     assert "scoreboard_low" in rs2["2026-12-02"]["flags"]
+
+
+def _est_con(a_ps, b_tk, erp_total):
+    # a 3-panel loom with only two of the three side forms present; ERP roll = erp_total
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L05','LOOM-05')")
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) "
+                "VALUES ('2026-12-01','5','A',?,3,'Q90')", (erp_total / 2,))
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) "
+                "VALUES ('2026-12-01','5','B',?,3,'Q90')", (erp_total / 2,))
+    for h, side, tot in [("a", "P.S", a_ps), ("b", "TK", b_tk)]:
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,5,'2026-12-01','2:00 PM',?,?,?,1)",
+                    (h, side, tot, json.dumps([{"length": str(tot)}])))
+    con.commit()
+    return con
+
+
+def test_v0240_folding_estimate_missing_side():
+    # two sides present and agreeing -> the third is estimated as their mean; real+estimated matches the ERP, so the
+    # roll is auto-accepted with a "side_estimated" note, not a review item.
+    from smart_layer.folding import rolls
+    con = _est_con(100, 102, 303)                         # est R.S = 101, roll = 303 = ERP
+    r = rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 3))[0]
+    assert r["estimated_sides"] == {"R.S": 101.0}
+    assert r["est_total_m"] == 303.0
+    assert "side_estimated" in r["info"]
+    assert "sides_missing" not in r["flags"] and "erp_mismatch" not in r["flags"]
+    assert r["status"] == "accepted"
+
+
+def test_v0240_folding_estimate_sides_disagree():
+    # the two present sides disagree (>5%) -> likely a misread, so DON'T estimate; it stays sides_missing for review
+    from smart_layer.folding import rolls
+    con = _est_con(100, 130, 303)
+    r = rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 3))[0]
+    assert not r["estimated_sides"] and r["est_total_m"] is None
+    assert "sides_missing" in r["flags"] and r["status"] == "problem"
+
+
+def test_v0240_folding_estimate_mismatch_still_reviews():
+    # sides agree so we estimate, but real+estimated does not match the ERP -> a review showing both totals
+    from smart_layer.folding import rolls
+    con = _est_con(100, 102, 250)                         # est roll 303 vs ERP 250
+    r = rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 3))[0]
+    assert r["est_total_m"] == 303.0 and r["erp_total_m"] == 250.0
+    assert "erp_mismatch" in r["flags"] and "sides_missing" in r["flags"]
+    assert "side_estimated" not in r["info"] and r["status"] == "problem"
+
+
+def test_v0240_folding_estimate_off():
+    from smart_layer.folding import rolls
+    con = _est_con(100, 102, 303)
+    r = rolls.assemble(con, _fold_cfg(valid_looms=[5], estimate_missing_sides=False), date(2026, 12, 3))[0]
+    assert not r["estimated_sides"] and "sides_missing" in r["flags"]
 
 
 def test_v0240_folding_run_mocked(monkeypatch):

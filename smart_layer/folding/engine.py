@@ -66,7 +66,8 @@ def refresh(con, cfg, as_of=None):
                  r["bwidth_expected"], ",".join(r["sides_present"]), ",".join(r.get("sides_missing") or []),
                  r["forms_total_m"], r["erp_total_m"], r["erp_date"], r["scoreboard_m"],
                  json.dumps({"flags": r["flags"], "folder": r["folder_flags"], "owner": r["owner_flags"],
-                             "info": r.get("info") or [], "action": act}), r["status"], _now(), _now()))
+                             "info": r.get("info") or [], "estimated_sides": r.get("estimated_sides") or {},
+                             "est_total_m": r.get("est_total_m"), "action": act}), r["status"], _now(), _now()))
             for p in r["pieces"]:
                 con.execute("INSERT INTO folding_pieces (roll_id, loom, cut_date, side, quality, seq, length_m, "
                             "grade, rejected, source, photo_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -75,7 +76,8 @@ def refresh(con, cfg, as_of=None):
     acc = sum(1 for r in rolls if r["status"] == "accepted")
     prob = sum(1 for r in rolls if r["status"] == "problem")
     return {"rolls": len(rolls), "accepted": acc, "problem": prob,
-            "pending": sum(1 for r in rolls if r["status"] == "pending")}
+            "pending": sum(1 for r in rolls if r["status"] == "pending"),
+            "estimated": sum(1 for r in rolls if r.get("estimated_sides"))}
 
 
 def _apply_action(r, act):
@@ -110,6 +112,8 @@ def _roll_rows(con, where="", params=()):
             d["folder_flags"] = fj.get("folder") or []
             d["owner_flags"] = fj.get("owner") or []
             d["info"] = fj.get("info") or []
+            d["estimated_sides"] = fj.get("estimated_sides") or {}
+            d["est_total_m"] = fj.get("est_total_m")
             d["action"] = fj.get("action")
             d["diff_m"] = (round(d["forms_total_m"] - d["erp_total_m"], 1)
                            if d["forms_total_m"] is not None and d["erp_total_m"] is not None else None)
@@ -130,7 +134,10 @@ def rolls_view(con, cfg, as_of=None, audience="owner", loom=None, days=None):
     if audience == "owner":
         rows = [r for r in rows if r["status"] == "problem" and (r["owner_flags"] or _stale_folder(r, as_of))]
     elif audience == "folder":
-        rows = [r for r in rows if r["folder_flags"] and (r.get("action") or {}).get("action") not in ("accept", "dispute")]
+        # the metre/ERP differences the folder resolves, PLUS estimated-missing rolls (no difference, but the paper
+        # form should still be resent so the estimate can be replaced with the real reading)
+        rows = [r for r in rows if (r["folder_flags"] or r.get("estimated_sides"))
+                and (r.get("action") or {}).get("action") not in ("accept", "dispute")]
     rows.sort(key=lambda r: (str(r["cut_date"]), r["loom"], str(r["cut_time"] or "")), reverse=True)
     return {"date": (as_of or date.today()).isoformat(), "rolls": rows, "count": len(rows),
             "flag_labels": FLAG_LABELS, "info_labels": INFO_LABELS}
@@ -190,9 +197,14 @@ def summary(con, cfg, as_of=None):
         out.sort(key=lambda x: -x["meters"])
         return out
 
-    counts = {"accepted": 0, "problem": 0, "pending": 0}
-    for (st,) in con.execute("SELECT status FROM folding_rolls"):
+    counts = {"accepted": 0, "problem": 0, "pending": 0, "estimated": 0}
+    for st, fj in con.execute("SELECT status, flags_json FROM folding_rolls"):
         counts[st] = counts.get(st, 0) + 1
+        try:
+            if (json.loads(fj or "{}").get("estimated_sides")):
+                counts["estimated"] += 1
+        except (ValueError, TypeError):
+            pass
     return {"by_loom": _rows(looms, "loom"), "by_quality": _rows(quals, "quality"),
             "counts": counts, "total_m": round(sum(d["m"] for d in quals.values()))}
 
