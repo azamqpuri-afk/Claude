@@ -848,6 +848,26 @@ class App:
     def scoreboard_trend(self, d0=None, d1=None):
         return self._looms_call("trend", d0, d1)
 
+    def month_check(self, month=None):
+        return self._looms_call("month_check", month)
+
+    def month_check_report(self, month=None):
+        from datetime import date as _date
+        day = _date.fromisoformat(month + "-01") if month else None
+        return self._looms_call("month_check_report", day)
+
+    def loom_ledger(self, code, d0=None, d1=None):
+        return self._looms_call("ledger", code, d0, d1)
+
+    def loom_ledger_all(self, d0=None, d1=None):
+        return self._looms_call("ledger_all", d0, d1)
+
+    def loom_ledger_report(self, code, d0=None, d1=None):
+        return self._looms_call("ledger_report", code, d0, d1)
+
+    def loom_list(self):
+        return self._looms_call("loom_list")
+
     def scoreboard_live(self):
         """The live running-shift scoreboard efficiency (reuses the Overview tile source) + the sensor live panel."""
         from . import data as _data, looms
@@ -1084,7 +1104,8 @@ def get_response(app, path, query, check_licence=True):
                 "/api/contracts-all", "/api/contract-report",
                 "/api/feed", "/api/feed/production", "/api/fabric/history", "/api/fabric/dispatches", "/api/finance/sales", "/api/finance/banks", "/api/finance/cost", "/api/finance/realcost", "/api/beams/live",
                 "/api/edits", "/api/edits/detail",
-                "/api/looms/efficiency", "/api/looms/days",
+                "/api/looms/efficiency", "/api/looms/days", "/api/looms/list",
+                "/api/looms/ledger", "/api/looms/ledger-all", "/api/looms/monthcheck",
                 "/api/scoreboard", "/api/scoreboard/trend", "/api/scoreboard/live", "/api/sensor/episode",
                 "/api/weaving/sized-beams", "/api/weft",
                 "/api/purchasing", "/api/purchasing/item",
@@ -1219,6 +1240,29 @@ def get_response(app, path, query, check_licence=True):
                 rep = app.loom_efficiency_report(a0, a1, picked)
                 return _report_body(app, rep, "loom-efficiency", date.today().isoformat(), fmt, cell)
             return 200, app.loom_efficiency(a0, a1, picked), "application/json", {}
+        if path == "/api/looms/list":                    # 0.24: the loom dropdown for the ledger (idle looms marked)
+            return 200, app.loom_list(), "application/json", {}
+        if path == "/api/looms/monthcheck":              # 0.24: month-end closing check per loom, ERP vs scoreboard
+            month = params.get("month") or None
+            fmt = params.get("fmt", "json")
+            if fmt in ("pdf", "csv", "xlsx", "excel"):
+                return _report_body(app, app.month_check_report(month), "month-check", date.today().isoformat(), fmt, cell)
+            return 200, app.month_check(month), "application/json", {}
+        if path in ("/api/looms/ledger", "/api/looms/ledger-all"):   # 0.24: per-loom day ledger / all-looms summary
+            try:
+                a0 = date.fromisoformat(params["from"]) if params.get("from") else None
+                a1 = date.fromisoformat(params["to"]) if params.get("to") else None
+            except ValueError:
+                return 400, {"error": "from/to must be YYYY-MM-DD"}, "application/json", {}
+            if path == "/api/looms/ledger-all":
+                return 200, app.loom_ledger_all(a0, a1), "application/json", {}
+            code = params.get("loom", "")
+            if not code:
+                return 400, {"error": "loom required"}, "application/json", {}
+            fmt = params.get("fmt", "json")
+            if fmt in ("pdf", "csv", "xlsx", "excel"):
+                return _report_body(app, app.loom_ledger_report(code, a0, a1), "loom-ledger", date.today().isoformat(), fmt, cell)
+            return 200, app.loom_ledger(code, a0, a1), "application/json", {}
         if path == "/api/scoreboard/live":               # live running-shift scoreboard + sensor live panel (#29)
             return 200, app.scoreboard_live(), "application/json", {}
         if path == "/api/weaving/sized-beams":           # sized beams waiting for a loom (Weaving tile drill, item L)

@@ -334,6 +334,17 @@ restart_gap_minutes = 30
 # to disable. heartbeat_url = "https://hc-ping.com/your-uuid-here"
 # heartbeat_url = ""
 
+[monthly_check]
+# 0.24 Month-end closing check (Weaving tab + Needs attention). From the given day of each month, once the previous
+# month's ERP is complete, each loom's ERP month-sum is compared against its scoreboard metres. A loom whose ERP is
+# BELOW the scoreboard by more than tol_pct is flagged (rolls woven but not entered); it sits in Needs attention and
+# is pushed once, and clears on its own when the ERP is corrected (re-checked daily). A loom whose ERP is ABOVE the
+# scoreboard by more than over_pct is shown as INFO only (the sensor is likely under-counting). Needs loom_monitor.
+enabled = true
+day = 4            # run from this day of the month, for the PREVIOUS month (give the ERP time to be keyed)
+tol_pct = 2.0     # flag when the ERP is below the scoreboard by more than this %
+over_pct = 10.0   # INFO (report only) when the ERP is above the scoreboard by more than this %
+
 [edits]
 # ERP edit history -> the Edits tab. Needs the optional change-history entities (erp_change_events,
 # erp_change_values) mapped - a small layer the ERP can be made to write (e.g. Oracle triggers into a locked

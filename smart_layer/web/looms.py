@@ -201,17 +201,277 @@ def _shed(con, table, datecol, ds, shift, agg, real_only=False):
 
 
 def trend(con, cfg, d0=None, d1=None):
-    """Per-date shed ERP vs scoreboard efficiency over a range (default 30 days) - for the Scoreboard tab's compare
-    panel, where the owner ticks which dates to line up."""
+    """Per-date shed ERP vs scoreboard efficiency AND metres over a range (default 30 days) - for the Compare view,
+    where the owner picks the range, ticks dates, or adds any one date. Metres + range totals come back too, so the
+    shed-average card can be a metre-weighted average over the range (or over the ticked dates) in the browser."""
     d1 = d1 or (date.today() - timedelta(days=1))
     d0 = d0 or (d1 - timedelta(days=29))
     lo, hi = d0.isoformat(), d1.isoformat()
-    erp = dict(con.execute(f"SELECT prod_date, {EFF_AGG} FROM loom_production WHERE prod_date BETWEEN ? AND ? GROUP BY prod_date", (lo, hi)))
     real_only = " AND loom_code IN (SELECT DISTINCT loom_code FROM loom_production)"
-    scb = dict(con.execute(f"SELECT read_date, {SCB_EFF} FROM loom_monitor WHERE read_date BETWEEN ? AND ?{real_only} GROUP BY read_date", (lo, hi)))
+    erp = {r[0]: r for r in con.execute(
+        f"SELECT prod_date, {EFF_AGG} AS eff, SUM(meters) AS m FROM loom_production WHERE prod_date BETWEEN ? AND ? GROUP BY prod_date", (lo, hi))}
+    scb = {r[0]: r for r in con.execute(
+        f"SELECT read_date, {SCB_EFF} AS eff, SUM(meters) AS m FROM loom_monitor WHERE read_date BETWEEN ? AND ?{real_only} GROUP BY read_date", (lo, hi))}
     days = sorted(set(erp) | set(scb))
-    return {"from": lo, "to": hi, "rows": [{"date": d, "erp": round(erp[d], 1) if erp.get(d) is not None else None,
-                                            "scb": round(scb[d], 1) if scb.get(d) is not None else None} for d in days]}
+    rows = [{"date": d,
+             "erp": round(erp[d][1], 1) if erp.get(d) and erp[d][1] is not None else None,
+             "scb": round(scb[d][1], 1) if scb.get(d) and scb[d][1] is not None else None,
+             "erp_m": round(erp[d][2] or 0) if erp.get(d) else 0,
+             "scb_m": round(scb[d][2] or 0) if scb.get(d) else 0} for d in days]
+    shed_erp = con.execute(f"SELECT {EFF_AGG} FROM loom_production WHERE prod_date BETWEEN ? AND ?", (lo, hi)).fetchone()[0]
+    shed_scb = con.execute(f"SELECT {SCB_EFF} FROM loom_monitor WHERE read_date BETWEEN ? AND ?{real_only}", (lo, hi)).fetchone()[0]
+    totals = {"erp_eff": round(shed_erp, 1) if shed_erp is not None else None,
+              "scb_eff": round(shed_scb, 1) if shed_scb is not None else None,
+              "erp_m": sum(r["erp_m"] for r in rows), "scb_m": sum(r["scb_m"] for r in rows)}
+    return {"from": lo, "to": hi, "rows": rows, "totals": totals, "scoreboard_available": bool(scb)}
+
+
+# ---- 0.24: month-end closing check + loom ledger (metres, ERP vs scoreboard) -----------------
+
+def _month_bounds(month=None):
+    """(first_day, last_day, 'YYYY-MM', 'Mon YYYY') for a 'YYYY-MM' string, defaulting to the PREVIOUS calendar month."""
+    if month:
+        y, m = int(month[:4]), int(month[5:7])
+    else:
+        t = date.today().replace(day=1) - timedelta(days=1)   # last day of the previous month
+        y, m = t.year, t.month
+    first = date(y, m, 1)
+    last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    return first, last, f"{y:04d}-{m:02d}", f"{first:%b %Y}"
+
+
+def _mon_meters_by_loomno(con, lo, hi):
+    """loom number -> scoreboard (loom_monitor) metres in [lo, hi], mapping monitor codes to the ERP loom by the audit
+    key (code, else the number in the name). All widths, both shifts."""
+    from ..audit.monitor import loom_key
+    from ..reports.production import loom_sort_key  # noqa: F401 (kept for parity of imports)
+    key = loom_key(con)
+    names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+    import re
+    num = {}
+    for code, name in names.items():
+        ds = re.findall(r"\d+", str(name or code or ""))
+        if ds:
+            num[code] = int(ds[0])
+    out = {}
+    for mc, m in con.execute("SELECT loom_code, SUM(meters) FROM loom_monitor WHERE read_date BETWEEN ? AND ? GROUP BY loom_code", (lo, hi)):
+        erp_code = key(mc) or mc
+        n = num.get(erp_code)
+        if n is None:
+            dd = re.findall(r"\d+", str(mc))
+            n = int(dd[0]) if dd else None
+        if n is not None:
+            out[n] = (out.get(n, 0) or 0) + (m or 0)
+    return out
+
+
+def month_check(con, cfg, month=None):
+    """Per-loom month-end closing check: ERP month-sum (loom_production) vs scoreboard (loom_monitor), both all widths
+    over the calendar month. Flag when the ERP is BELOW the scoreboard by more than tol_pct (rolls not entered);
+    INFO when the ERP is ABOVE by more than over_pct (sensor under-counting). Looms with no scoreboard, or no ERP, in
+    the month are skipped (shut / not monitored)."""
+    g = cfg["monthly_check"]
+    tol = float(g.get("tol_pct", 2.0) or 2.0)
+    over = float(g.get("over_pct", 10.0) or 10.0)
+    first, last, mkey, mlabel = _month_bounds(month)
+    lo, hi = first.isoformat(), last.isoformat()
+    names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+    import re
+    erp_by_no, name_by_no = {}, {}
+    for code, m in con.execute("SELECT loom_code, SUM(meters) FROM loom_production WHERE prod_date BETWEEN ? AND ? GROUP BY loom_code", (lo, hi)):
+        ds = re.findall(r"\d+", str(names.get(code) or code or ""))
+        if ds:
+            n = int(ds[0])
+            erp_by_no[n] = (erp_by_no.get(n, 0) or 0) + (m or 0)
+            name_by_no.setdefault(n, names.get(code, code))
+    scb_by_no = _mon_meters_by_loomno(con, lo, hi)
+    rows, flagged, info = [], 0, 0
+    for n in sorted(set(erp_by_no) & set(scb_by_no)):          # both present = a meaningful comparison
+        erp, scb = round(erp_by_no[n] or 0), round(scb_by_no[n] or 0)
+        if erp <= 0 or scb <= 0:
+            continue
+        diff = erp - scb
+        pctv = round(100.0 * diff / scb, 1)
+        flag = erp < scb * (1 - tol / 100.0)
+        over_hi = erp > scb * (1 + over / 100.0)
+        if flag:
+            flagged += 1
+        if over_hi:
+            info += 1
+        rows.append({"loom": name_by_no.get(n, str(n)), "loom_no": n, "erp_m": erp, "scb_m": scb,
+                     "diff_m": diff, "diff_pct": pctv, "flag": bool(flag), "over": bool(over_hi),
+                     "short_m": (scb - erp) if flag else 0})
+    rows.sort(key=lambda r: (not r["flag"], r["diff_pct"]))    # flagged first, then most-short first
+    t_erp = sum(r["erp_m"] for r in rows)
+    t_scb = sum(r["scb_m"] for r in rows)
+    return {"month": mkey, "label": mlabel, "from": lo, "to": hi, "tol_pct": tol, "over_pct": over,
+            "rows": rows, "flagged": flagged, "info": info,
+            "totals": {"erp_m": t_erp, "scb_m": t_scb, "diff_m": t_erp - t_scb,
+                       "diff_pct": (round(100.0 * (t_erp - t_scb) / t_scb, 1) if t_scb else None)},
+            "scoreboard_available": bool(scb_by_no)}
+
+
+def month_check_report(con, cfg, day=None):
+    """The month-end closing check as a downloadable Report. `day` selects the month it falls in; the dashboard passes
+    an explicit month to the route instead."""
+    from ..reports import Report
+    month = f"{day:%Y-%m}" if day else None
+    d = month_check(con, cfg, month)
+    cols = ["Loom", "ERP m", "Scoreboard m", "Diff m", "Diff %", "Flag"]
+    rows = [[r["loom"], r["erp_m"], r["scb_m"], r["diff_m"], r["diff_pct"],
+             ("BELOW" if r["flag"] else ("above" if r["over"] else ""))] for r in d["rows"]]
+    t = d["totals"]
+    rows.append(["Shed total", t["erp_m"], t["scb_m"], t["diff_m"], t["diff_pct"], ""])
+    summary = [f"Month-end closing check — {d['label']}",
+               f"{d['flagged']} loom(s) with ERP below scoreboard by more than {d['tol_pct']}% "
+               f"(ERP {t['erp_m']:,} m vs scoreboard {t['scb_m']:,} m shed-wide)"]
+    return Report("Month-end closing check", cols, rows, summary)
+
+
+def _loom_no_of(con, code):
+    import re
+    nm = dict(con.execute("SELECT loom_code, loom_name FROM looms")).get(code, code)
+    ds = re.findall(r"\d+", str(nm or code or ""))
+    return int(ds[0]) if ds else None
+
+
+def ledger(con, cfg, code, d0=None, d1=None):
+    """One loom's day-by-day ledger for pinpointing a missing roll: the folding form roll(s) cut each day, the ERP
+    roll paired to each (folding pairing), the scoreboard window from the previous cut to each cut, ERP rolls with no
+    form, and the running ERP-vs-scoreboard and forms-vs-ERP differences. Metres only."""
+    from ..folding import rolls as frolls
+    d1 = d1 or date.today()
+    d0 = d0 or date(d1.year, d1.month, 1)
+    lo, hi = d0.isoformat(), d1.isoformat()
+    loom_no = _loom_no_of(con, code)
+    name = dict(con.execute("SELECT loom_code, loom_name FROM looms")).get(code, code)
+    allrolls = frolls.assemble(con, cfg, date.today()) if loom_no is not None else []
+    rolls = sorted([r for r in allrolls if r["loom"] == loom_no and lo <= str(r["cut_date"])[:10] <= hi],
+                   key=lambda r: (str(r["cut_date"]), frolls._sortmin(r["cut_time"])))
+    # ERP rolls (fold_production A+B) for the loom in range, and which got paired to a form roll
+    erp_by_loom, _ = frolls._erp_rolls(con)
+    erp_rolls = [e for e in erp_by_loom.get(loom_no, []) if lo <= str(e["date"])[:10] <= hi]
+    paired = {}
+    for r in rolls:
+        if r["erp_total_m"] is not None and r["erp_date"]:
+            paired[(str(r["erp_date"])[:10], round(r["erp_total_m"], 1))] = True
+    out, run_erp_scb, run_forms_erp, sum_scb, sum_erp, sum_forms = [], 0.0, 0.0, 0.0, 0.0, 0.0
+    # interleave form rolls (by cut date) with unpaired ERP rolls (by ERP date)
+    unpaired = [e for e in erp_rolls if not paired.get((str(e["date"])[:10], round(e["total"], 1)))]
+    events = [("form", r) for r in rolls] + [("erp_only", e) for e in unpaired]
+    events.sort(key=lambda ev: (str(ev[1]["cut_date"])[:10] if ev[0] == "form" else str(ev[1]["date"])[:10],
+                                frolls._sortmin(ev[1]["cut_time"]) if ev[0] == "form" else 0))
+    for kind, r in events:
+        if kind == "form":
+            forms_m = r["forms_total_m"]
+            erp_m = r["erp_total_m"]
+            scb = r["scoreboard_m"]
+            mark = "ok" if erp_m is not None else "form_no_erp"
+            sum_forms += forms_m or 0
+            if erp_m is not None:
+                sum_erp += erp_m
+            if scb:
+                sum_scb += scb
+            run_erp_scb = round(sum_erp - sum_scb, 1)
+            run_forms_erp = round(sum_forms - sum_erp, 1)
+            out.append({"date": str(r["cut_date"])[:10], "cut_time": r["cut_time"], "scb_m": scb,
+                        "forms_m": forms_m, "sides": r["sides_present"], "erp_date": r["erp_date"], "erp_m": erp_m,
+                        "mark": mark, "run_erp_scb": run_erp_scb, "run_forms_erp": run_forms_erp,
+                        "info": r.get("info") or []})
+        else:
+            sum_erp += r["total"]
+            run_erp_scb = round(sum_erp - sum_scb, 1)
+            run_forms_erp = round(sum_forms - sum_erp, 1)
+            out.append({"date": str(r["date"])[:10], "cut_time": None, "scb_m": None, "forms_m": None,
+                        "sides": [], "erp_date": str(r["date"])[:10], "erp_m": round(r["total"], 1),
+                        "mark": "erp_no_form", "run_erp_scb": run_erp_scb, "run_forms_erp": run_forms_erp, "info": []})
+    scb_total = round(_mon_meters_by_loomno(con, lo, hi).get(loom_no, 0) or 0)
+    erp_total = round(sum(e["total"] for e in erp_rolls))
+    forms_total = round(sum(r["forms_total_m"] or 0 for r in rolls))
+    missing = [r for r in out if r["mark"] == "form_no_erp" and r["forms_m"]]
+    gap = erp_total - scb_total
+    explain = ""
+    if missing:
+        add = sum(r["forms_m"] for r in missing)
+        biggest = max(missing, key=lambda r: r["forms_m"])
+        if gap < 0 and abs(gap + add) <= max(5, 0.02 * (scb_total or 1)):
+            explain = (f"missing ERP roll {biggest['forms_m']:,.0f} m on {biggest['date']} covers the {gap:,.0f} m"
+                       if len(missing) == 1 else
+                       f"{len(missing)} form rolls not entered in the ERP ({add:,.0f} m) cover the {gap:,.0f} m")
+    return {"loom": name, "code": code, "loom_no": loom_no, "from": lo, "to": hi, "rows": out,
+            "totals": {"erp_m": erp_total, "scb_m": scb_total, "forms_m": forms_total,
+                       "diff_erp_scb": erp_total - scb_total, "diff_forms_erp": forms_total - erp_total,
+                       "explain": explain},
+            "counts": {"form_no_erp": sum(1 for r in out if r["mark"] == "form_no_erp"),
+                       "erp_no_form": sum(1 for r in out if r["mark"] == "erp_no_form")}}
+
+
+def ledger_all(con, cfg, d0=None, d1=None):
+    """All looms over a range: one row per loom with ERP vs scoreboard totals and a count of ❌/⚠ rolls, so the owner
+    can see at a glance which loom to open. ERP = fold_production rolls; scoreboard = loom_monitor; both all widths."""
+    from ..folding import rolls as frolls
+    d1 = d1 or date.today()
+    d0 = d0 or date(d1.year, d1.month, 1)
+    lo, hi = d0.isoformat(), d1.isoformat()
+    names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+    allrolls = frolls.assemble(con, cfg, date.today())
+    erp_by_loom, _ = frolls._erp_rolls(con)
+    scb_by_no = _mon_meters_by_loomno(con, lo, hi)
+    code_by_no = {}
+    import re
+    for code, nm in names.items():
+        ds = re.findall(r"\d+", str(nm or code or ""))
+        if ds:
+            code_by_no.setdefault(int(ds[0]), code)
+    looms = sorted(set(scb_by_no) | {r["loom"] for r in allrolls if r["loom"] is not None}
+                   | set(erp_by_loom.keys()))
+    rows = []
+    for n in looms:
+        rolls = [r for r in allrolls if r["loom"] == n and lo <= str(r["cut_date"])[:10] <= hi]
+        erp_rolls = [e for e in erp_by_loom.get(n, []) if lo <= str(e["date"])[:10] <= hi]
+        paired = {(str(r["erp_date"])[:10], round(r["erp_total_m"], 1)) for r in rolls if r["erp_total_m"] is not None}
+        no_erp = sum(1 for r in rolls if r["erp_total_m"] is None)
+        no_form = sum(1 for e in erp_rolls if (str(e["date"])[:10], round(e["total"], 1)) not in paired)
+        erp_m = round(sum(e["total"] for e in erp_rolls))
+        scb_m = round(scb_by_no.get(n, 0) or 0)
+        if not (erp_m or scb_m or rolls):
+            continue
+        rows.append({"loom": names.get(code_by_no.get(n), str(n)), "loom_no": n, "code": code_by_no.get(n),
+                     "erp_m": erp_m, "scb_m": scb_m, "diff_m": erp_m - scb_m,
+                     "no_erp": no_erp, "no_form": no_form,
+                     "issues": no_erp + no_form})
+    rows.sort(key=lambda r: (-r["issues"], r["loom_no"]))
+    return {"from": lo, "to": hi, "rows": rows,
+            "totals": {"erp_m": sum(r["erp_m"] for r in rows), "scb_m": sum(r["scb_m"] for r in rows)}}
+
+
+def ledger_report(con, cfg, code, d0=None, d1=None):
+    """One loom's ledger as a downloadable Report."""
+    from ..reports import Report
+    d = ledger(con, cfg, code, d0, d1)
+    cols = ["Date", "Scoreboard m", "Cut time", "Forms m", "ERP date", "ERP m", "Mark", "ΣERP−Σscb", "Σforms−ΣERP"]
+    marklabel = {"ok": "✓", "form_no_erp": "form, no ERP", "erp_no_form": "ERP, no form"}
+    rows = [[r["date"], r["scb_m"], r["cut_time"] or "", r["forms_m"], r["erp_date"] or "", r["erp_m"],
+             marklabel.get(r["mark"], r["mark"]), r["run_erp_scb"], r["run_forms_erp"]] for r in d["rows"]]
+    t = d["totals"]
+    rows.append(["Totals", t["scb_m"], "", t["forms_m"], "", t["erp_m"], "", t["diff_erp_scb"], t["diff_forms_erp"]])
+    summary = [f"Loom ledger — {d['loom']} — {d['from']} to {d['to']}",
+               f"ERP {t['erp_m']:,} m vs scoreboard {t['scb_m']:,} m (diff {t['diff_erp_scb']:,})"
+               + (f" — {t['explain']}" if t["explain"] else "")]
+    return Report("Loom ledger", cols, rows, summary)
+
+
+def loom_list(con, cfg):
+    """Every loom from the master, numeric order, each flagged whether it produced in the current month (for the
+    ledger's dropdown: a loom with no recent production is marked, still selectable)."""
+    from ..reports.production import loom_sort_key
+    first = date.today().replace(day=1).isoformat()
+    produced = {c for (c,) in con.execute("SELECT DISTINCT loom_code FROM loom_production WHERE prod_date >= ?", (first,))}
+    rows = []
+    for code, name in con.execute("SELECT loom_code, loom_name FROM looms"):
+        rows.append({"code": code, "loom": name or code, "idle": code not in produced})
+    rows.sort(key=lambda r: loom_sort_key(r["code"]))
+    return {"looms": rows}
 
 
 def _sensor_for_date(con, cfg, day):

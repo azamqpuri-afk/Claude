@@ -92,6 +92,11 @@ DEFAULTS = {
     "monitor": {                                  # loom-monitor (scoreboard) efficiency
         "exclude_looms": [],                      # loom numbers to leave out of shed/mill scoreboard eff (idle/retired looms)
         "auto_exclude_idle": True},               # also drop looms with 0 production AND stopped the whole shift from the LIVE tile
+    "monthly_check": {                            # 0.24: month-end closing check per loom, ERP month-sum vs scoreboard
+        "enabled": True,                          # needs loom_monitor; turn off at a mill with no scoreboard
+        "day": 4,                                 # run from this day of the month, for the PREVIOUS month (ERP complete by then)
+        "tol_pct": 2.0,                           # flag when ERP is BELOW scoreboard by more than this % (owner's rule)
+        "over_pct": 10.0},                        # INFO (report only) when ERP is ABOVE scoreboard by more than this % (sensor under-count)
     "sensor": {                                   # loom sensor duplicate-timings (sensor-swap) check - needs loom_stops
         "tol_seconds": 2,                         # two looms "twin" if they stop AND restart within this many seconds
         "gap_minutes": 20,                        # twin stops of one pair no more than this apart are one episode

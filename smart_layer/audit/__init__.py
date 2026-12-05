@@ -138,9 +138,9 @@ def is_urgent(f, audit_cfg=None):
 
 
 def run(con, cfg, d0, d1=None, persist=False):
-    from . import beams, edits, finance, monitor, sensor, store, weaving, yarn
+    from . import beams, edits, finance, monitor, monthclose, sensor, store, weaving, yarn
     a = Audit(con, cfg, d0, d1 or d0, persist=persist)
-    for rules in (finance, store, weaving, yarn, beams, monitor, sensor, edits):
+    for rules in (finance, store, weaving, yarn, beams, monitor, monthclose, sensor, edits):
         rules.run(a)
     _mapping_age(a)
     return a

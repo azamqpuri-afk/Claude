@@ -3092,6 +3092,131 @@ def test_v0240_folding_demo_pipeline():
     assert engine.rolls_view(con, cfg, END, "all")["count"] == summ["rolls"]
 
 
+# ------------------------------------------------- 0.24 month-end check + loom ledger (Weaving)
+
+def _mc_cfg(**over):
+    return {"monthly_check": {**config.DEFAULTS["monthly_check"], **over}}
+
+
+def _seed_month(con):
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [("L06", "LOOM-06"), ("L07", "LOOM-07")])
+    con.executemany("INSERT INTO loom_production (prod_date, loom_code, shift, meters) VALUES (?,?,?,?)",
+                    [("2026-11-10", "L06", "A", 1200), ("2026-11-20", "L06", "A", 1336),
+                     ("2026-11-10", "L07", "A", 1500), ("2026-11-25", "L07", "A", 1500)])
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-11-10", "L06", 1400), ("2026-11-20", "L06", 1297),
+                     ("2026-11-10", "L07", 1480), ("2026-11-25", "L07", 1470)])
+    con.commit()
+
+
+def test_v0240_month_check():
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    _seed_month(con)
+    d = looms.month_check(con, _mc_cfg(), "2026-11")
+    by = {r["loom"]: r for r in d["rows"]}
+    assert by["LOOM-06"]["erp_m"] == 2536 and by["LOOM-06"]["scb_m"] == 2697
+    assert by["LOOM-06"]["diff_pct"] == -6.0 and by["LOOM-06"]["flag"]        # ERP 6% below scoreboard -> flagged
+    assert not by["LOOM-07"]["flag"]                                          # within tolerance
+    assert d["flagged"] == 1 and d["label"] == "Nov 2026"
+    assert d["totals"]["erp_m"] == 5536 and d["totals"]["scb_m"] == 5647
+    rep = looms.month_check_report(con, _mc_cfg(), date(2026, 11, 15))
+    assert rep.rows and any("Shed total" in str(r[0]) for r in rep.rows)
+
+
+def test_v0240_month_check_over_info():
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L23','LOOM-23')")
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, shift, meters) VALUES ('2026-10-15','23','A',6000)")
+    con.execute("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES ('2026-10-15','L23',5000)")
+    con.commit()
+    d = looms.month_check(con, _mc_cfg(), "2026-10")
+    r = d["rows"][0]
+    assert r["over"] and not r["flag"] and d["info"] == 1          # ERP 20% ABOVE scoreboard -> info, not a flag
+
+
+def test_v0240_monthclose_audit_finding():
+    from smart_layer.audit import monthclose
+    con = store.open_store(":memory:")
+    _seed_month(con)
+
+    class FakeAudit:
+        def __init__(self, con, cfg, d1):
+            self.con, self.cfg, self.d1 = con, cfg, d1
+            self.findings = []
+        def q(self, sql, *p): return self.con.execute(sql, p).fetchall()
+        def add(self, sev, section, key, title, detail="", meta=None):
+            self.findings.append((sev, section, key, title))
+
+    # on the 4th of December the November check fires; loom 6 is an ACTION
+    a = FakeAudit(con, _mc_cfg(), date(2026, 12, 4))
+    monthclose.run(a)
+    keys = {k for (_s, _sec, k, _t) in a.findings}
+    assert any(k == "monthclose-2026-11-6" for k in keys)
+    assert all(sev == "ACTION" for (sev, _sec, k, _t) in a.findings if k.startswith("monthclose-2026-11-"))
+    # before the configured day it does not fire; disabled -> nothing
+    a2 = FakeAudit(con, _mc_cfg(), date(2026, 12, 2)); monthclose.run(a2)
+    assert not a2.findings
+    a3 = FakeAudit(con, _mc_cfg(enabled=False), date(2026, 12, 4)); monthclose.run(a3)
+    assert not a3.findings
+
+
+def test_v0240_trend_metres():
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    _seed_month(con)
+    d = looms.trend(con, {}, date(2026, 11, 1), date(2026, 11, 30))
+    assert d["totals"]["erp_m"] == 5536 and d["totals"]["scb_m"] == 5647
+    assert all("erp_m" in r and "scb_m" in r for r in d["rows"])
+
+
+def _ledger_con():
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L06','LOOM-06')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no) VALUES (?,?,?,?,1,?)",
+                    [("2026-11-20", "6", "A", 144, 1), ("2026-11-20", "6", "B", 136, 2),
+                     ("2026-11-30", "6", "A", 40, 40), ("2026-11-30", "6", "B", 45, 41)])
+    for h, ct, tot in [("a", "8:28 AM", 85.75), ("b", "8:33 AM", 191.0)]:
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,6,'2026-11-30',?,'',?,?,1)",
+                    (h, ct, tot, json.dumps([{"length": str(tot)}])))
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-11-28", "L06", 270), ("2026-11-30", "L06", 6)])
+    con.commit()
+    return con
+
+
+def _ledger_cfg():
+    return {"folding": {**config.DEFAULTS["folding"], "enabled": True, "valid_looms": [6]},
+            "monthly_check": dict(config.DEFAULTS["monthly_check"])}
+
+
+def test_v0240_loom_ledger():
+    from smart_layer.web import looms
+    con = _ledger_con()
+    d = looms.ledger(con, _ledger_cfg(), "L06", date(2026, 11, 1), date(2026, 11, 30))
+    marks = [r["mark"] for r in d["rows"]]
+    assert "erp_no_form" in marks and "form_no_erp" in marks and "ok" in marks
+    assert d["counts"]["form_no_erp"] == 1 and d["counts"]["erp_no_form"] == 1
+    # the 191 m form with no ERP, and the 280 m ERP roll (20-Nov) with no form, are both surfaced
+    no_erp = [r for r in d["rows"] if r["mark"] == "form_no_erp"][0]
+    assert no_erp["forms_m"] == 191.0 and no_erp["erp_m"] is None
+    rep = looms.ledger_report(con, _ledger_cfg(), "L06", date(2026, 11, 1), date(2026, 11, 30))
+    assert rep.rows and any("Totals" in str(r[0]) for r in rep.rows)
+
+
+def test_v0240_ledger_all_and_loom_list():
+    from smart_layer.web import looms
+    con = _ledger_con()
+    d = looms.ledger_all(con, _ledger_cfg(), date(2026, 11, 1), date(2026, 11, 30))
+    r6 = [r for r in d["rows"] if r["loom_no"] == 6][0]
+    assert r6["no_erp"] == 1 and r6["no_form"] == 1 and r6["issues"] == 2
+    lst = looms.loom_list(con, _ledger_cfg())
+    assert any(l["code"] == "L06" for l in lst["looms"])
+    assert all("idle" in l for l in lst["looms"])
+
+
 # ------------------------------------------------------------------- 0.24 Gate
 
 def _gate_cfg(**over):

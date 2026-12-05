@@ -564,6 +564,8 @@
       <button data-v="cmp" aria-selected="false">Compare</button>
       <button data-v="live" aria-selected="false">Live floor</button>
       <button data-v="fold" aria-selected="false">📒 Folding</button>
+      <button data-v="month" aria-selected="false">📅 Month check</button>
+      <button data-v="ledger" aria-selected="false">📖 Ledger</button>
     </div>
 
     <div class="grid g5" id="wv-tiles" style="margin-bottom:16px"></div>
@@ -620,17 +622,60 @@
       </div>
     </div>
 
-    <!-- Compare view: ONE section replacing the three old duplicates (shed-avg card + 30-day trend chart + tick dates) -->
+    <!-- Compare view: pick-your-own-dates. Range bar + quick buttons drive the shed-average card, the trend chart and
+         the tick-dates list; "add a date" pulls in any single day (even outside the range). Remembered per viewer. -->
     <div id="wv-cmpview" hidden>
-      <div class="card" id="wv-cmp-card"><div class="hd"><h3>Last 30 days — ERP vs scoreboard</h3><span class="count">whole shed average</span></div>
+      <div class="tools" id="cmp-rangebar" style="flex-wrap:wrap">
+        <label class="fld">From <input type="date" id="cmp-from"></label>
+        <label class="fld">To <input type="date" id="cmp-to"></label>
+        <button class="btn" id="cmp-apply">Apply</button>
+        <span class="qbtns" id="cmp-quick" style="display:flex;gap:4px;flex-wrap:wrap">
+          <button class="btn ghost" data-q="7">7 days</button>
+          <button class="btn ghost" data-q="30">30 days</button>
+          <button class="btn ghost" data-q="tm">This month</button>
+          <button class="btn ghost" data-q="lm">Last month</button>
+          <button class="btn ghost" data-q="ty">This year</button>
+        </span>
+      </div>
+      <div class="card" id="wv-cmp-card"><div class="hd"><h3 id="cmp-shed-h">ERP vs scoreboard</h3><span class="count" id="cmp-shed-note">whole shed average</span></div>
         <div class="pad"><div class="cmp2" id="wv-cmp"></div></div></div>
-      <div class="card" id="wv-trend-card"><div class="hd"><h3>Scoreboard vs ERP efficiency</h3><span class="count">last 30 days</span></div><div class="cwrap"><canvas id="wv1"></canvas></div></div>
+      <div class="card" id="wv-trend-card"><div class="hd"><h3>Scoreboard vs ERP efficiency</h3><span class="count" id="cmp-trend-note"></span></div><div class="cwrap"><canvas id="wv1"></canvas></div></div>
       <div id="scb-compare">
-        <div class="rep-sum">Tick dates to line up their shed ERP vs scoreboard efficiency.</div>
-        <div class="card"><div class="hd"><h3>Last 30 days</h3><span class="count" id="scb-cmp-note"></span></div>
-          <div class="pad"><div id="scb-cmp-dates" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
+        <div class="rep-sum">Tick dates to line up their shed ERP vs scoreboard efficiency; the shed-average card follows the ticks when any are ticked. Add any one date to compare it too.</div>
+        <div class="card"><div class="hd"><h3 id="cmp-dates-h">Dates</h3><span class="count" id="scb-cmp-note"></span></div>
+          <div class="pad">
+            <div class="tools" style="margin:0 0 8px"><label class="fld">Add a date <input type="date" id="cmp-add"></label><button class="btn ghost" id="cmp-add-go">+ Add</button></div>
+            <div id="scb-cmp-dates" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
             <div class="tscroll" id="scb-cmp-out"></div></div></div>
       </div>
+    </div>
+
+    <!-- 0.24: Month-end closing check — per loom ERP month-sum vs scoreboard; flagged looms link into the ledger -->
+    <div id="wv-monthview" hidden>
+      <div class="tools" style="flex-wrap:wrap"><label class="fld">Month <input type="month" id="mc-month"></label>
+        <span class="spacer" style="flex:1"></span>
+        <a class="btn ghost" id="mc-pdf">⤓ PDF</a><a class="btn ghost" id="mc-xlsx">⤓ Excel</a></div>
+      <div class="grid g4" id="mc-tiles" style="margin:10px 0 14px"></div>
+      <div id="mc-body"><p class="muted">Loading…</p></div>
+    </div>
+
+    <!-- 0.24: Loom ledger — day by day, forms vs ERP roll vs scoreboard, to pinpoint a missing roll -->
+    <div id="wv-ledgerview" hidden>
+      <div class="tools" style="flex-wrap:wrap">
+        <label class="fld">Loom <select id="lg-loom"></select></label>
+        <label class="fld">From <input type="date" id="lg-from"></label>
+        <label class="fld">To <input type="date" id="lg-to"></label>
+        <button class="btn" id="lg-apply">Show</button>
+        <span class="qbtns" style="display:flex;gap:4px;flex-wrap:wrap">
+          <button class="btn ghost" data-q="tw">This week</button>
+          <button class="btn ghost" data-q="lw">Last week</button>
+          <button class="btn ghost" data-q="tm">This month</button>
+          <button class="btn ghost" data-q="lm">Last month</button>
+        </span>
+        <span class="spacer" style="flex:1"></span>
+        <a class="btn ghost" id="lg-pdf">⤓ PDF</a><a class="btn ghost" id="lg-xlsx">⤓ Excel</a>
+      </div>
+      <div id="lg-body"><p class="muted">Pick a loom.</p></div>
     </div>
 
     <!-- 0.23.0: Live floor view — beam balance + live efficiency, same screen as the floor display, 5-min refresh -->
@@ -1672,24 +1717,28 @@ function wvInit(){
 }
 function wvSetView(v){
   var hasScb = !!(D&&D.weaving&&D.weaving.scoreboard_available);
-  if(v!=="erp" && v!=="fold" && !hasScb) v="erp";    // no scoreboard -> ERP only (Folding does not need it)
+  if(v!=="erp" && v!=="fold" && v!=="ledger" && !hasScb) v="erp";    // no scoreboard -> ERP only (Folding + Ledger do not need it)
   wvView=v;
   try{ localStorage.setItem("sl-wvview", v); }catch(e){}
   $("#wv-view").querySelectorAll("button").forEach(b=>b.setAttribute("aria-selected", b.dataset.v===v));
   $("#wv-tiles").hidden      = v!=="erp";
-  $("#wv-floorwrap").hidden  = v==="cmp" || v==="live" || v==="fold";   // floor shown in ERP + Scoreboard views
+  $("#wv-floorwrap").hidden  = v!=="erp" && v!=="scb";   // floor shown in ERP + Scoreboard views only
   $("#wv-erpblocks").hidden  = v!=="erp";
   $("#wv-scb").hidden        = v!=="scb";
   $("#wv-cmpview").hidden     = v!=="cmp";
   var lv=$("#wv-liveview"); if(lv) lv.hidden = v!=="live";
   var fv=$("#wv-foldview"); if(fv) fv.hidden = v!=="fold";
-  var fr=$("#wv-reports"); if(fr) fr.hidden = v==="fold";
+  var mv=$("#wv-monthview"); if(mv) mv.hidden = v!=="month";
+  var gv=$("#wv-ledgerview"); if(gv) gv.hidden = v!=="ledger";
+  var fr=$("#wv-reports"); if(fr) fr.hidden = (v==="fold"||v==="month"||v==="ledger");
   wvSrc = (v==="scb") ? "scb" : "erp";               // the floor source follows the toggle
   if(D) renderWeaving();                              // re-render the floor/tiles for the chosen source (D is a module let, not window.D)
   if(v==="scb") initScb();                            // lazy-load the live scoreboard
   if(v==="cmp" && !STATIC_DATA) loadScbCompare();     // the merged Compare view
   if(v==="live") startLiveFloor(); else stopLiveFloor();   // 0.23.0: beam-balance grid with its own 5-min refresh
   if(v==="fold" && !STATIC_DATA) loadFolding();       // 0.24: the Folding rolls view
+  if(v==="month" && !STATIC_DATA) loadMonthCheck();   // 0.24: month-end closing check
+  if(v==="ledger" && !STATIC_DATA) loadLedger();      // 0.24: loom ledger
   setTimeout(()=>Object.values(charts).forEach(ch=>ch.resize()),40);
 }
 // 0.23.0: Live floor (beam balance + efficiency), the same grid the floor display shows, refreshing on its own timer
@@ -2848,22 +2897,179 @@ function openLoomDays(code){
     $("#drawer-body").innerHTML=rows.length?table(["Date","ERP eff","ERP m","Scb eff","Scb m","RPM","Stops"],rows,[1,2,3,4,5,6]):`<p class="muted">No data in this range.</p>`;
   }).catch(()=>{ $("#drawer-body").innerHTML=`<p class="muted">Could not load.</p>`; });
 }
-var scbCmpData=null, scbCmpPick={};
+// Compare view: the owner picks the range (or quick button), ticks dates, and can add any single date. Remembered.
+function isoToday(){ return new Date().toISOString().slice(0,10); }
+function isoAddDays(d,n){ var x=new Date(d+"T00:00:00"); x.setDate(x.getDate()+n); return x.toISOString().slice(0,10); }
+function monthRange(off){ var n=new Date(), f=new Date(n.getFullYear(),n.getMonth()+off,1), l=new Date(n.getFullYear(),n.getMonth()+off+1,0);
+  var p=function(x){ return new Date(x.getTime()-x.getTimezoneOffset()*60000).toISOString().slice(0,10); }; return [p(f),p(l)]; }
+var CMP=(function(){ try{ return JSON.parse(localStorage.getItem("sl-cmp")||"{}")||{}; }catch(e){ return {}; } })();
+var cmpData=null, cmpPick={}, cmpAdded=(CMP.added||[]), cmpBound=false;
+function cmpSave(){ try{ localStorage.setItem("sl-cmp", JSON.stringify({from:$("#cmp-from").value,to:$("#cmp-to").value,added:cmpAdded})); }catch(e){} }
+function cmpQuick(q){
+  var r; if(q==="7") r=[isoAddDays(isoToday(),-6),isoToday()];
+  else if(q==="30") r=[isoAddDays(isoToday(),-29),isoToday()];
+  else if(q==="tm") r=monthRange(0);
+  else if(q==="lm") r=monthRange(-1);
+  else if(q==="ty") r=[(new Date().getFullYear())+"-01-01",isoToday()];
+  else r=monthRange(0);
+  $("#cmp-from").value=r[0]; $("#cmp-to").value=r[1]; applyCmp();
+}
 async function loadScbCompare(){
-  if(scbCmpData){ renderScbCompare(); return; }
-  try{ scbCmpData=await (await fetch("api/scoreboard/trend")).json();
-    (scbCmpData.rows||[]).slice(-10).forEach(r=>scbCmpPick[r.date]=true);  // default: last 10 dates ticked
+  if(!$("#cmp-from").value){ $("#cmp-from").value=CMP.from||isoAddDays(isoToday(),-29); $("#cmp-to").value=CMP.to||isoToday(); }
+  if(!cmpBound){ cmpBound=true;
+    $("#cmp-apply").onclick=applyCmp;
+    $("#cmp-quick").querySelectorAll("button").forEach(function(b){ b.onclick=function(){ cmpQuick(b.dataset.q); }; });
+    $("#cmp-add-go").onclick=function(){ var d=$("#cmp-add").value; if(d && cmpAdded.indexOf(d)<0){ cmpAdded.push(d); cmpSave(); applyCmp(); } };
+  }
+  applyCmp();
+}
+async function applyCmp(){
+  var f=$("#cmp-from").value, t=$("#cmp-to").value;
+  if(!f||!t||f>t){ $("#scb-cmp-out").textContent="Pick From then To (From must be on or before To)."; return; }
+  cmpSave();
+  try{
+    cmpData=await (await fetch("api/scoreboard/trend?from="+f+"&to="+t)).json();
+    cmpData.rows=cmpData.rows||[];
+    for(var i=0;i<cmpAdded.length;i++){ var d=cmpAdded[i];
+      if(cmpData.rows.some(function(r){ return r.date===d; })) continue;
+      try{ var one=await (await fetch("api/scoreboard/trend?from="+d+"&to="+d)).json(); if(one.rows&&one.rows[0]) cmpData.rows.push(one.rows[0]); }catch(e){}
+    }
+    cmpData.rows.sort(function(a,b){ return a.date<b.date?-1:1; });
     renderScbCompare();
   }catch(e){ $("#scb-cmp-out").textContent="Could not load."; }
 }
+function cmpPair(label,unit,scb,erp,isPct){
+  var d=(scb!=null&&erp!=null)?(scb-erp):null;
+  var diff=(d==null)?"":((d>=0?"+":"")+(isPct?Math.round(d)+"%":num(d))+" scoreboard vs ERP");
+  return `<div class="cmpgrp"><div class="t">${esc(label)}</div><div class="cmp2">`+
+    `<div class="cmpbox"><div class="lab">Scoreboard</div><div class="v" style="color:var(--amber)">${scb!=null?(isPct?scb+"%":num(scb)):"–"}</div></div>`+
+    `<div class="cmpbox"><div class="lab">ERP</div><div class="v" style="color:var(--blue)">${erp!=null?(isPct?erp+"%":num(erp)):"–"}</div></div>`+
+    `</div><div class="dif">${esc(diff)}</div></div>`;
+}
+function cmpChart(rows){
+  if(!haveChart()) return;
+  if(charts.wv1){ charts.wv1.destroy(); delete charts.wv1; }
+  var c=palette();
+  var ds=[{label:"ERP",data:rows.map(x=>x.erp),borderColor:c.blue,tension:.3,pointRadius:0,borderWidth:2.6,spanGaps:true}];
+  if(cmpData.scoreboard_available) ds.unshift({label:"Scoreboard",data:rows.map(x=>x.scb),borderColor:c.amber,tension:.3,pointRadius:0,borderWidth:2.6,spanGaps:true});
+  mk("wv1",{type:"line",data:{labels:rows.map(x=>dshort(x.date)),datasets:ds},
+    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{color:c.ink,usePointStyle:true,boxWidth:8}},tooltip:tip(c)},scales:{x:grid(c),y:Object.assign({min:50,max:100},grid(c))}}});
+}
+function cmpWavg(rows,key,mkey){ var n=0,d=0; rows.forEach(function(r){ if(r[key]!=null&&r[mkey]){ n+=r[key]*r[mkey]; d+=r[mkey]; } }); return d?Math.round(n/d*10)/10:null; }
 function renderScbCompare(){
-  if(!scbCmpData) return;
-  $("#scb-cmp-dates").innerHTML=(scbCmpData.rows||[]).map(r=>`<label class="fld" style="gap:5px"><input type="checkbox" data-d="${r.date}" ${scbCmpPick[r.date]?"checked":""}> ${dshort(r.date)}</label>`).join("");
-  $("#scb-cmp-dates").querySelectorAll("input").forEach(c=>c.onchange=()=>{ scbCmpPick[c.dataset.d]=c.checked; renderScbCompare(); });
-  var picked=(scbCmpData.rows||[]).filter(r=>scbCmpPick[r.date]);
-  var rows=picked.map(r=>[dshort(r.date), pct(r.erp), pct(r.scb), (r.erp!=null&&r.scb!=null)?pct(r.scb-r.erp):"–"]);
-  $("#scb-cmp-out").innerHTML=table(["Date","ERP eff","Scoreboard eff","Scb − ERP"],rows,[1,2,3]);
-  $("#scb-cmp-note").textContent=picked.length+" of "+(scbCmpData.rows||[]).length+" dates";
+  if(!cmpData) return;
+  var all=cmpData.rows||[];
+  var label=dshort(cmpData.from)+" – "+dshort(cmpData.to);
+  $("#cmp-dates-h").textContent=label; $("#cmp-trend-note").textContent=label;
+  $("#scb-cmp-dates").innerHTML=all.map(function(r){
+    var added=cmpAdded.indexOf(r.date)>=0;
+    return `<label class="fld" style="gap:5px"><input type="checkbox" data-d="${r.date}" ${cmpPick[r.date]?"checked":""}> ${dshort(r.date)}${added?` <a data-x="${r.date}" title="remove" style="cursor:pointer;color:var(--red)">✕</a>`:""}</label>`;
+  }).join("");
+  $("#scb-cmp-dates").querySelectorAll("input").forEach(function(c){ c.onchange=function(){ cmpPick[c.dataset.d]=c.checked; renderScbCompare(); }; });
+  $("#scb-cmp-dates").querySelectorAll("a[data-x]").forEach(function(a){ a.onclick=function(){ cmpAdded=cmpAdded.filter(function(d){ return d!==a.dataset.x; }); cmpSave(); applyCmp(); }; });
+  var ticked=all.filter(function(r){ return cmpPick[r.date]; });
+  var useSet=ticked.length?ticked:all;
+  var em=useSet.reduce(function(s,r){ return s+(r.erp_m||0); },0), sm=useSet.reduce(function(s,r){ return s+(r.scb_m||0); },0);
+  var ee=cmpWavg(useSet,"erp","erp_m"), se=cmpWavg(useSet,"scb","scb_m");
+  $("#cmp-shed-note").textContent=ticked.length?("ticked "+ticked.length+" dates"):("range · "+label);
+  $("#wv-cmp").innerHTML=cmpPair("Efficiency","%",se,ee,true)+cmpPair("Metres","m",sm,em,false);
+  cmpChart(all);
+  var rows=useSet.map(function(r){ return [dshort(r.date), pct(r.erp), pct(r.scb), (r.erp!=null&&r.scb!=null)?pct(r.scb-r.erp):"–", num(r.erp_m), num(r.scb_m)]; });
+  $("#scb-cmp-out").innerHTML=table(["Date","ERP eff","Scoreboard eff","Scb − ERP","ERP m","Scb m"],rows,[1,2,3,4,5]);
+  $("#scb-cmp-note").textContent=ticked.length?(ticked.length+" ticked of "+all.length):(all.length+" dates");
+}
+
+/* ---------- 0.24: month-end closing check + loom ledger ---------- */
+var mcBound=false;
+async function loadMonthCheck(){
+  if(!$("#mc-month").value){ $("#mc-month").value=monthRange(-1)[0].slice(0,7); }   // previous month
+  if(!mcBound){ mcBound=true;
+    $("#mc-month").onchange=loadMonthCheck;
+    $("#mc-pdf").onclick=function(){ location.href="api/looms/monthcheck?fmt=pdf&month="+$("#mc-month").value; };
+    $("#mc-xlsx").onclick=function(){ location.href="api/looms/monthcheck?fmt=xlsx&month="+$("#mc-month").value; };
+  }
+  $("#mc-body").innerHTML='<p class="muted">Loading…</p>';
+  try{
+    var j=await (await fetch("api/looms/monthcheck?month="+$("#mc-month").value)).json();
+    var t=j.totals||{};
+    $("#mc-tiles").innerHTML=
+      tile("📅 Month", esc(j.label||""), (j.from||"")+" → "+(j.to||""))+
+      tile("⚠ Flagged", num(j.flagged||0), "ERP below scoreboard >"+j.tol_pct+"%", (j.flagged>0?"accent":""))+
+      tile("📏 ERP", num(t.erp_m), "shed metres (ERP)")+
+      tile("📡 Scoreboard", num(t.scb_m), "shed metres (scoreboard)");
+    var rows=(j.rows||[]).map(function(r){
+      var cls=r.flag?'style="color:var(--red)"':(r.over?'style="color:var(--amber)"':"");
+      var mark=r.flag?'<span class="tag low">below</span>':(r.over?'<span class="tag mid">above</span>':'<span class="tag ok">ok</span>');
+      return `<tr class="mcrow" data-loom="${esc(r.code||r.loom_no)}" style="cursor:pointer"><td>${esc(r.loom)}</td><td class="num">${num(r.erp_m)}</td><td class="num">${num(r.scb_m)}</td><td class="num" ${cls}>${r.diff_m>=0?"+":""}${num(r.diff_m)}</td><td class="num" ${cls}>${r.diff_pct>=0?"+":""}${r.diff_pct}%</td><td>${mark}</td></tr>`;
+    }).join("");
+    var foot=`<tr class="mctot"><td><b>Shed total</b></td><td class="num"><b>${num(t.erp_m)}</b></td><td class="num"><b>${num(t.scb_m)}</b></td><td class="num"><b>${t.diff_m>=0?"+":""}${num(t.diff_m)}</b></td><td class="num"><b>${t.diff_pct==null?"–":(t.diff_pct>=0?"+":"")+t.diff_pct+"%"}</b></td><td></td></tr>`;
+    $("#mc-body").innerHTML=(j.rows||[]).length
+      ? `<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>ERP m</th><th>Scoreboard m</th><th>Diff m</th><th>Diff %</th><th>Flag</th></tr></thead><tbody>${rows}${foot}</tbody></table></div></div><p class="cnote">Tap a loom to open its ledger for ${esc(j.label||"")}.</p>`
+      : `<p class="cnote">No looms to compare for ${esc(j.label||"")} — a loom needs both ERP and scoreboard metres in the month.</p>`;
+    $("#mc-body").querySelectorAll(".mcrow").forEach(function(tr){ tr.onclick=function(){ openLedgerFor(tr.dataset.loom, j.from, j.to); }; });
+  }catch(e){ $("#mc-body").innerHTML='<p class="muted">Could not load.</p>'; }
+}
+function openLedgerFor(code,from,to){ pendingLedger={code:code,from:from,to:to}; wvSetView("ledger"); }
+
+var lgBound=false, lgLooms=null, pendingLedger=null;
+var LG=(function(){ try{ return JSON.parse(localStorage.getItem("sl-ledger")||"{}")||{}; }catch(e){ return {}; } })();
+function lgQuick(q){
+  var n=new Date(), day=n.getDay();
+  var p=function(x){ return new Date(x.getTime()-x.getTimezoneOffset()*60000).toISOString().slice(0,10); };
+  if(q==="tw"){ var mon=new Date(n); mon.setDate(n.getDate()-((day+6)%7)); return [p(mon),p(n)]; }
+  if(q==="lw"){ var m2=new Date(n); m2.setDate(n.getDate()-((day+6)%7)-7); var sun=new Date(m2); sun.setDate(m2.getDate()+6); return [p(m2),p(sun)]; }
+  if(q==="lm") return monthRange(-1);
+  return monthRange(0);
+}
+function lgURL(fmt){ var code=$("#lg-loom").value, f=$("#lg-from").value, t=$("#lg-to").value; if(!code||code==="__all__") return ""; return "api/looms/ledger?loom="+encodeURIComponent(code)+"&from="+f+"&to="+t+"&fmt="+fmt; }
+async function loadLedger(){
+  if(!lgLooms){
+    try{ lgLooms=((await (await fetch("api/looms/list")).json()).looms)||[]; }catch(e){ lgLooms=[]; }
+    $("#lg-loom").innerHTML='<option value="">Pick a loom…</option><option value="__all__">All looms (summary)</option>'+
+      lgLooms.map(function(l){ return `<option value="${esc(l.code)}">${esc(l.loom)}${l.idle?" (idle)":""}</option>`; }).join("");
+  }
+  if(!lgBound){ lgBound=true;
+    $("#lg-apply").onclick=renderLedger;
+    $("#lg-loom").onchange=renderLedger;
+    $("#wv-ledgerview").querySelectorAll(".qbtns button").forEach(function(b){ b.onclick=function(){ var r=lgQuick(b.dataset.q); $("#lg-from").value=r[0]; $("#lg-to").value=r[1]; renderLedger(); }; });
+    $("#lg-pdf").onclick=function(){ var u=lgURL("pdf"); if(u) location.href=u; };
+    $("#lg-xlsx").onclick=function(){ var u=lgURL("xlsx"); if(u) location.href=u; };
+  }
+  if(pendingLedger){ $("#lg-loom").value=pendingLedger.code; $("#lg-from").value=pendingLedger.from; $("#lg-to").value=pendingLedger.to; pendingLedger=null; }
+  else {
+    if(!$("#lg-from").value){ var r=monthRange(0); $("#lg-from").value=LG.from||r[0]; $("#lg-to").value=LG.to||r[1]; }
+    if(LG.loom && !$("#lg-loom").value) $("#lg-loom").value=LG.loom;
+  }
+  renderLedger();
+}
+async function renderLedger(){
+  var code=$("#lg-loom").value, f=$("#lg-from").value, t=$("#lg-to").value;
+  try{ localStorage.setItem("sl-ledger", JSON.stringify({loom:code,from:f,to:t})); }catch(e){}
+  if(!code){ $("#lg-body").innerHTML='<p class="muted">Pick a loom.</p>'; return; }
+  $("#lg-body").innerHTML='<p class="muted">Loading…</p>';
+  if(code==="__all__"){
+    try{ var ja=await (await fetch("api/looms/ledger-all?from="+f+"&to="+t)).json();
+      var rowsA=(ja.rows||[]).map(function(r){ return `<tr class="lgrow" data-loom="${esc(r.code||r.loom_no)}" style="cursor:pointer"><td>${esc(r.loom)}</td><td class="num">${num(r.erp_m)}</td><td class="num">${num(r.scb_m)}</td><td class="num">${r.diff_m>=0?"+":""}${num(r.diff_m)}</td><td class="num">${r.no_erp?('<span class="tag low">'+r.no_erp+' ❌</span>'):""}</td><td class="num">${r.no_form?('<span class="tag mid">'+r.no_form+' ⚠</span>'):""}</td></tr>`; }).join("");
+      $("#lg-body").innerHTML=(ja.rows||[]).length?`<div class="card"><div class="hd"><h3>All looms</h3><span class="count">${esc(ja.from)} → ${esc(ja.to)} · tap a loom</span></div><div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>ERP m</th><th>Scoreboard m</th><th>Diff m</th><th>Form, no ERP</th><th>ERP, no form</th></tr></thead><tbody>${rowsA}</tbody></table></div></div>`:`<p class="cnote">No data in this range.</p>`;
+      $("#lg-body").querySelectorAll(".lgrow").forEach(function(tr){ tr.onclick=function(){ $("#lg-loom").value=tr.dataset.loom; renderLedger(); }; });
+    }catch(e){ $("#lg-body").innerHTML='<p class="muted">Could not load.</p>'; }
+    return;
+  }
+  try{ var j=await (await fetch("api/looms/ledger?loom="+encodeURIComponent(code)+"&from="+f+"&to="+t)).json();
+    var markmap={ok:'<span class="tag ok">✓</span>',form_no_erp:'<span class="tag low">❌ form, no ERP</span>',erp_no_form:'<span class="tag mid">⚠ ERP, no form</span>'};
+    var rows=(j.rows||[]).map(function(r){
+      var info=(r.info||[]).map(function(x){ return `<span class="tag" style="opacity:.7;font-size:10px">${esc((typeof FOLD_INFO!=="undefined"&&FOLD_INFO[x])||x)}</span>`; }).join(" ");
+      var form=r.forms_m!=null?(num(r.forms_m)+(r.cut_time?` <span class="muted">${esc(r.cut_time)}</span>`:"")+((r.sides&&r.sides.length)?` <span class="muted">${esc(r.sides.join("+"))}</span>`:"")):"–";
+      var erp=r.erp_m!=null?(num(r.erp_m)+(r.erp_date&&r.erp_date!==r.date?` <span class="muted">${esc(r.erp_date)}</span>`:"")):"–";
+      return `<tr><td class="muted">${esc(r.date)}</td><td class="num">${r.scb_m!=null?num(r.scb_m):"–"}</td><td>${form}</td><td>${erp}</td><td>${(markmap[r.mark]||esc(r.mark))} ${info}</td><td class="num">${r.run_erp_scb>=0?"+":""}${num(r.run_erp_scb)}</td><td class="num">${r.run_forms_erp>=0?"+":""}${num(r.run_forms_erp)}</td></tr>`;
+    }).join("");
+    var tt=j.totals||{};
+    var foot=`<tr class="mctot"><td><b>Totals</b></td><td class="num"><b>${num(tt.scb_m)}</b></td><td><b>${num(tt.forms_m)} m</b></td><td><b>${num(tt.erp_m)} m</b></td><td></td><td class="num"><b>${tt.diff_erp_scb>=0?"+":""}${num(tt.diff_erp_scb)}</b></td><td class="num"><b>${tt.diff_forms_erp>=0?"+":""}${num(tt.diff_forms_erp)}</b></td></tr>`;
+    var expl=tt.explain?`<div class="rep-sum">${esc(tt.explain)}</div>`:"";
+    $("#lg-body").innerHTML=(j.rows||[]).length
+      ? `<div class="card"><div class="hd"><h3>${esc(j.loom)}</h3><span class="count">${esc(j.from)} → ${esc(j.to)}</span></div><div class="tscroll"><table class="edtbl"><thead><tr><th>Date</th><th>Scb m</th><th>Folding form</th><th>ERP entry</th><th>Mark</th><th>ΣERP−Σscb</th><th>Σforms−ΣERP</th></tr></thead><tbody>${rows}${foot}</tbody></table></div></div>${expl}`
+      : `<p class="cnote">No rolls or ERP entries for ${esc(j.loom)} in this range.</p>`;
+  }catch(e){ $("#lg-body").innerHTML='<p class="muted">Could not load.</p>'; }
 }
 
 /* ---------- purchasing (indents → PO → receipt, item 30b; yarn contracts 30d) ---------- */
