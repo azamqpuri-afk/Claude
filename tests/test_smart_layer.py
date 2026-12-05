@@ -2821,6 +2821,13 @@ def test_v0240_folding_parse():
     assert parse.piece_length("37") == 37                     # bare = whole metres
     assert parse.piece_length("274-12") == 274 + 12 / 16
     assert parse.piece_length("") is None and parse.piece_length("x") is None
+    # dropped separator: no piece runs past 450 m, so a 4-digit run is metres(first digits) + 16ths(last digit)
+    assert parse.piece_length("1328") == 132 + 8 / 16       # 132.5
+    assert parse.piece_length("1324") == 132 + 4 / 16       # 132.25
+    assert parse.piece_length("2084") == 208 + 4 / 16
+    assert parse.piece_length("132-") == 132                # dangling separator = dropped fraction
+    assert parse.piece_length("450") == 450                 # a 3-digit value at the limit is left alone
+    assert parse.norm_side("P-S") == "P.S" and parse.norm_side("T.K") == "TK" and parse.norm_side("tc") == "TK"
     assert parse.pieces_total([{"length": "50"}, {"length": "25-8"}]) == 75.5
     assert parse.is_rejected({"circled": True}) and parse.is_rejected({"grade": "C"})
     assert not parse.is_rejected({"grade": "A"})
@@ -2944,6 +2951,34 @@ def test_v0240_folding_scoreboard_gated():
     assert "scoreboard_low" in rs["2026-12-02"]["flags"]        # genuine low
     assert "scoreboard_low" not in rs["2026-12-03"]["flags"]    # prev roll was a problem
     assert "scoreboard_low" not in rs["2026-12-04"]["flags"]    # cut time missing
+
+
+def test_v0240_folding_sides_missing_suppresses_mismatch():
+    # a roll with a whole side's form missing is short by that side's metres; the plain forms-vs-ERP compare would
+    # always trip erp_mismatch. Scale the ERP by sides-present/expected: flag only if even that is off.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L07','LOOM-07')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,3,'Q60')",
+                    [("2026-12-01", "7", "A", 150), ("2026-12-01", "7", "B", 150)])   # ERP roll = 300 (3 panels)
+
+    def rd(h, side, total):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,7,'2026-12-01','2:00 PM',?,?,?,1)",
+                    (h, side, total, json.dumps([{"length": str(total)}])))
+    # only 2 of the 3 sides present; forms 200 ~= 300 * 2/3 -> the missing side explains it, no erp_mismatch
+    rd("a", "P.S", 100); rd("b", "TK", 100)
+    con.commit()
+    r = rolls.assemble(con, _fold_cfg(valid_looms=[7]), date(2026, 12, 3))[0]
+    assert "sides_missing" in r["flags"]
+    assert "erp_mismatch" not in r["flags"]                 # suppressed - the gap is the missing side, not a misread
+
+    # but if the present sides are themselves well off the scaled ERP, erp_mismatch still fires
+    con.execute("DELETE FROM folding_readings")
+    rd("c", "P.S", 40); rd("d", "TK", 40)                   # 80 vs 300*2/3=200 -> genuinely off
+    con.commit()
+    r2 = rolls.assemble(con, _fold_cfg(valid_looms=[7]), date(2026, 12, 3))[0]
+    assert "sides_missing" in r2["flags"] and "erp_mismatch" in r2["flags"]
 
 
 def test_v0240_folding_run_mocked(monkeypatch):

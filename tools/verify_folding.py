@@ -30,15 +30,23 @@ from smart_layer import config, erp, store                    # noqa: E402
 from smart_layer.folding import engine, parse, run as frun    # noqa: E402
 
 
+def _norm(h):
+    return re.sub(r"[.\s]", "", str(h or "").lower().strip())
+
+
 def _find(headers, *names):
     """All column indices whose header matches any of `names`, left-to-right. Sheet1 repeats its columns (a raw set
-    and a cleaned set), so a field can live in more than one column; the caller takes the right-most non-empty."""
-    hits = []
-    for i, h in enumerate(headers):
-        hl = h.lower().strip()
-        if any(n in hl for n in names):
-            hits.append(i)
-    return hits
+    and a cleaned set), so a field can live in more than one column; the caller takes the right-most non-empty.
+
+    Prefer an EXACT (normalised: lowercase, dots/spaces stripped) match, so 'status' matches 'STATUS' / 'Status' but
+    NOT 'Extract Status' (a different column whose values are Done/Failed). Fall back to substring only when no header
+    matches exactly, so 'computed meter' still finds 'Computed Meters'."""
+    ns = [_norm(n) for n in names]
+    norm = [_norm(h) for h in headers]
+    exact = [i for i, h in enumerate(norm) if h in ns]
+    if exact:
+        return exact
+    return [i for i, h in enumerate(norm) if any(n in h for n in ns)]
 
 
 def _pieces(cell):
@@ -90,7 +98,7 @@ def main():
     ci = {k: _find(head, *v) for k, v in {
         "loom": ("loom",), "cut_date": ("cut date",), "cut_time": ("cut time",), "side": ("side",),
         "quality": ("quality",), "last_cut": ("last cut date",), "computed": ("computed meter", "computed mtr"),
-        "fold": ("folding meter", "fold meter"), "pieces": ("pieces",), "status": ("extract status", "status"),
+        "fold": ("folding meter", "fold meter"), "pieces": ("pieces",), "status": ("status",),
     }.items()}
     n = skipped = 0
     with con:
@@ -117,7 +125,7 @@ def main():
             con.execute("INSERT INTO folding_readings (photo_hash, form_ix, model, loom, cut_date, cut_time, side, "
                         "quality, last_cut_date, written_total, forms_total_m, pieces_json, ok) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
-                        (f"sheet:{n}", 0, "sheet", int(loom[0]), cd, g("cut_time"), (g("side") or "").strip(),
+                        (f"sheet:{n}", 0, "sheet", int(loom[0]), cd, g("cut_time"), parse.norm_side(g("side")),
                          g("quality"), frun._iso_date(g("last_cut")), g("fold"), ft, json.dumps(pcs)))
             n += 1
     print("  readings loaded from the sheet:", n, "| skipped (not Approved):", skipped)

@@ -12,14 +12,19 @@ import re
 
 _SEP = re.compile(r"^(\d+)\s*[-.·=]\s*(\d+)$")      # 198-4 / 198.4 / 198·4 / 198=4
 _WHOLE = re.compile(r"^(\d+)$")
+MAX_PIECE_M = 450                                   # no single piece runs longer than this; a bigger "whole" is a
+#                                                     dropped separator (the handwritten "-" or "." the OCR lost)
 
 
 def piece_length(s, base=16):
     """Metres from a transcribed piece length: '198-4' -> 198+4/16, '37' -> 37, '' / None -> None. The dash, dot,
-    middle-dot and equals are all the sixteenths separator; a value with no separator is whole metres."""
+    middle-dot and equals are all the sixteenths separator; a value with no separator is whole metres.
+
+    No piece runs longer than MAX_PIECE_M, so a 4-digit run with no separator is a DROPPED separator: the last digit
+    is the sixteenths ('1328' -> 132 + 8/16 = 132.5). A dangling separator ('132-') is a dropped fraction -> 132."""
     if s is None:
         return None
-    t = str(s).strip().replace(" ", "")
+    t = str(s).strip().replace(" ", "").strip("-.·=")    # a dangling separator means the fraction was dropped
     if not t:
         return None
     m = _SEP.match(t)
@@ -30,8 +35,24 @@ def piece_length(s, base=16):
         return whole + frac / float(base)
     m = _WHOLE.match(t)
     if m:
-        return float(m.group(1))
+        v = int(t)
+        if v > MAX_PIECE_M and len(t) >= 4:              # dropped separator: first digits = metres, last = sixteenths
+            whole, frac = int(t[:-1]), int(t[-1])
+            return whole + frac / float(base) if frac < base else float(whole)
+        return float(v)
     return None
+
+
+_SIDE_MAP = {"PS": "P.S", "RS": "R.S", "TK": "TK", "TC": "TK"}
+
+
+def norm_side(s):
+    """Normalise a handwritten side marker: PS / P-S / P.S / 'P S' -> P.S, RS / R-S -> R.S, TK / T.K / T-K / TC -> TK.
+    Dots, dashes and spaces are all just separators. An empty marker stays empty; an unknown one is passed through."""
+    t = re.sub(r"[^A-Z]", "", str(s or "").upper())      # drop dots/dashes/spaces -> PS / RS / TK / SS ...
+    if not t:
+        return ""
+    return _SIDE_MAP.get(t, str(s).strip())
 
 
 def pieces_total(pieces, base=16):

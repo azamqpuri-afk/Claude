@@ -26,11 +26,8 @@ def _digits(code):
 
 
 def _side(s):
-    """Normalise the handwritten side marker: RS / R-S / R S -> R.S, T.K / T-K -> TK, PS -> P.S. Empty stays empty."""
-    t = re.sub(r"[^A-Z]", "", str(s or "").upper())       # drop dots/dashes/spaces -> PS / RS / TK / SS ...
-    if not t:
-        return ""
-    return {"PS": "P.S", "RS": "R.S", "TK": "TK", "TC": "TK"}.get(t, str(s).strip())
+    """Normalise the handwritten side marker (see parse.norm_side): RS/R-S/R S -> R.S, T.K/T-K/TC -> TK, PS -> P.S."""
+    return parse.norm_side(s)
 
 
 def _mins(t):
@@ -210,8 +207,11 @@ def assemble(con, cfg, as_of=None):
                 cur["sides"].add(mark)
                 if cur["anchor"] is None:
                     cur["anchor"] = _mins(r["cut_time"])
-            for cl in groups:
-                rolls.append(_build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol))
+            for k, cl in enumerate(groups):
+                rb = _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol)
+                if k:                                    # a second cut on the same loom-date (same/blank time) must not
+                    rb["roll_id"] += "|%d" % k           # collide with the first on roll_id (UNIQUE)
+                rolls.append(rb)
 
     # per-loom cross-roll work: previous cut, pairing to ERP, scoreboard window, median, the remaining checks.
     rolls.sort(key=lambda x: (x["loom"], x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
@@ -315,13 +315,17 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 if e.get("bwidth"):
                     r["bwidth_expected"] = e["bwidth"]
             # scoreboard from the previous cut to this cut; the check only runs when it can be trusted (fix: skip on the
-            # first roll, when either cut time is missing/unparsed, or when the previous roll was itself a problem)
-            r["scoreboard_m"] = _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
-            r["scoreboard_ok"] = (
-                prev is not None
-                and _mins(r["cut_time"]) is not None
-                and _mins(prev["cut_time"]) is not None
-                and prev.get("status") != "problem")
+            # first roll, when either cut time is missing/unparsed, or when the previous roll was itself a problem).
+            # On the first roll there is no previous cut, so the window would run back to the epoch - leave it NULL.
+            if prev is None:
+                r["scoreboard_m"] = None
+                r["scoreboard_ok"] = False
+            else:
+                r["scoreboard_m"] = _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
+                r["scoreboard_ok"] = (
+                    _mins(r["cut_time"]) is not None
+                    and _mins(prev["cut_time"]) is not None
+                    and prev.get("status") != "problem")
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
 
 
@@ -349,9 +353,17 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
             # only flag once past the wait window (a full day here); same-day the roll stays "pending" for its forms
             if age_days >= 1:
                 flags.append("sides_missing")
-    # check 2: forms total vs the ERP roll
+    # check 2: forms total vs the ERP roll. When a whole side's form is missing (sides_missing), the forms are short by
+    # that side's metres, so a plain compare always trips - instead scale the ERP by the fraction of sides present and
+    # only flag erp_mismatch if even that is off (±2%). A complete roll uses the flat erp_tol.
     if r["erp_total_m"] is not None:
-        if abs(r["forms_total_m"] - r["erp_total_m"]) > erp_tol:
+        if r.get("sides_missing"):
+            present, expected = len(r["sides_present"]), len(sides_cfg)
+            if present and expected:
+                scaled = r["erp_total_m"] * present / expected
+                if abs(r["forms_total_m"] - scaled) > scaled * 0.02:
+                    flags.append("erp_mismatch")
+        elif abs(r["forms_total_m"] - r["erp_total_m"]) > erp_tol:
             flags.append("erp_mismatch")
     elif age_days >= 1:
         flags.append("no_erp")                            # check 7: forms with no ERP after a day

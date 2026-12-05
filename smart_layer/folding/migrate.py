@@ -12,6 +12,8 @@ import csv
 import re
 from datetime import date
 
+from . import parse
+
 # Piece Log columns, in order, as they actually sit in the data (NOT the misaligned header text):
 COLS = ["form_id", "timestamp", "loom_no", "quality", "cut_date", "cut_time", "side", "piece_no", "grade",
         "circled", "reject_mark", "length_m", "status", "photo_link"]
@@ -89,7 +91,7 @@ def import_piece_log(con, cfg, path):
         grade = str(r["grade"] or "").strip().upper()
         rejected = 1 if (_truthy(r["circled"]) or str(r["reject_mark"] or "").strip() or grade in ("C", "CP")) else 0
         seq = re.findall(r"\d+", str(r["piece_no"] or ""))
-        batch.append((f"mig|{loom}|{cut}", loom, cut, str(r["side"] or "").strip(), str(r["quality"] or "").strip(),
+        batch.append((f"mig|{loom}|{cut}", loom, cut, parse.norm_side(r["side"]), str(r["quality"] or "").strip(),
                       int(seq[-1]) if seq else (imported + 1), length, grade, rejected, "migrated"))
         dates.add(cut)
         imported += 1

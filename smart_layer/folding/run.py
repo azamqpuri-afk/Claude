@@ -55,7 +55,7 @@ def _store_forms(con, photo_hash, result, base):
                 "folding_meters, forms_total_m, pieces_json, box_json, raw_json, ok) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
                 (photo_hash, ix, result.get("model"), datetime.now().isoformat(sep=" ", timespec="seconds"),
-                 _loom(f.get("loom_no")), _iso_date(f.get("cut_date")), f.get("cut_time"), (f.get("side") or "").strip(),
+                 _loom(f.get("loom_no")), _iso_date(f.get("cut_date")), f.get("cut_time"), parse.norm_side(f.get("side")),
                  f.get("quality"), _iso_date(f.get("last_cut_date")), f.get("last_cut_time"), f.get("written_total"),
                  f.get("written_fresh"), f.get("rejection"), f.get("lp_np"), _num(f.get("folding_meters")), ft,
                  json.dumps(pieces), json.dumps(f.get("box_2d")), json.dumps(f)[:4000]))
