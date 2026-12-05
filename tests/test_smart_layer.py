@@ -2900,6 +2900,52 @@ def test_v0240_folding_two_cuts_one_date(monkeypatch):
     assert [e["total"] for e in nine] == [700, 270]                      # [A5+B6], [B53+A54] - B-before-A still pairs
 
 
+def test_v0240_folding_pairing_total_first():
+    # two rolls, two ERP rolls in the window: nearest-date alone would cross-match them; closest-total wins first.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L05','LOOM-05')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no, trans_no) "
+                    "VALUES (?,?,?,?,?,?,?)", [
+                        ("2026-12-01", "5", "A", 500, 1, 1, "T1"),       # dated day 1 but really the day-2 roll's total
+                        ("2026-12-02", "5", "A", 200, 1, 2, "T2")])      # dated day 2 but really the day-1 roll's total
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                "pieces_json, ok) VALUES ('a',0,5,'2026-12-01','9:00 AM','',200,'[{\"length\":\"200\"}]',1)")
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                "pieces_json, ok) VALUES ('b',0,5,'2026-12-02','9:00 AM','',500,'[{\"length\":\"500\"}]',1)")
+    con.commit()
+    rs = sorted(rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 3)), key=lambda r: r["cut_date"])
+    assert rs[0]["erp_total_m"] == 200 and rs[1]["erp_total_m"] == 500   # paired by total, not by date
+    assert all(not r["flags"] for r in rs)
+
+
+def test_v0240_folding_scoreboard_gated():
+    # scoreboard check (ERP below the loom's panel count): n/a on the first roll, skipped when the previous roll was a
+    # problem or a cut time is missing, and only then a real flag.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L05','LOOM-05')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,1,'Q90')",
+                    [("2026-12-01", "5", "A", 100), ("2026-12-02", "5", "A", 100),
+                     ("2026-12-03", "5", "A", 100), ("2026-12-04", "5", "A", 100)])
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,200)",
+                    [("2026-12-01", "L05"), ("2026-12-02", "L05"), ("2026-12-03", "L05"), ("2026-12-04", "L05")])
+
+    def rd(h, cd, ct):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,5,?,?,'',100,'[{\"length\":\"100\"}]',1)", (h, cd, ct))
+    rd("a", "2026-12-01", "9:00 AM")      # first roll -> scoreboard n/a
+    rd("b", "2026-12-02", "9:00 AM")      # prev ok, times present -> fires
+    rd("c", "2026-12-03", "9:00 AM")      # prev (b) was a problem -> skipped
+    rd("d", "2026-12-04", None)           # missing cut time -> skipped
+    con.commit()
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 5))}
+    assert "scoreboard_low" not in rs["2026-12-01"]["flags"]    # first roll: n/a
+    assert "scoreboard_low" in rs["2026-12-02"]["flags"]        # genuine low
+    assert "scoreboard_low" not in rs["2026-12-03"]["flags"]    # prev roll was a problem
+    assert "scoreboard_low" not in rs["2026-12-04"]["flags"]    # cut time missing
+
+
 def test_v0240_folding_run_mocked(monkeypatch):
     # the pipeline: a mocked Drive + Gemini -> readings stored -> rolls built, with no Google libraries needed.
     from smart_layer.folding import run, drive, ocr

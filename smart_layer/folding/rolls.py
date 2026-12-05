@@ -19,9 +19,29 @@ from . import parse
 
 
 def _digits(code):
-    """The loom's number from a code/name ('5', 'L05', 'LOOM-05' -> 5), or None."""
+    """The loom's number from a code/name ('5', 'L05', 'LOOM-05', '2.0' -> 2), or None. Takes the FIRST run of digits
+    so a float-as-text like '2.0' reads as 2, not 0."""
     ds = re.findall(r"\d+", str(code or ""))
-    return int(ds[-1]) if ds else None
+    return int(ds[0]) if ds else None
+
+
+def _side(s):
+    """Normalise the handwritten side marker: RS / R-S / R S -> R.S, T.K / T-K -> TK, PS -> P.S. Empty stays empty."""
+    t = re.sub(r"[^A-Z]", "", str(s or "").upper())       # drop dots/dashes/spaces -> PS / RS / TK / SS ...
+    if not t:
+        return ""
+    return {"PS": "P.S", "RS": "R.S", "TK": "TK", "TC": "TK"}.get(t, str(s).strip())
+
+
+def _mins(t):
+    """Minutes-since-midnight of a form time, or None when it is blank / unparseable."""
+    return parse.parse_time(t) if t else None
+
+
+def _sortmin(t):
+    """A sort-safe time: real minutes, or a large sentinel so a missing/unparseable time sorts last (never None vs int)."""
+    m = _mins(t)
+    return m if m is not None else 10 ** 9
 
 # flag codes a roll can carry. FOLDER_FLAGS are the metre/ERP differences the production "FOLDING" user resolves;
 # the rest are the owner's. A roll with no flags at all is auto-accepted and nobody ever sees it.
@@ -136,7 +156,7 @@ def _readings(con, start):
             if start and d and d < start:
                 continue
             rows.append({"id": r[0], "hash": r[1], "form_ix": r[2], "loom": _loom_no(r[3]), "cut_date": str(r[4])[:10],
-                         "cut_time": r[5], "side": (r[6] or "").strip(), "quality": r[7], "last_cut_date": r[8],
+                         "cut_time": r[5], "side": _side(r[6]), "quality": r[7], "last_cut_date": r[8],
                          "last_cut_time": r[9], "written_total": r[10], "rejection": r[11],
                          "forms_total_m": r[12], "pieces_json": r[13]})
     except Exception:
@@ -153,43 +173,45 @@ def assemble(con, cfg, as_of=None):
     window = int(g.get("form_window_min", 60) or 60)
     erp_tol = _f(g, "erp_tol_m", 2.0)
     total_tol = _f(g, "total_tol_m", 1.0)
-    sb_tol = _f(g, "scoreboard_tol_pct", 2.0)
+    sb_tol = _f(g, "scoreboard_tol_pct", 5.0)
     miss_pct = _f(g, "missing_roll_pct", 120.0)
     med_n = int(g.get("median_window", 5) or 5)
     wait_h = _f(g, "wait_hours", 3.0)
     before = int(g.get("pair_days_before", 1) or 1)
     after = int(g.get("pair_days_after", 2) or 2)
     start = _d(g.get("start_date"))
-    sides_cfg = [str(s).strip() for s in (g.get("sides") or ["P.S", "TK", "R.S"])]
+    sides_cfg = [_side(s) for s in (g.get("sides") or ["P.S", "TK", "R.S"])]
 
     readings = _readings(con, start)
     erp, erp_meta = _erp_rolls(con)
     code_map = _loom_code_map(con)
 
-    # cluster each loom's readings into rolls: same loom + cut date, cut times within `window` minutes (readings with
-    # no time fall into the day's single cluster).
+    # cluster each loom's readings into rolls: all forms of one loom on one cut date are ONE roll, UNLESS a side
+    # repeats (two P.S forms = a second cut). Order by time only to split on the repeat; a form with no side (a wide
+    # single-side loom) counts as its own side marker, so two of them on a day are two rolls. hh:mm written with the
+    # wrong AM/PM tick still lands in the same roll, because the split is by side, not by a time window.
     by_loom = {}
     for r in readings:
         by_loom.setdefault(r["loom"], []).append(r)
     rolls = []
     for loom, rs in by_loom.items():
-        rs.sort(key=lambda x: (x["cut_date"], parse.parse_time(x["cut_time"]) if x["cut_time"] else -1))
-        clusters = []
+        rs.sort(key=lambda x: (x["cut_date"], _sortmin(x["cut_time"])))
+        bydate = {}
         for r in rs:
-            t = parse.parse_time(r["cut_time"])
-            placed = False
-            for cl in clusters:
-                if cl["cut_date"] == r["cut_date"] and (t is None or cl["anchor"] is None
-                                                        or abs(t - cl["anchor"]) <= window):
-                    cl["items"].append(r)
-                    if t is not None and cl["anchor"] is None:
-                        cl["anchor"] = t
-                    placed = True
-                    break
-            if not placed:
-                clusters.append({"cut_date": r["cut_date"], "anchor": t, "items": [r]})
-        for cl in clusters:
-            rolls.append(_build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol))
+            bydate.setdefault(r["cut_date"], []).append(r)
+        for cut_date, items in bydate.items():
+            groups, cur = [], None
+            for r in items:
+                mark = r["side"] or "_single"
+                if cur is None or mark in cur["sides"]:
+                    cur = {"cut_date": cut_date, "anchor": _mins(r["cut_time"]), "items": [], "sides": set()}
+                    groups.append(cur)
+                cur["items"].append(r)
+                cur["sides"].add(mark)
+                if cur["anchor"] is None:
+                    cur["anchor"] = _mins(r["cut_time"])
+            for cl in groups:
+                rolls.append(_build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol))
 
     # per-loom cross-roll work: previous cut, pairing to ERP, scoreboard window, median, the remaining checks.
     rolls.sort(key=lambda x: (x["loom"], x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
@@ -238,45 +260,68 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol):
 
 
 def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg):
-    # per loom: pair each roll to the nearest unused ERP loom-date within [-before, +after], never across the next
-    # roll's cut; set the previous cut; scoreboard window; then the remaining checks.
+    # per loom: pair rolls to ERP rolls within [-before, +after] days by closest total first, then by nearest date;
+    # set the previous cut; scoreboard window; then the remaining checks.
     from collections import defaultdict
     byloom = defaultdict(list)
     for r in rolls:
         byloom[r["loom"]].append(r)
     for loom, rs in byloom.items():
-        rs.sort(key=lambda x: (x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
+        rs.sort(key=lambda x: (x["cut_date"], _sortmin(x["cut_time"])))
         erp_list = [dict(e, used=False) for e in erp.get(loom, [])]   # the loom's A+B-paired ERP rolls
         med = _median([e for e in (x["forms_total_m"] for x in rs[-med_n:]) if e], )
-        for i, r in enumerate(rs):
+
+        # ---- pairing: all in-window (roll, ERP) candidates, then greedy by total, then by date ----
+        cand = []   # (roll_index, erp_index, days_apart, total_diff)
+        for ri, r in enumerate(rs):
             rd = _d(r["cut_date"])
-            r["prev_cut_date"] = rs[i - 1]["cut_date"] if i > 0 else None
-            nxt = _d(rs[i + 1]["cut_date"]) if i + 1 < len(rs) else None
-            # pair to the nearest unused ERP roll in the window; among equally-near ones (a loom-date with two cuts),
-            # take the one whose total is closest to this roll's forms (so the right half of a month-end pair matches)
-            best, bestkey = None, None
-            for e in erp_list:
-                if e["used"]:
-                    continue
+            if rd is None:
+                continue
+            for ei, e in enumerate(erp_list):
                 edd = _d(e["date"])
-                if edd is None or rd is None:
+                if edd is None:
                     continue
                 delta = (edd - rd).days
                 if delta < -before or delta > after:
                     continue
-                if nxt is not None and edd >= nxt:        # never pair past the next cut
-                    continue
-                key = (abs(delta), abs((e["total"] or 0) - (r["forms_total_m"] or 0)))
-                if bestkey is None or key < bestkey:
-                    best, bestkey = e, key
-            if best is not None:
-                best["used"] = True
-                r["erp_total_m"] = round(best["total"], 1)
-                r["erp_date"] = best["date"]
-                if best.get("bwidth"):
-                    r["bwidth_expected"] = best["bwidth"]
-            # scoreboard from the previous cut to this cut
+                cand.append((ri, ei, abs(delta), abs((e["total"] or 0) - (r["forms_total_m"] or 0))))
+        roll_erp = {}       # roll_index -> erp_index
+        used_erp = set()
+        used_roll = set()
+        # pass 1: pairs within the metre tolerance, smallest total gap first (then nearest date, then earliest roll)
+        for ri, ei, dd, td in sorted(cand, key=lambda c: (c[3], c[2], c[0])):
+            if td > erp_tol or ri in used_roll or ei in used_erp:
+                continue
+            roll_erp[ri] = ei
+            used_roll.add(ri)
+            used_erp.add(ei)
+        # pass 2: leftovers paired to the nearest-date unused ERP (then smallest total gap)
+        for ri, ei, dd, td in sorted(cand, key=lambda c: (c[2], c[3], c[0])):
+            if ri in used_roll or ei in used_erp:
+                continue
+            roll_erp[ri] = ei
+            used_roll.add(ri)
+            used_erp.add(ei)
+
+        for i, r in enumerate(rs):
+            rd = _d(r["cut_date"])
+            prev = rs[i - 1] if i > 0 else None
+            r["prev_cut_date"] = prev["cut_date"] if prev else None
+            ei = roll_erp.get(i)
+            if ei is not None:
+                e = erp_list[ei]
+                r["erp_total_m"] = round(e["total"], 1)
+                r["erp_date"] = e["date"]
+                if e.get("bwidth"):
+                    r["bwidth_expected"] = e["bwidth"]
+            # scoreboard from the previous cut to this cut; the check only runs when it can be trusted (fix: skip on the
+            # first roll, when either cut time is missing/unparsed, or when the previous roll was itself a problem)
             r["scoreboard_m"] = _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
+            r["scoreboard_ok"] = (
+                prev is not None
+                and _mins(r["cut_time"]) is not None
+                and _mins(prev["cut_time"]) is not None
+                and prev.get("status") != "problem")
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
 
 
@@ -310,8 +355,9 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
             flags.append("erp_mismatch")
     elif age_days >= 1:
         flags.append("no_erp")                            # check 7: forms with no ERP after a day
-    # check 3: ERP below the scoreboard by more than the tolerance (scoreboard lower is fine)
-    if r["erp_total_m"] is not None and r["scoreboard_m"]:
+    # check 3: ERP below the scoreboard by more than the tolerance (scoreboard lower is fine). Only when the window can
+    # be trusted: not the first roll, both cut times known, and the previous roll was not itself a problem.
+    if r.get("scoreboard_ok") and r["erp_total_m"] is not None and r["scoreboard_m"]:
         if r["erp_total_m"] < r["scoreboard_m"] * (1 - sb_tol / 100.0):
             flags.append("scoreboard_low")
     r["flags"] = sorted(set(flags))

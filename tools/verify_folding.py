@@ -31,12 +31,14 @@ from smart_layer.folding import engine, parse, run as frun    # noqa: E402
 
 
 def _find(headers, *names):
-    low = {h.lower().strip(): i for i, h in enumerate(headers)}
-    for n in names:
-        for h, i in low.items():
-            if n in h:
-                return i
-    return None
+    """All column indices whose header matches any of `names`, left-to-right. Sheet1 repeats its columns (a raw set
+    and a cleaned set), so a field can live in more than one column; the caller takes the right-most non-empty."""
+    hits = []
+    for i, h in enumerate(headers):
+        hl = h.lower().strip()
+        if any(n in hl for n in names):
+            hits.append(i)
+    return hits
 
 
 def _pieces(cell):
@@ -90,29 +92,35 @@ def main():
         "quality": ("quality",), "last_cut": ("last cut date",), "computed": ("computed meter", "computed mtr"),
         "fold": ("folding meter", "fold meter"), "pieces": ("pieces",), "status": ("extract status", "status"),
     }.items()}
-    n = 0
+    n = skipped = 0
     with con:
         for r in rows[1:]:
             def g(k):
-                i = ci.get(k)
-                return r[i] if i is not None and i < len(r) else None
+                # right-most non-empty of the field's (possibly repeated) columns, so the cleaned column wins
+                for i in reversed(ci.get(k) or []):
+                    if i < len(r) and str(r[i]).strip():
+                        return r[i]
+                return None
+            # only rows the owner marked Approved are real production forms
+            st = str(g("status") or "").strip().lower()
+            if "approv" not in st:
+                skipped += 1
+                continue
+            # loom is stored like "2.0" - take the FIRST digit group (re ...[-1] would turn "2.0" into loom 0)
             loom = re.findall(r"\d+", str(g("loom") or ""))
             cd = frun._iso_date(g("cut_date"))
             if not loom or not cd:
                 continue
             pcs = _pieces(g("pieces"))
-            ft = None
-            try:
-                ft = float(str(g("computed")).strip())
-            except (TypeError, ValueError):
-                ft = parse.pieces_total(pcs)
+            # trust the pieces, not the sheet's Computed Meters column
+            ft = parse.pieces_total(pcs)
             con.execute("INSERT INTO folding_readings (photo_hash, form_ix, model, loom, cut_date, cut_time, side, "
                         "quality, last_cut_date, written_total, forms_total_m, pieces_json, ok) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)",
-                        (f"sheet:{n}", 0, "sheet", int(loom[-1]), cd, g("cut_time"), (g("side") or "").strip(),
+                        (f"sheet:{n}", 0, "sheet", int(loom[0]), cd, g("cut_time"), (g("side") or "").strip(),
                          g("quality"), frun._iso_date(g("last_cut")), g("fold"), ft, json.dumps(pcs)))
             n += 1
-    print("  readings loaded from the sheet:", n)
+    print("  readings loaded from the sheet:", n, "| skipped (not Approved):", skipped)
 
     summ = engine.refresh(con, cfg)
     print("\n=== reconciliation ===")

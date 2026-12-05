@@ -63,7 +63,7 @@ DEFAULTS = {
         "fraction_base": 16,                      # "198-4" piece notation = 198 + 4/16 m
         "total_tol_m": 1.0,                       # check 1: a form's pieces must equal its TOTAL box within this
         "erp_tol_m": 2.0,                         # check 2: forms total must equal the ERP roll within this
-        "scoreboard_tol_pct": 2.0,                # check 3: flag if the ERP roll is below the scoreboard by more than this %
+        "scoreboard_tol_pct": 5.0,                # check 3: flag if the ERP roll is below the scoreboard by more than this %
         "missing_roll_pct": 120.0,               # check 6: a cut with no form if scoreboard metres > this % of the loom's median roll
         "median_window": 5,                       # ... median over the loom's last this-many rolls
         "wait_hours": 3.0,                        # wait up to this long for a roll's missing side forms before flagging
