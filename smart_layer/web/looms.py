@@ -368,59 +368,60 @@ def ledger(con, cfg, code, d0=None, d1=None):
     name = dict(con.execute("SELECT loom_code, loom_name FROM looms")).get(code, code)
     allrolls = frolls.assemble(con, cfg, date.today()) if loom_no is not None else []
     loom_rolls = [r for r in allrolls if r["loom"] == loom_no]
-    rolls = sorted([r for r in loom_rolls if lo <= str(r["cut_date"])[:10] <= hi],
-                   key=lambda r: (str(r["cut_date"]), frolls._sortmin(r["cut_time"])))
-    has_forms = bool(rolls)                                   # folding forms (photos) cover this loom in the range?
-    # ERP rolls (fold_production A+B) for the loom in range, and which got paired to a form roll
     erp_by_loom, _ = frolls._erp_rolls(con)
-    erp_all = erp_by_loom.get(loom_no, [])
-    erp_rolls = [e for e in erp_all if lo <= str(e["date"])[:10] <= hi]
-    paired = {}
-    for r in rolls:
-        if r["erp_total_m"] is not None and r["erp_date"]:
-            paired[(str(r["erp_date"])[:10], round(r["erp_total_m"], 1))] = True
-    # the cut just BEFORE the range, so the first in-range row's scoreboard window is bounded (not run to the epoch)
-    prior = [frolls._d(str(x)[:10]) for x in
-             ([e["date"] for e in erp_all] + [r["cut_date"] for r in loom_rolls])]
-    prior = [p for p in prior if p is not None and p < d0]
-    prev_date = max(prior) if prior else None
+    paired = {(str(r["erp_date"])[:10], round(r["erp_total_m"], 1))
+              for r in loom_rolls if r["erp_total_m"] is not None and r["erp_date"]}
 
-    out, run_erp_scb, run_forms_erp, sum_scb, sum_erp, sum_forms = [], 0.0, 0.0, 0.0, 0.0, 0.0
-    # interleave form rolls (by cut date) with unpaired ERP rolls (by ERP date)
-    unpaired = [e for e in erp_rolls if not paired.get((str(e["date"])[:10], round(e["total"], 1)))]
-    events = [("form", r) for r in rolls] + [("erp_only", e) for e in unpaired]
-    events.sort(key=lambda ev: (str(ev[1]["cut_date"])[:10] if ev[0] == "form" else str(ev[1]["date"])[:10],
-                                frolls._sortmin(ev[1]["cut_time"]) if ev[0] == "form" else 0))
-    for kind, r in events:
-        this_date = frolls._d(str(r["cut_date"])[:10] if kind == "form" else str(r["date"])[:10])
-        win = _mon_window(con, loom_no, prev_date, this_date)     # scoreboard from the previous cut to this cut
-        if kind == "form":
-            forms_m, erp_m = r["forms_total_m"], r["erp_total_m"]
+    # One unified list of this loom's rolls across all dates. Two date notions, kept distinct so the running column
+    # and the footer can never disagree (the peer's bug): `seq` = the physical CUT (form cut date, else the ERP roll
+    # date) drives the scoreboard window order and each window's lower bound; `member` = the ERP date when the roll
+    # has one, else the cut date, decides which range the roll belongs to (matching the ERP report and month check).
+    lr = []
+    for r in loom_rolls:
+        cutd = frolls._d(str(r["cut_date"])[:10])
+        erpd = frolls._d(str(r["erp_date"])[:10]) if r["erp_date"] else None
+        lr.append({"kind": "form", "cut_date": cutd, "erp_date": erpd, "erp_m": r["erp_total_m"],
+                   "forms_m": r["forms_total_m"], "cut_time": r["cut_time"], "sides": r["sides_present"],
+                   "info": r.get("info") or [], "seq": cutd or erpd, "member": erpd or cutd})
+    for e in erp_by_loom.get(loom_no, []):
+        if (str(e["date"])[:10], round(e["total"], 1)) in paired:
+            continue                                           # a paired ERP roll is represented by its form row
+        ed = frolls._d(str(e["date"])[:10])
+        lr.append({"kind": "erp_only", "cut_date": None, "erp_date": ed, "erp_m": round(e["total"], 1),
+                   "forms_m": None, "cut_time": None, "sides": [], "info": [], "seq": ed, "member": ed})
+    lr.sort(key=lambda x: (x["seq"] or date.min, frolls._sortmin(x["cut_time"]) if x["kind"] == "form" else 0))
+    in_rng = lambda m: m is not None and d0 <= m <= d1       # noqa: E731
+    has_forms = any(x["kind"] == "form" and in_rng(x["member"]) for x in lr)
+
+    out, sum_scb, sum_erp, sum_forms = [], 0.0, 0.0, 0.0
+    prev_seq = None                                           # advances for EVERY roll, so the first in-range row's
+    for x in lr:                                              # window anchors at the PREVIOUS roll's cut, not its own
+        win = _mon_window(con, loom_no, prev_seq, x["seq"])   # scoreboard from the previous cut to this cut
+        prev_seq = x["seq"] or prev_seq
+        if not in_rng(x["member"]):
+            continue
+        erp_m, forms_m = x["erp_m"], x["forms_m"]
+        if x["kind"] == "form":
             mark = "ok" if erp_m is not None else "form_no_erp"
-            sum_forms += forms_m or 0
-            if erp_m is not None:
-                sum_erp += erp_m
         else:
-            forms_m, erp_m = None, round(r["total"], 1)
-            # with no forms anywhere in the range this is not a "roll with no form" - it is just a period folding does
-            # not cover yet; judge it by ERP vs the scoreboard window instead
             mark = "no_forms" if not has_forms else "erp_no_form"
+        sum_forms += forms_m or 0
+        if erp_m is not None:
             sum_erp += erp_m
         if win:
             sum_scb += win
-        run_erp_scb = round(sum_erp - sum_scb, 1)
-        run_forms_erp = round(sum_forms - sum_erp, 1)
-        out.append({"date": (str(r["cut_date"])[:10] if kind == "form" else str(r["date"])[:10]),
-                    "cut_time": (r["cut_time"] if kind == "form" else None), "scb_m": win,
-                    "forms_m": forms_m, "sides": (r["sides_present"] if kind == "form" else []),
-                    "erp_date": (r["erp_date"] if kind == "form" else str(r["date"])[:10]), "erp_m": erp_m,
-                    "mark": mark, "run_erp_scb": run_erp_scb, "run_forms_erp": run_forms_erp,
-                    "info": (r.get("info") or []) if kind == "form" else [],
+        date_col = (x["erp_date"] or x["cut_date"])
+        cut_note = (x["cut_date"].isoformat() if (x["cut_date"] and x["cut_date"] != date_col) else None)
+        out.append({"date": date_col.isoformat() if date_col else None, "cut_time": x["cut_time"], "scb_m": win,
+                    "forms_m": forms_m, "sides": x["sides"],
+                    "erp_date": x["erp_date"].isoformat() if x["erp_date"] else None, "erp_m": erp_m,
+                    "cut_note": cut_note, "mark": mark,
+                    "run_erp_scb": round(sum_erp - sum_scb, 1), "run_forms_erp": round(sum_forms - sum_erp, 1),
+                    "info": x["info"],
                     "scb_short_m": (round(win - (erp_m or 0)) if (win and erp_m is not None) else None)})
-        prev_date = this_date
     scb_total = round(sum_scb)                                # = Σ of the row windows (consistent with the running column)
-    erp_total = round(sum(e["total"] for e in erp_rolls))
-    forms_total = round(sum(r["forms_total_m"] or 0 for r in rolls))
+    erp_total = round(sum_erp)                                # = Σ of the in-range rolls' ERP (same set as the running)
+    forms_total = round(sum_forms)
     explain = ""
     if has_forms:
         missing = [r for r in out if r["mark"] == "form_no_erp" and r["forms_m"]]
@@ -495,8 +496,9 @@ def ledger_report(con, cfg, code, d0=None, d1=None):
     from ..reports import Report
     d = ledger(con, cfg, code, d0, d1)
     cols = ["Date", "Scoreboard m", "Cut time", "Forms m", "ERP date", "ERP m", "Mark", "ΣERP−Σscb", "Σforms−ΣERP"]
-    marklabel = {"ok": "✓", "form_no_erp": "form, no ERP", "erp_no_form": "ERP, no form"}
-    rows = [[r["date"], r["scb_m"], r["cut_time"] or "", r["forms_m"], r["erp_date"] or "", r["erp_m"],
+    marklabel = {"ok": "✓", "form_no_erp": "form, no ERP", "erp_no_form": "ERP, no form", "no_forms": "no forms yet"}
+    rows = [[r["date"] + (f" (cut {r['cut_note']})" if r.get("cut_note") else ""), r["scb_m"], r["cut_time"] or "",
+             r["forms_m"], r["erp_date"] or "", r["erp_m"],
              marklabel.get(r["mark"], r["mark"]), r["run_erp_scb"], r["run_forms_erp"]] for r in d["rows"]]
     t = d["totals"]
     rows.append(["Totals", t["scb_m"], "", t["forms_m"], "", t["erp_m"], "", t["diff_erp_scb"], t["diff_forms_erp"]])

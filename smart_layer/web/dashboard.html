@@ -3061,7 +3061,8 @@ async function renderLedger(){
       var info=(r.info||[]).map(function(x){ return `<span class="tag" style="opacity:.7;font-size:10px">${esc((typeof FOLD_INFO!=="undefined"&&FOLD_INFO[x])||x)}</span>`; }).join(" ");
       var form=r.forms_m!=null?(num(r.forms_m)+(r.cut_time?` <span class="muted">${esc(r.cut_time)}</span>`:"")+((r.sides&&r.sides.length)?` <span class="muted">${esc(r.sides.join("+"))}</span>`:"")):"–";
       var erp=r.erp_m!=null?(num(r.erp_m)+(r.erp_date&&r.erp_date!==r.date?` <span class="muted">${esc(r.erp_date)}</span>`:"")):"–";
-      return `<tr><td class="muted">${esc(r.date)}</td><td class="num">${r.scb_m!=null?num(r.scb_m):"–"}</td><td>${form}</td><td>${erp}</td><td>${(markmap[r.mark]||esc(r.mark))} ${info}</td><td class="num">${r.run_erp_scb>=0?"+":""}${num(r.run_erp_scb)}</td><td class="num">${r.run_forms_erp>=0?"+":""}${num(r.run_forms_erp)}</td></tr>`;
+      var dcell=esc(r.date)+(r.cut_note?` <span class="muted">(cut ${esc(r.cut_note)})</span>`:"");
+      return `<tr><td class="muted">${dcell}</td><td class="num">${r.scb_m!=null?num(r.scb_m):"–"}</td><td>${form}</td><td>${erp}</td><td>${(markmap[r.mark]||esc(r.mark))} ${info}</td><td class="num">${r.run_erp_scb>=0?"+":""}${num(r.run_erp_scb)}</td><td class="num">${r.run_forms_erp>=0?"+":""}${num(r.run_forms_erp)}</td></tr>`;
     }).join("");
     var tt=j.totals||{};
     var foot=`<tr class="mctot"><td><b>Totals</b></td><td class="num"><b>${num(tt.scb_m)}</b></td><td><b>${num(tt.forms_m)} m</b></td><td><b>${num(tt.erp_m)} m</b></td><td></td><td class="num"><b>${tt.diff_erp_scb>=0?"+":""}${num(tt.diff_erp_scb)}</b></td><td class="num"><b>${tt.diff_forms_erp>=0?"+":""}${num(tt.diff_forms_erp)}</b></td></tr>`;
