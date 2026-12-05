@@ -3206,6 +3206,43 @@ def test_v0240_loom_ledger():
     assert rep.rows and any("Totals" in str(r[0]) for r in rep.rows)
 
 
+def test_v0240_ledger_scoreboard_window():
+    # the running column is ΣERP − Σscoreboard, and each row carries the scoreboard window from the previous cut
+    from smart_layer.web import looms
+    con = _ledger_con()
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, shift, meters) VALUES ('2026-10-31','L06','A',100)")  # a cut before the range
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no) VALUES ('2026-10-31','6','A',100,1,99)")
+    con.commit()
+    d = looms.ledger(con, _ledger_cfg(), "L06", date(2026, 11, 1), date(2026, 11, 30))
+    paid = [r for r in d["rows"] if r["mark"] == "ok"][0]
+    assert paid["scb_m"] == 276                      # window (20-Nov, 30-Nov] = 270 + 6
+    assert paid["run_erp_scb"] == round(280 + 85 - 276, 1)   # ΣERP − Σscoreboard, not ΣERP alone
+    assert d["totals"]["scb_m"] == 276               # = Σ of the row windows
+
+
+def test_v0240_ledger_no_forms_yet():
+    # before folding covers a loom (no form photos in the range) the ERP rolls are "no forms yet", judged by ERP vs the
+    # scoreboard window - not every ERP roll flagged ⚠. Reproduces the peer's loom-22 Oct case (15→22 window short).
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L22','LOOM # 22')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no) VALUES (?,?,?,?,1,?)",
+                    [("2026-09-28", "22", "A", 800, 1),            # a cut before the range (window anchor)
+                     ("2026-10-15", "22", "A", 900, 2),
+                     ("2026-10-22", "22", "A", 871, 3)])
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-10-10", "L22", 900), ("2026-10-18", "L22", 800), ("2026-10-21", "L22", 626)])
+    con.commit()
+    d = looms.ledger(con, _ledger_cfg(), "L22", date(2026, 10, 1), date(2026, 10, 31))
+    assert not d["has_forms"]
+    assert all(r["mark"] == "no_forms" for r in d["rows"])        # not ⚠ erp_no_form
+    assert d["counts"]["erp_no_form"] == 0
+    # the 15→22 Oct window (800 + 626 = 1426) vs ERP 871 surfaces a ~555 m missing roll in the explanation
+    row22 = [r for r in d["rows"] if r["date"] == "2026-10-22"][0]
+    assert row22["scb_m"] == 1426 and row22["scb_short_m"] == 555
+    assert "555" in d["totals"]["explain"]
+
+
 def test_v0240_ledger_all_and_loom_list():
     from smart_layer.web import looms
     con = _ledger_con()

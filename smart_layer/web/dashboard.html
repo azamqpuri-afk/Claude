@@ -3056,7 +3056,7 @@ async function renderLedger(){
     return;
   }
   try{ var j=await (await fetch("api/looms/ledger?loom="+encodeURIComponent(code)+"&from="+f+"&to="+t)).json();
-    var markmap={ok:'<span class="tag ok">✓</span>',form_no_erp:'<span class="tag low">❌ form, no ERP</span>',erp_no_form:'<span class="tag mid">⚠ ERP, no form</span>'};
+    var markmap={ok:'<span class="tag ok">✓</span>',form_no_erp:'<span class="tag low">❌ form, no ERP</span>',erp_no_form:'<span class="tag mid">⚠ ERP, no form</span>',no_forms:'<span class="tag" style="opacity:.7">no forms yet</span>'};
     var rows=(j.rows||[]).map(function(r){
       var info=(r.info||[]).map(function(x){ return `<span class="tag" style="opacity:.7;font-size:10px">${esc((typeof FOLD_INFO!=="undefined"&&FOLD_INFO[x])||x)}</span>`; }).join(" ");
       var form=r.forms_m!=null?(num(r.forms_m)+(r.cut_time?` <span class="muted">${esc(r.cut_time)}</span>`:"")+((r.sides&&r.sides.length)?` <span class="muted">${esc(r.sides.join("+"))}</span>`:"")):"–";
