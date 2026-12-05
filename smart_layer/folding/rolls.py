@@ -213,10 +213,56 @@ def assemble(con, cfg, as_of=None):
                     rb["roll_id"] += "|%d" % k           # collide with the first on roll_id (UNIQUE)
                 rolls.append(rb)
 
+    # merge split partial rolls (one form's date written differently) before pairing, so the whole cut reaches its ERP.
+    rolls = _merge_partials(rolls, erp, erp_tol, sides_cfg)
+
     # per-loom cross-roll work: previous cut, pairing to ERP, scoreboard window, median, the remaining checks.
     rolls.sort(key=lambda x: (x["loom"], x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
     _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg)
     return rolls
+
+
+def _merge_partials(rolls, erp, erp_tol, sides_cfg, span=2):
+    """A roll can be split when one form of a cut carries a different cut date (mis-written or mis-read). Merge two
+    partial rolls of one loom within +/-`span` days whose sides are DISJOINT, whose union fits the expected sides, and
+    whose combined forms total lands within erp_tol of ONE ERP roll for that loom. The merge is owner INFO
+    ('date_differs'), never a problem - the fabric and the ERP agree, only a date on a form was off."""
+    from collections import defaultdict
+    expected = len(sides_cfg)
+    byloom = defaultdict(list)
+    for r in rolls:
+        byloom[r["loom"]].append(r)
+    dropped = set()
+    for loom, rs in byloom.items():
+        erp_totals = [e["total"] for e in erp.get(loom, [])]
+        # a partial roll: a non-empty, strict subset of the expected sides (so single-side wide looms never merge here)
+        parts = [r for r in rs if r is not None and 0 < len(set(r["sides_present"])) < expected and id(r) not in dropped]
+        parts.sort(key=lambda r: (r["cut_date"], -len(r["sides_present"])))
+        for a in parts:
+            if id(a) in dropped:
+                continue
+            da = _d(a["cut_date"])
+            for b in parts:
+                if b is a or id(b) in dropped or id(a) in dropped:
+                    continue
+                db = _d(b["cut_date"])
+                if da is None or db is None or abs((da - db).days) > span:
+                    continue
+                sa, sb = set(a["sides_present"]), set(b["sides_present"])
+                if sa & sb or len(sa | sb) > expected:                 # sides must be disjoint and fit one roll
+                    continue
+                combined = round((a["forms_total_m"] or 0) + (b["forms_total_m"] or 0), 1)
+                if not any(abs(combined - t) <= erp_tol for t in erp_totals):
+                    continue
+                # keep `a` (it sorts first: earlier date, more sides) and fold `b` into it
+                a["pieces"] = (a["pieces"] or []) + (b["pieces"] or [])
+                a["forms_total_m"] = combined
+                a["sides_present"] = sorted(sa | sb)
+                a["n_forms"] = a.get("n_forms", 0) + b.get("n_forms", 0)
+                a["form_sum_fail"] = a.get("form_sum_fail") or b.get("form_sum_fail")
+                a.setdefault("info", []).append("date_differs")
+                dropped.add(id(b))
+    return [r for r in rolls if id(r) not in dropped]
 
 
 def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol):
@@ -255,7 +301,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol):
             "quality": quality or meta.get("quality"), "forms_total_m": round(forms_total, 1), "pieces": pieces,
             "sides_present": sorted(set(sides_present)), "last_cut_date": (str(last_cut)[:10] if last_cut else None),
             "bwidth_expected": meta.get("bwidth"), "form_sum_fail": form_sum_fail, "n_forms": len(items),
-            "flags": [], "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "prev_cut_date": None,
+            "flags": [], "info": [], "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "prev_cut_date": None,
             "status": "pending"}
 
 
@@ -314,19 +360,11 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 r["erp_date"] = e["date"]
                 if e.get("bwidth"):
                     r["bwidth_expected"] = e["bwidth"]
-            # scoreboard from the previous cut to this cut; the check only runs when it can be trusted (fix: skip on the
-            # first roll, when either cut time is missing/unparsed, or when the previous roll was itself a problem).
-            # On the first roll there is no previous cut, so the window would run back to the epoch - leave it NULL.
-            if prev is None:
-                r["scoreboard_m"] = None
-                r["scoreboard_ok"] = False
-            else:
-                r["scoreboard_m"] = _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
-                r["scoreboard_ok"] = (
-                    _mins(r["cut_time"]) is not None
-                    and _mins(prev["cut_time"]) is not None
-                    and prev.get("status") != "problem")
+            # scoreboard window from the previous cut to this cut. On the first roll there is no previous cut, so the
+            # window would run back to the epoch - leave it NULL. The low check itself runs in _scoreboard_pass.
+            r["scoreboard_m"] = None if prev is None else _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
+        _scoreboard_pass(rs, sb_tol)
 
 
 def _median(vals):
@@ -367,19 +405,47 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
             flags.append("erp_mismatch")
     elif age_days >= 1:
         flags.append("no_erp")                            # check 7: forms with no ERP after a day
-    # check 3: ERP below the scoreboard by more than the tolerance (scoreboard lower is fine). Only when the window can
-    # be trusted: not the first roll, both cut times known, and the previous roll was not itself a problem.
-    if r.get("scoreboard_ok") and r["erp_total_m"] is not None and r["scoreboard_m"]:
-        if r["erp_total_m"] < r["scoreboard_m"] * (1 - sb_tol / 100.0):
-            flags.append("scoreboard_low")
+    # check 3 (ERP below the scoreboard) is NOT done here - it needs the neighbouring roll, so _scoreboard_pass runs it
+    # after every roll's other checks are in and the previous roll's status is known.
     r["flags"] = sorted(set(flags))
+    r["age_days"] = age_days
+    _finalize(r)
+
+
+def _finalize(r):
+    """Derive the folder/owner flag split and the roll status from r['flags']. Re-runnable, so a later pass (the
+    scoreboard check) can append a flag and call this again."""
     r["folder_flags"] = [f for f in r["flags"] if f in FOLDER_FLAGS]
     r["owner_flags"] = [f for f in r["flags"] if f in OWNER_FLAGS]
     # status: no flags -> auto-accept; waiting for sides within the window -> pending; else a problem to show someone
     if not r["flags"]:
-        if r.get("sides_missing") and age_days == 0:
+        if r.get("sides_missing") and r.get("age_days", 0) == 0:
             r["status"] = "pending"
         else:
             r["status"] = "accepted"
     else:
         r["status"] = "problem"
+
+
+def _scoreboard_pass(rs, sb_tol):
+    """Check 3, per loom, after the other checks: the ERP roll is flagged scoreboard_low only when it is below the
+    loom's panel count AND the window can be trusted. The window can be a cut TIME error (one roll low, its neighbour
+    high) - detect that by reconciling the two rolls' ERP against their combined scoreboard window; if that pair sums
+    up, the ERP is fine and only a cut time is off, so mark 'cut_time' (info) instead of flagging the roll."""
+    for i, r in enumerate(rs):
+        prev = rs[i - 1] if i > 0 else None
+        # eligibility (fix): not the first roll, both cut times known, previous roll not itself a problem
+        if prev is None or _mins(r["cut_time"]) is None or _mins(prev["cut_time"]) is None or prev.get("status") == "problem":
+            continue
+        if r["erp_total_m"] is None or not r["scoreboard_m"]:
+            continue
+        if r["erp_total_m"] >= r["scoreboard_m"] * (1 - sb_tol / 100.0):
+            continue                                       # ERP is not below the scoreboard - fine
+        nxt = rs[i + 1] if i + 1 < len(rs) else None       # a shortfall: is it a cut-time/window error?
+        if nxt and nxt["erp_total_m"] is not None and nxt["scoreboard_m"]:
+            se, ss = r["erp_total_m"] + nxt["erp_total_m"], r["scoreboard_m"] + nxt["scoreboard_m"]
+            if ss and se >= ss * (1 - sb_tol / 100.0):     # the two rolls together reconcile -> a cut time is wrong
+                r.setdefault("info", []).append("cut_time")
+                continue
+        r["flags"] = sorted(set(r["flags"] + ["scoreboard_low"]))
+        _finalize(r)

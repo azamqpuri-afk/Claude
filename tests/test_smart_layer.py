@@ -2981,6 +2981,62 @@ def test_v0240_folding_sides_missing_suppresses_mismatch():
     assert "sides_missing" in r2["flags"] and "erp_mismatch" in r2["flags"]
 
 
+def test_v0240_folding_merge_split_partials():
+    # one cut's forms carry two different dates (a mis-written/mis-read date); the two partial rolls, with disjoint
+    # sides summing to one ERP roll, merge into a single complete roll marked 'date_differs' (info, not a problem).
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L23','LOOM-23')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,3,'Q90')",
+                    [("2026-11-03", "23", "A", 245), ("2026-11-03", "23", "B", 245)])   # one ERP roll = 490
+
+    def rd(h, cd, side, total):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,23,?,'2:00 PM',?,?,?,1)",
+                    (h, cd, side, total, json.dumps([{"length": str(total)}])))
+    rd("a", "2026-11-03", "P.S", 163); rd("b", "2026-11-03", "TK", 164)   # 327 on the 3rd ...
+    rd("c", "2026-11-04", "R.S", 163)                                     # ... 163 on the 4th -> combined 490
+    con.commit()
+    rs = rolls.assemble(con, _fold_cfg(valid_looms=[23]), date(2026, 11, 10))
+    assert len(rs) == 1                                   # the two partials merged into one roll
+    r = rs[0]
+    assert "date_differs" in r["info"]
+    assert r["forms_total_m"] == 490 and r["erp_total_m"] == 490
+    assert sorted(r["sides_present"]) == ["P.S", "R.S", "TK"]
+    assert not r["flags"] and r["status"] == "accepted"  # no sides_missing, no erp_mismatch
+
+
+def test_v0240_folding_scoreboard_cut_time():
+    # a shortfall that is really a swapped cut time: roll A low, its neighbour high, the two together reconcile against
+    # the combined scoreboard window -> 'cut_time' info, NOT scoreboard_low. A genuine two-roll shortfall still flags.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L05','LOOM-05')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,1,'Q90')",
+                    [("2026-12-01", "5", "A", 100), ("2026-12-02", "5", "A", 200), ("2026-12-03", "5", "A", 700)])
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-12-01", "L05", 100), ("2026-12-02", "L05", 700), ("2026-12-03", "L05", 200)])
+
+    def rd(h, cd, total):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,5,?,'9:00 AM','',?,?,1)",
+                    (h, cd, total, json.dumps([{"length": str(total)}])))
+    rd("a", "2026-12-01", 100)    # first roll -> scoreboard n/a
+    rd("b", "2026-12-02", 200)    # window 700, ERP 200 -> low, BUT next roll reconciles -> cut_time, not a flag
+    rd("c", "2026-12-03", 700)    # window 200, ERP 700 -> high
+    con.commit()
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 5))}
+    assert "scoreboard_low" not in rs["2026-12-02"]["flags"]
+    assert "cut_time" in rs["2026-12-02"]["info"]
+    assert rs["2026-12-02"]["status"] == "accepted"
+
+    # now make it a genuine shortfall: the neighbour does not rescue it
+    con.execute("UPDATE loom_monitor SET meters = 700 WHERE read_date = '2026-12-03'")   # both windows now high
+    con.commit()
+    rs2 = {r["cut_date"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 5))}
+    assert "scoreboard_low" in rs2["2026-12-02"]["flags"]
+
+
 def test_v0240_folding_run_mocked(monkeypatch):
     # the pipeline: a mocked Drive + Gemini -> readings stored -> rolls built, with no Google libraries needed.
     from smart_layer.folding import run, drive, ocr

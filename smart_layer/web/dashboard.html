@@ -1731,6 +1731,7 @@ async function startLiveFloor(){
 var FOLD_LABELS = {form_sum:"pieces ≠ TOTAL", erp_mismatch:"forms ≠ ERP", scoreboard_low:"ERP below scoreboard",
   last_cut:"last-cut mismatch", duplicate:"duplicate", missing_roll:"cut with no form", no_erp:"no ERP yet",
   no_forms:"ERP, no forms", sides_missing:"a side missing", dispute:"folder dispute"};
+var FOLD_INFO = {date_differs:"date differs on a form", cut_time:"cut time?"};   // non-blocking notes on a roll
 async function loadFolding(){
   var probonly = $("#fold-probonly") && $("#fold-probonly").checked;
   var sum={counts:{},total_m:0,by_quality:[]}, data={rolls:[]};
@@ -1744,11 +1745,12 @@ async function loadFolding(){
     tile("📏 Metres", num(Math.round(sum.total_m||0)), "pieces logged");
   var rows=(data.rolls||[]).map(function(r){
     var flags=(r.flags||[]).map(function(f){return '<span class="tag '+(r.folder_flags.indexOf(f)>=0?'mid':'low')+'" style="font-size:10px">'+esc(FOLD_LABELS[f]||f)+'</span>';}).join(" ");
+    var info=(r.info||[]).map(function(f){return '<span class="tag" style="font-size:10px;opacity:.7">'+esc(FOLD_INFO[f]||f)+'</span>';}).join(" ");
     var diff=r.diff_m, dc=(diff!=null&&Math.abs(diff)>2)?'style="color:var(--amber)"':"";
     var st=r.status==="accepted"?'<span class="tag ok">accepted</span>':(r.status==="pending"?'<span class="tag mid">pending</span>':'<span class="tag low">needs you</span>');
     return '<tr class="fr edrow" data-roll="'+esc(r.roll_id)+'"><td>'+esc(r.loom)+'</td><td class="muted">'+esc(r.cut_date)+(r.cut_time?' '+esc(r.cut_time):'')+'</td>'+
       '<td>'+esc(r.quality||"—")+'</td><td class="num">'+num(r.forms_total_m)+'</td><td class="num">'+num(r.erp_total_m)+'</td>'+
-      '<td class="num" '+dc+'>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</td><td class="num muted">'+num(r.scoreboard_m)+'</td><td>'+st+' '+flags+'</td></tr>';
+      '<td class="num" '+dc+'>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</td><td class="num muted">'+num(r.scoreboard_m)+'</td><td>'+st+' '+flags+' '+info+'</td></tr>';
   }).join("");
   $("#fold-body").innerHTML = (data.rolls||[]).length
     ? '<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>Cut</th><th>Quality</th><th>Forms m</th><th>ERP m</th><th>Diff</th><th>Scb m</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>'

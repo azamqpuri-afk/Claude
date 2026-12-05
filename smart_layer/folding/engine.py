@@ -66,7 +66,7 @@ def refresh(con, cfg, as_of=None):
                  r["bwidth_expected"], ",".join(r["sides_present"]), ",".join(r.get("sides_missing") or []),
                  r["forms_total_m"], r["erp_total_m"], r["erp_date"], r["scoreboard_m"],
                  json.dumps({"flags": r["flags"], "folder": r["folder_flags"], "owner": r["owner_flags"],
-                             "action": act}), r["status"], _now(), _now()))
+                             "info": r.get("info") or [], "action": act}), r["status"], _now(), _now()))
             for p in r["pieces"]:
                 con.execute("INSERT INTO folding_pieces (roll_id, loom, cut_date, side, quality, seq, length_m, "
                             "grade, rejected, source, photo_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -109,6 +109,7 @@ def _roll_rows(con, where="", params=()):
             d["flags"] = fj.get("flags") or []
             d["folder_flags"] = fj.get("folder") or []
             d["owner_flags"] = fj.get("owner") or []
+            d["info"] = fj.get("info") or []
             d["action"] = fj.get("action")
             d["diff_m"] = (round(d["forms_total_m"] - d["erp_total_m"], 1)
                            if d["forms_total_m"] is not None and d["erp_total_m"] is not None else None)
@@ -132,7 +133,7 @@ def rolls_view(con, cfg, as_of=None, audience="owner", loom=None, days=None):
         rows = [r for r in rows if r["folder_flags"] and (r.get("action") or {}).get("action") not in ("accept", "dispute")]
     rows.sort(key=lambda r: (str(r["cut_date"]), r["loom"], str(r["cut_time"] or "")), reverse=True)
     return {"date": (as_of or date.today()).isoformat(), "rolls": rows, "count": len(rows),
-            "flag_labels": FLAG_LABELS}
+            "flag_labels": FLAG_LABELS, "info_labels": INFO_LABELS}
 
 
 def _stale_folder(r, as_of):
@@ -202,3 +203,6 @@ FLAG_LABELS = {
     "no_erp": "no ERP entry yet", "no_forms": "ERP roll, no forms", "sides_missing": "a side form missing",
     "dispute": "folder dispute",
 }
+
+# non-blocking annotations shown on a roll (never a review item): a form's date differed, or a cut time looks swapped.
+INFO_LABELS = {"date_differs": "date differs on a form", "cut_time": "cut time?"}
