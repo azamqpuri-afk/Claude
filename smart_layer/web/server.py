@@ -55,6 +55,7 @@ class App:
         self.production_users = set(str(u) for u in ((cfg["folding"].get("users") or [])
                                                      + (cfg["dashboard"].get("production_users") or [])))
         self.production_token = str(cfg["folding"].get("token") or "")
+        self.accountant_users = set(str(u) for u in ((cfg["stock_count"] or {}).get("accountant_users") or []))
         self.sessions = {}
         self.lock = threading.Lock()
         self._syncing = False
@@ -890,6 +891,26 @@ class App:
         finally:
             con.close()
 
+    def _stock_call(self, fn, *a):
+        from . import stockcount
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return getattr(stockcount, fn)(con, self.cfg, *a)
+        finally:
+            con.close()
+
+    def stock_counts(self):
+        return self._stock_call("list_counts")
+
+    def stock_count(self, cid):
+        return self._stock_call("get_count", cid)
+
+    def closing_stock(self, month=None):
+        return self._stock_call("closing", month)
+
+    def stock_prefill(self):
+        return {"body": self._stock_call("prefill")}
+
     def weft_check_report(self):
         return self._weft_call("weft_issue_report", None)
 
@@ -1132,6 +1153,7 @@ def get_response(app, path, query, check_licence=True):
                 "/api/looms/efficiency", "/api/looms/days", "/api/looms/list",
                 "/api/looms/ledger", "/api/looms/ledger-all", "/api/looms/monthcheck", "/api/looms/weftcheck",
                 "/api/looms/weftmonthly", "/api/looms/prodverify",
+                "/api/stock-counts", "/api/stock-count", "/api/closing-stock",
                 "/api/scoreboard", "/api/scoreboard/trend", "/api/scoreboard/live", "/api/sensor/episode",
                 "/api/weaving/sized-beams", "/api/weft",
                 "/api/purchasing", "/api/purchasing/item",
@@ -1275,6 +1297,25 @@ def get_response(app, path, query, check_licence=True):
             return 200, app.weft_check(), "application/json", {}
         if path == "/api/looms/weftmonthly":             # 0.24: per-family month-by-month surplus vs contract (both bases)
             return 200, app.weft_monthly(), "application/json", {}
+        if path == "/api/stock-counts":                  # 0.24: list the stock-count vouchers
+            return 200, app.stock_counts(), "application/json", {}
+        if path == "/api/stock-count":                   # 0.24: one voucher (id), or a fresh prefill (new=1)
+            if params.get("new") == "1":
+                return 200, app.stock_prefill(), "application/json", {}
+            try:
+                cid = int(params.get("id", "0"))
+            except ValueError:
+                return 400, {"error": "id must be a number"}, "application/json", {}
+            d = app.stock_count(cid)
+            return (200, d, "application/json", {}) if d else (404, {"error": "unknown count"}, "application/json", {})
+        if path == "/api/closing-stock":                 # 0.24: the Closing view (latest approved count vs system)
+            fmt = params.get("fmt", "json")
+            if fmt in ("pdf", "csv", "xlsx", "excel"):
+                from datetime import date as _date
+                mo = params.get("month")
+                rep = app._stock_call("closing_report", (_date.fromisoformat(mo + "-01") if mo else None))
+                return _report_body(app, rep, "closing-stock", date.today().isoformat(), fmt, cell)
+            return 200, app.closing_stock(params.get("month") or None), "application/json", {}
         if path == "/api/looms/prodverify":              # 0.24: each ERP production roll verified vs forms + scoreboard
             try:
                 pday = date.fromisoformat(params["date"]) if params.get("date") else None
@@ -1438,6 +1479,8 @@ def handler(app):
                     return "floor"
                 if user in app.production_users:
                     return "production"
+                if user in app.accountant_users:                  # 0.24: the accountant who does the stock count
+                    return "accountant"
                 return "full"
             return "full" if not app.password else None
 
@@ -1539,6 +1582,33 @@ def handler(app):
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action":   # 0.24: the folder posts only his actions
                 return self._send(403, {"error": "folding screen only"})
+            _STOCK_WRITE = ("/api/stock-count/create", "/api/stock-count/save", "/api/stock-count/submit")
+            if role == "accountant" and self.path not in _STOCK_WRITE:   # 0.24: the accountant only writes stock counts
+                return self._send(403, {"error": "stock count only"})
+            if self.path in _STOCK_WRITE + ("/api/stock-count/decide",):   # 0.24: stock-count voucher lifecycle
+                from .. import licence
+                if not licence.status(app.cfg).allowed:
+                    return self._send(403, {"error": "Licence: " + licence.status(app.cfg).message})
+                try:
+                    n = min(int(self.headers.get("Content-Length", 0)), 2000000)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    who = str(body.get("who", "")).strip()[:60]
+                    cid = body.get("id")
+                    if self.path == "/api/stock-count/create":
+                        return self._send(200, app._stock_call("new_count", body.get("count_date") or None,
+                                                               str(body.get("counter", ""))[:60], str(body.get("note", ""))[:500]))
+                    if self.path == "/api/stock-count/save":
+                        return self._send(200, app._stock_call("save_count", cid, body.get("body") or {},
+                                                               body.get("counter"), body.get("note")))
+                    if self.path == "/api/stock-count/submit":
+                        return self._send(200, app._stock_call("submit_count", cid))
+                    if self.path == "/api/stock-count/decide":
+                        if role != "full":                        # only the owner (full login) approves / rejects
+                            return self._send(403, {"error": "only the owner can approve or reject"})
+                        return self._send(200, app._stock_call("decide_count", cid, bool(body.get("approve")),
+                                                               who, str(body.get("reason", ""))[:500]))
+                except Exception as e:
+                    return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path == "/api/folding/action":           # 0.24: owner / folder action on a roll
                 try:
                     n = min(int(self.headers.get("Content-Length", 0)), 20000)

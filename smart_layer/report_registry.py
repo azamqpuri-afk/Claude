@@ -33,6 +33,11 @@ def _weft_check(con, cfg, day=None):        # 0.24: weft-issue check (rolling wi
     return weft_issue.weft_issue_report(con, cfg, day)
 
 
+def _closing_stock(con, cfg, day=None):     # 0.24: physical stock count vs system stock (the month `day` falls in)
+    from .web import stockcount
+    return stockcount.closing_report(con, cfg, day)
+
+
 REPORTS = {
     "stock":        (stock.stock_status,            "Store: stock status (out / low / in stock)", False),
     "zero":         (stock.new_zero,                "Store: items newly at zero", False),
@@ -60,6 +65,7 @@ REPORTS = {
     "folding-pieces": (_folding_pieces,              "Folding: piece log", False),
     "month-check":  (_month_check,                  "Weaving: month-end closing check (ERP vs scoreboard)", False),
     "weft-check":   (_weft_check,                   "Yarn: weft-issue check (issued vs scoreboard plan)", False),
+    "closing-stock": (_closing_stock,                "Closing: physical stock count vs system (fabric + yarn)", False),
     "weft-consumption": (sizing.weft_consumption,    "Yarn: weft consumption vs issued", False),
     "cost-metre":   (finance.cost_per_metre,        "Finance: cost per metre (with / without sizing)", False),
     "contracts":    (contracts.contract_progress,   "Weaving: contract progress", False),

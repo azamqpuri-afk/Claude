@@ -217,6 +217,12 @@ def create(con):
     con.execute("CREATE INDEX IF NOT EXISTS ix_gate_checks_k ON gate_checks (direction, ge_no)")
     con.execute("CREATE TABLE IF NOT EXISTS gate_actions "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, check_id TEXT, action TEXT, detail TEXT)")
+    # 0.24 Stock count: the accountant's physical fabric + yarn count vouchers, compared with the ERP's system stock.
+    # Draft -> submitted -> approved/rejected. The body (fabric-by-quality grades + yarn-by-count lines, each with the
+    # system figure captured at the count date and the typed physical figure) is a JSON blob. Never written to the ERP.
+    con.execute("CREATE TABLE IF NOT EXISTS stock_counts "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, count_date TEXT, counter TEXT, note TEXT, status TEXT, "
+                " body_json TEXT, reason TEXT, decided_by TEXT, decided_at TEXT, created_at TEXT, updated_at TEXT)")
     con.commit()
 
 

@@ -522,6 +522,7 @@
     <button data-tab="yf">Yarn &amp; Fabric</button>
     <button data-tab="gate">Gate Passes</button>
     <button data-tab="edits" id="tab-edits" style="display:none">Edits</button>
+    <button data-tab="closing" id="tab-closing">Closing</button>
     <button data-tab="reports">Reports</button>
     <button data-tab="payroll">Payroll</button>
   </nav>
@@ -809,6 +810,23 @@
     <div class="tools" id="pay-tools"></div>
     <div id="pay-out"></div>
     <div class="rep-sum" id="pay-msg"></div>
+  </section>
+
+  <!-- CLOSING: physical stock count (fabric + yarn) vs system stock -->
+  <section class="pane" data-pane="closing" hidden>
+    <div class="subtabs" id="cl-sub" style="margin-bottom:12px"><button data-cl="close" aria-selected="true">Closing</button><button data-cl="counts">Stock counts</button></div>
+    <div id="cl-closeview">
+      <div class="tools" style="flex-wrap:wrap"><label class="fld">Month <input type="month" id="cl-month"></label>
+        <span class="spacer" style="flex:1"></span>
+        <a class="btn ghost" id="cl-pdf">⤓ PDF</a><a class="btn ghost" id="cl-xlsx">⤓ Excel</a></div>
+      <div class="grid g4" id="cl-tiles" style="margin:10px 0 14px"></div>
+      <div id="cl-body"><p class="muted">Loading…</p></div>
+    </div>
+    <div id="cl-countsview" hidden>
+      <div class="tools"><button class="btn" id="cl-new">+ New stock count</button><span class="spacer" style="flex:1"></span><span class="count" id="cl-counts-note"></span></div>
+      <div id="cl-counts-body"><p class="muted">Loading…</p></div>
+      <div id="cl-voucher"></div>
+    </div>
   </section>
 
   <!-- GATE PASSES -->
@@ -3487,6 +3505,104 @@ async function loadSavedFiles(){
 $("#rf-refresh").onclick=loadSavedFiles;
 
 /* ---------- tabs ---------- */
+/* ---------- 0.24 Closing: physical stock count vs system stock ---------- */
+var clInit=false, clCur=null;
+function initClosing(){
+  if(STATIC_DATA){ $("#cl-body").innerHTML='<p class="muted">Open from the mill server for the stock count.</p>'; return; }
+  if(!clInit){ clInit=true;
+    $("#cl-sub").querySelectorAll("button").forEach(function(b){ b.onclick=function(){ clSetView(b.dataset.cl); }; });
+    if(!$("#cl-month").value){ var n=new Date(); $("#cl-month").value=n.getFullYear()+"-"+String(n.getMonth()+1).padStart(2,"0"); }
+    $("#cl-month").onchange=loadClosing;
+    $("#cl-pdf").onclick=function(){ location.href="api/closing-stock?fmt=pdf&month="+$("#cl-month").value; };
+    $("#cl-xlsx").onclick=function(){ location.href="api/closing-stock?fmt=xlsx&month="+$("#cl-month").value; };
+    $("#cl-new").onclick=clNewCount;
+  }
+  loadClosing(); loadCounts();
+}
+function clSetView(v){ $("#cl-sub").querySelectorAll("button").forEach(function(b){ b.setAttribute("aria-selected", b.dataset.cl===v); }); $("#cl-closeview").hidden=v!=="close"; $("#cl-countsview").hidden=v!=="counts"; }
+function clBadge(s){ var m={draft:'<span class="tag">draft</span>',submitted:'<span class="tag mid">submitted</span>',approved:'<span class="tag ok">approved</span>',rejected:'<span class="tag low">rejected</span>'}; return m[s]||esc(s); }
+function clPost(path,body,cb){ fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(cb).catch(function(){ cb({error:"failed"}); }); }
+async function loadClosing(){
+  $("#cl-body").innerHTML='<p class="muted">Loading…</p>';
+  try{
+    var j=await (await fetch("api/closing-stock?month="+$("#cl-month").value)).json();
+    $("#cl-tiles").innerHTML=
+      tile("📋 Count", j.count?dshort(j.count.count_date):"—", j.count?("by "+esc(j.count.counter||"")):"no approved count this month")+
+      tile("⚠ Over "+j.tol_pct+"%", num(j.flagged||0), "variances flagged", (j.flagged>0?"accent":""))+
+      tile("🧵 Fabric", num((j.fabric||[]).length), "qualities counted")+
+      tile("🧶 Yarn", num((j.yarn||[]).length), "counts/brands");
+    var fr=(j.fabric||[]).map(function(r){ return clRow(r.quality,"Fabric",r.system_m,r.physical_m,r.var_m,r.var_pct,r.over); }).join("");
+    var yr=(j.yarn||[]).map(function(r){ return clRow((r.count+" "+(r.brand||"")).trim(),"Yarn",r.system_kg,r.physical_kg,r.var_kg,r.var_pct,r.over); }).join("");
+    var tbl=((j.fabric||[]).length||(j.yarn||[]).length)
+      ? `<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Item</th><th>System</th><th>Physical</th><th>Variance</th><th>Var %</th></tr></thead><tbody>${fr}${yr}</tbody></table></div></div>`
+      : `<p class="cnote">No approved stock count in ${esc(j.month)}. Create and approve one under “Stock counts”.</p>`;
+    var hist=(j.history||[]).length?`<div class="card" style="margin-top:12px"><div class="hd"><h3>Approved counts</h3></div><div class="tscroll"><table class="edtbl"><thead><tr><th>Month</th><th>Counted</th></tr></thead><tbody>${j.history.map(function(h){return `<tr class="clhrow" data-m="${esc(h.month)}" style="cursor:pointer"><td>${esc(h.month)}</td><td class="muted">${esc(dshort(h.count_date))}</td></tr>`;}).join("")}</tbody></table></div></div>`:"";
+    $("#cl-body").innerHTML=tbl+hist;
+    $("#cl-body").querySelectorAll(".clhrow").forEach(function(tr){ tr.onclick=function(){ $("#cl-month").value=tr.dataset.m; loadClosing(); }; });
+  }catch(e){ $("#cl-body").innerHTML='<p class="muted">Could not load.</p>'; }
+}
+function clRow(item,kind,sys,phys,v,pct,over){ var c=over?'style="color:var(--red)"':""; return `<tr><td>${esc(item)} <span class="muted" style="font-size:10px">${kind}</span></td><td class="num">${sys==null?"—":num(sys)}</td><td class="num">${phys==null?"—":num(phys)}</td><td class="num" ${c}>${v==null?"—":((v>=0?"+":"")+num(v))}</td><td class="num" ${c}>${pct==null?"—":pct+"%"}</td></tr>`; }
+async function loadCounts(){
+  try{
+    var j=await (await fetch("api/stock-counts")).json();
+    $("#cl-counts-note").textContent=(j.counts||[]).length+" voucher(s)";
+    $("#cl-counts-body").innerHTML=(j.counts||[]).length
+      ? `<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Date</th><th>Counter</th><th>Status</th></tr></thead><tbody>${j.counts.map(function(c){return `<tr class="clvrow" data-id="${c.id}" style="cursor:pointer"><td>${esc(dshort(c.count_date))}</td><td>${esc(c.counter||"")}</td><td>${clBadge(c.status)}</td></tr>`;}).join("")}</tbody></table></div></div>`
+      : '<p class="cnote">No stock counts yet. Tap “New stock count”.</p>';
+    $("#cl-counts-body").querySelectorAll(".clvrow").forEach(function(tr){ tr.onclick=function(){ openVoucher(Number(tr.dataset.id)); }; });
+  }catch(e){ $("#cl-counts-body").innerHTML='<p class="muted">Could not load.</p>'; }
+}
+function clNewCount(){
+  var cd=prompt("Count date (YYYY-MM-DD):", new Date().toISOString().slice(0,10)); if(!cd) return;
+  var who=prompt("Counter's name:","")||"";
+  clPost("api/stock-count/create",{count_date:cd,counter:who,note:""},function(j){ if(j&&j.id){ loadCounts(); openVoucher(j.id); } });
+}
+async function openVoucher(id){ try{ clCur=await (await fetch("api/stock-count?id="+id)).json(); }catch(e){ return; } renderVoucher(); $("#cl-voucher").scrollIntoView({behavior:"smooth",block:"nearest"}); }
+function clVar(){
+  var c=clCur, bag=c.bag_kg||45.36;
+  (c.body.fabric||[]).forEach(function(r){ var ph=r.physical||{}; var any=["fresh_m","b_m","c_m","cp_m"].some(function(k){return ph[k]!=null&&ph[k]!=="";});
+    r.physical_total_m=any?["fresh_m","b_m","c_m","cp_m"].reduce(function(s,k){return s+(Number(ph[k])||0);},0):null;
+    var sys=(r.system||{}).total_m; r.var_m=(r.physical_total_m!=null&&sys!=null)?Math.round(r.physical_total_m-sys):null;
+    r.var_pct=(r.var_m!=null&&sys)?Math.round(1000*r.var_m/sys)/10:null; });
+  (c.body.yarn||[]).forEach(function(r){ var ph=r.physical||{}; var cpb=r.cone_pbag;
+    if((ph.bags==null||ph.bags==="")&&(ph.loose_cones==null||ph.loose_cones==="")){ r.physical_kg=null; }
+    else { var cones=(Number(ph.bags)||0)*(cpb||0)+(Number(ph.loose_cones)||0); r.physical_kg=cpb?Math.round(cones*bag/cpb):null; }
+    var sys=(r.system||{}).kg; r.var_kg=(r.physical_kg!=null&&sys!=null)?Math.round(r.physical_kg-sys):null;
+    r.var_pct=(r.var_kg!=null&&sys)?Math.round(1000*r.var_kg/sys)/10:null; });
+}
+function renderVoucher(){
+  var c=clCur; if(!c){ $("#cl-voucher").innerHTML=""; return; }
+  clVar();
+  var ed=(c.status==="draft"||c.status==="rejected");
+  var fab=(c.body.fabric||[]).map(function(r,i){ var s=r.system||{};
+    var inp=function(g){ return ed?`<input type="number" class="gi cf" data-i="${i}" data-g="${g}" value="${r.physical[g]==null?"":r.physical[g]}" style="width:66px">`:(r.physical[g]==null?"—":num(r.physical[g])); };
+    return `<tr><td>${esc(r.quality)}</td><td class="num muted">${num(s.total_m)}</td><td class="num">${inp("fresh_m")}</td><td class="num">${inp("b_m")}</td><td class="num">${inp("c_m")}</td><td class="num">${inp("cp_m")}</td><td class="num cvf" data-i="${i}">${r.var_m==null?"—":((r.var_m>=0?"+":"")+num(r.var_m)+(r.var_pct==null?"":" ("+r.var_pct+"%)"))}</td></tr>`;
+  }).join("");
+  var yn=(c.body.yarn||[]).map(function(r,i){ var s=r.system||{};
+    var ib=ed?`<input type="number" class="gi cyb" data-i="${i}" value="${r.physical.bags==null?"":r.physical.bags}" style="width:56px">`:(r.physical.bags==null?"—":r.physical.bags);
+    var ic=ed?`<input type="number" class="gi cyc" data-i="${i}" value="${r.physical.loose_cones==null?"":r.physical.loose_cones}" style="width:56px">`:(r.physical.loose_cones==null?"—":r.physical.loose_cones);
+    return `<tr><td>${esc(r.count)} ${esc(r.brand||"")} <span class="muted" style="font-size:10px">${r.cone_pbag?r.cone_pbag+"/bag":""}</span></td><td class="num muted">${s.kg==null?"—":num(s.kg)}</td><td class="num">${ib}</td><td class="num">${ic}</td><td class="num cvy" data-i="${i}">${r.var_kg==null?"—":((r.var_kg>=0?"+":"")+num(r.var_kg)+(r.var_pct==null?"":" ("+r.var_pct+"%)"))}</td></tr>`;
+  }).join("");
+  var acts= ed?`<button class="btn" id="cv-save">Save draft</button> <button class="btn" id="cv-submit">Submit for approval</button>`
+    :(c.status==="submitted"?`<button class="btn ok" id="cv-approve">Approve</button> <button class="btn warn" id="cv-reject">Reject</button> <span class="muted" style="font-size:12px">only the owner can decide</span>`:"");
+  var rej=(c.status==="rejected"&&c.reason)?`<div class="rep-sum" style="color:var(--amber)">Rejected: ${esc(c.reason)}</div>`:"";
+  $("#cl-voucher").innerHTML=`<div class="card" style="margin-top:14px"><div class="hd"><h3>Stock count — ${esc(dshort(c.count_date))}</h3><span class="count">${clBadge(c.status)} · ${esc(c.counter||"")}</span></div><div class="pad">`+rej+
+    `<h4>Fabric — metres by quality</h4><div class="tscroll"><table class="edtbl"><thead><tr><th>Quality</th><th>System</th><th>Fresh A</th><th>B</th><th>C</th><th>CP</th><th>Variance</th></tr></thead><tbody>${fab||'<tr><td colspan="7" class="muted">no fabric stock</td></tr>'}</tbody></table></div>`+
+    `<h4 style="margin-top:12px">Yarn — bags + loose cones → kg</h4><div class="tscroll"><table class="edtbl"><thead><tr><th>Count / brand</th><th>System kg</th><th>Bags</th><th>Loose cones</th><th>Variance kg</th></tr></thead><tbody>${yn||'<tr><td colspan="5" class="muted">no yarn stock</td></tr>'}</tbody></table></div>`+
+    `<div class="acts" style="margin-top:12px">${acts} <span class="msg" id="cv-msg"></span></div></div></div>`;
+  bindVoucher();
+}
+function bindVoucher(){
+  var c=clCur;
+  $("#cl-voucher").querySelectorAll(".cf").forEach(function(inp){ inp.oninput=function(){ var r=c.body.fabric[inp.dataset.i]; r.physical[inp.dataset.g]=inp.value===""?null:Number(inp.value); clVar(); var td=$("#cl-voucher").querySelector(`.cvf[data-i="${inp.dataset.i}"]`); if(td) td.textContent=r.var_m==null?"—":((r.var_m>=0?"+":"")+num(r.var_m)+(r.var_pct==null?"":" ("+r.var_pct+"%)")); }; });
+  $("#cl-voucher").querySelectorAll(".cyb,.cyc").forEach(function(inp){ inp.oninput=function(){ var r=c.body.yarn[inp.dataset.i]; if(inp.classList.contains("cyb")) r.physical.bags=inp.value===""?null:Number(inp.value); else r.physical.loose_cones=inp.value===""?null:Number(inp.value); clVar(); var td=$("#cl-voucher").querySelector(`.cvy[data-i="${inp.dataset.i}"]`); if(td) td.textContent=r.var_kg==null?"—":((r.var_kg>=0?"+":"")+num(r.var_kg)+(r.var_pct==null?"":" ("+r.var_pct+"%)")); }; });
+  var save=function(cb){ clPost("api/stock-count/save",{id:c.id,body:c.body},function(j){ if(j&&j.id){ clCur=j; cb&&cb(); } else $("#cv-msg").textContent=(j&&j.error)||"Could not save."; }); };
+  var sv=$("#cv-save"); if(sv) sv.onclick=function(){ save(function(){ renderVoucher(); loadCounts(); $("#cv-msg").textContent="Saved."; }); };
+  var sb=$("#cv-submit"); if(sb) sb.onclick=function(){ save(function(){ clPost("api/stock-count/submit",{id:c.id},function(j){ if(j&&j.id){ clCur=j; renderVoucher(); loadCounts(); } }); }); };
+  var ap=$("#cv-approve"); if(ap) ap.onclick=function(){ clPost("api/stock-count/decide",{id:c.id,approve:true,who:"",reason:""},function(j){ if(j&&j.id){ clCur=j; renderVoucher(); loadCounts(); loadClosing(); } else $("#cv-msg").textContent=(j&&j.error)||"Could not approve."; }); };
+  var rj=$("#cv-reject"); if(rj) rj.onclick=function(){ var why=prompt("Reason for rejecting:","")||""; clPost("api/stock-count/decide",{id:c.id,approve:false,who:"",reason:why},function(j){ if(j&&j.id){ clCur=j; renderVoucher(); loadCounts(); } else $("#cv-msg").textContent=(j&&j.error)||"Could not reject."; }); };
+}
+
 var curTab="overview";
 var loaded={};
 function setTab(name){
@@ -3506,6 +3622,7 @@ function setTab(name){
     if(name==="weaving") wvInit();                 // item AR: wire the ERP|Scoreboard|Compare toggle on first open
     if(name==="purchasing") initPur();
     if(name==="edits") initEdits();
+    if(name==="closing") initClosing();
     if(name==="reports"){ initReports().then(()=>{ if($("#rep-name").value) loadReportNamed($("#rep-name").value); loadSavedFiles(); }); }
   }
   applyFilter();

@@ -114,6 +114,12 @@ DEFAULTS = {
         "factory_counts": {},                     # the mill's own issue limit, e.g. { "54" = 53, "34" = 33.5 }
         "contract_margin_override": {},           # per-contract margin count (doubled yarn), e.g. { "67" = 18 }
         "cones_per_bag": {}},                     # cones per bag per count/family, e.g. { "54" = 40, "34" = 24 } (for bags+cones)
+    "stock_count": {                              # 0.24: physical stock count (fabric + yarn) vs the ERP's system stock
+        "enabled": True,
+        "tol_pct": 1.0,                           # flag a variance above this % (of the system figure) once approved
+        "accountant_users": [],                   # basic-auth logins that may create / submit counts (role = accountant)
+        "bag_kg": 45.36,                          # a bag's weight, for converting bags + loose cones to kg
+        "cones_per_bag": {}},                     # fallback cones-per-bag per yarn count for bags+loose cones -> kg
     "sensor": {                                   # loom sensor duplicate-timings (sensor-swap) check - needs loom_stops
         "tol_seconds": 2,                         # two looms "twin" if they stop AND restart within this many seconds
         "gap_minutes": 20,                        # twin stops of one pair no more than this apart are one episode

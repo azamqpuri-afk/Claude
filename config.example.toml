@@ -377,6 +377,17 @@ bag_kg = 45.36                 # bag weight, for showing kg as bags + cones
 # "54" = 40
 # "34" = 24
 
+[stock_count]
+# 0.24 Physical stock count (Closing tab). The ACCOUNTANT counts FABRIC (by quality, grades as columns) and YARN
+# (by count/brand, as bags + loose cones) on his own login; the sheet is pre-filled with the ERP system stock so the
+# variance shows live. Draft -> Submit -> the OWNER approves/rejects. Nothing is written to the ERP; variances above
+# tol_pct are flagged in Needs attention once approved.
+enabled = true
+tol_pct = 1.0                  # flag a variance above this % of the system figure
+bag_kg = 45.36                 # bag weight, for converting bags + loose cones to kg
+# accountant_users = ["accounts"]   # basic-auth logins that may create / submit counts (owner still approves)
+# [stock_count.cones_per_bag]  # fallback cones-per-bag per yarn count (yarn_stock carries its own cone_pbag)
+
 [edits]
 # ERP edit history -> the Edits tab. Needs the optional change-history entities (erp_change_events,
 # erp_change_values) mapped - a small layer the ERP can be made to write (e.g. Oracle triggers into a locked

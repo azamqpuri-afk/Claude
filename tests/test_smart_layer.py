@@ -3450,6 +3450,62 @@ def test_v0240_weft_check_report():
     assert rep.title == "Weft-issue check" and "Plan@factory" in rep.columns
 
 
+def test_v0240_stock_count():
+    # the accountant's physical fabric + yarn count vs the ERP system stock: draft -> submit -> approve, with variance
+    from smart_layer.web import stockcount
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO fabric_stock (contract_no, quality, fresh_m, b_m, c_m, cp_m, meters) VALUES (?,?,?,?,?,?,?)",
+                    [("70", "76x66 PC", 1000, 50, 20, 10, 1080), ("75", "50x42 CTN", 500, 0, 0, 0, 500)])
+    con.executemany("INSERT INTO yarn_stock (section, count, brand, cone_pbag, qty_cones) VALUES ('weft',?,?,?,?)",
+                    [("54/1 CTN", "NISHAT", 40, 400), ("34/1 PC", "GTM", 24, 240)])
+    con.commit()
+    cfg = {"stock_count": dict(config.DEFAULTS["stock_count"])}
+    c = stockcount.new_count(con, cfg, "2026-12-08", "Accountant", "month end")
+    assert c["status"] == "draft" and len(c["body"]["fabric"]) == 2 and len(c["body"]["yarn"]) == 2
+    body = c["body"]
+    fab = next(r for r in body["fabric"] if r["quality"] == "76x66 PC")
+    fab["physical"] = {"fresh_m": 1000, "b_m": 40, "c_m": 20, "cp_m": 0}        # 1060 vs 1080 -> -20
+    yn = next(r for r in body["yarn"] if r["count"] == "54/1 CTN")
+    yn["physical"] = {"bags": 9, "loose_cones": 30}                            # 390 cones vs 400
+    stockcount.save_count(con, cfg, c["id"], body)
+    stockcount.submit_count(con, cfg, c["id"])
+    d = stockcount.decide_count(con, cfg, c["id"], True, "Owner", "")
+    assert d["status"] == "approved"
+    f = next(r for r in d["body"]["fabric"] if r["quality"] == "76x66 PC")
+    assert f["system"]["total_m"] == 1080 and f["physical_total_m"] == 1060 and f["var_m"] == -20
+    y = next(r for r in d["body"]["yarn"] if r["count"] == "54/1 CTN")
+    assert y["system"]["kg"] == round(400 * 45.36 / 40) and y["physical_kg"] == round(390 * 45.36 / 40)
+    cl = stockcount.closing(con, cfg, "2026-12")
+    assert cl["count"]["id"] == c["id"] and cl["fabric"] and cl["yarn"]
+    # a draft cannot be edited once approved
+    assert stockcount.save_count(con, cfg, c["id"], body).get("ok") is False
+
+
+def test_v0240_stock_count_audit():
+    from smart_layer.web import stockcount
+    from smart_layer.audit import stockcount as sc_audit
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO fabric_stock (contract_no, quality, fresh_m, meters) VALUES ('70','Q',1000,1000)")
+    con.commit()
+    cfg = {"stock_count": {**config.DEFAULTS["stock_count"], "tol_pct": 1.0}}
+    c = stockcount.new_count(con, cfg, "2026-12-08", "A", "")
+    c["body"]["fabric"][0]["physical"] = {"fresh_m": 900}        # 900 vs 1000 = -10% -> over tol
+    stockcount.save_count(con, cfg, c["id"], c["body"])
+    stockcount.submit_count(con, cfg, c["id"])
+    stockcount.decide_count(con, cfg, c["id"], True, "Owner", "")
+
+    class FakeAudit:
+        def __init__(s):
+            s.con, s.cfg, s.findings = con, cfg, []
+        def q(s, sql, *p):
+            return s.con.execute(sql, p).fetchall()
+        def add(s, sev, section, key, title, detail="", meta=None):
+            s.findings.append((sev, section, key))
+    a = FakeAudit()
+    sc_audit.run(a)
+    assert any(k.startswith("stockcount-") for (_s, _sec, k) in a.findings)
+
+
 # ------------------------------------------------------------------- 0.24 Gate
 
 def _gate_cfg(**over):
