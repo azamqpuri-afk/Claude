@@ -3413,6 +3413,34 @@ def test_v0240_weft_check():
     assert {x["family"]: x for x in d2["families"]}["mehak"]["incomplete"]
 
 
+def test_v0240_production_verify():
+    # every ERP production roll gets a status vs the forms + scoreboard: verified / estimate / missing / off
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
+                    [("L04", "LOOM # 4"), ("L05", "LOOM # 5"), ("L07", "LOOM # 7"), ("L08", "LOOM # 8")])
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, sr_no) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-05", "4", "A", 100, 1, 1), ("2026-12-05", "4", "B", 100, 1, 2),    # 200, form 200 -> ✓
+                     ("2026-12-05", "5", "A", 150, 1, 1), ("2026-12-05", "5", "B", 150, 1, 2),    # 300, form 250 -> ❌
+                     ("2026-12-05", "7", "A", 75, 1, 1), ("2026-12-05", "7", "B", 75, 1, 2),      # 150, no form -> ⚠
+                     ("2026-12-05", "8", "A", 100, 3, 1), ("2026-12-05", "8", "B", 100, 3, 2)])   # 200, 1 side est -> ◐
+
+    def rd(h, loom, side, tot):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, forms_total_m, "
+                    "pieces_json, ok) VALUES (?,0,?,'2026-12-05','2:00 PM',?,?,?,1)",
+                    (h, loom, side, tot, json.dumps([{"length": str(tot)}])))
+    rd("a", 4, "", 200); rd("b", 5, "", 250)
+    rd("c", 8, "P.S", 67); rd("d", 8, "TK", 66)          # R.S missing, present sides agree -> estimated
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[4, 5, 7, 8])
+    d = verify.production_status(con, cfg, date(2026, 12, 5))
+    st = {r["loom_no"]: r["status"] for r in d["rows"]}
+    assert st[4] == "verified" and st[5] == "off" and st[7] == "missing" and st[8] == "estimate"
+    assert d["counts"] == {"verified": 1, "estimate": 1, "missing": 1, "off": 1}
+    assert d["off_looms"] == [5] and d["missing_looms"] == [7]
+    assert "❌" in verify.summary_line(d) and "loom 5" in verify.summary_line(d)
+
+
 def test_v0240_weft_check_report():
     from smart_layer.textile import weft_issue
     con = store.open_store(":memory:")

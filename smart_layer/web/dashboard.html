@@ -699,6 +699,7 @@
 
     <!-- 0.24 Folding: the Rolls view — folded rolls loom-wise, reconciled vs the ERP + scoreboard -->
     <div id="wv-foldview" hidden>
+      <div id="fold-verify"></div>
       <div class="grid g4" id="fold-tiles" style="margin-bottom:14px"></div>
       <div class="tools" style="margin:0 0 10px"><label><input type="checkbox" id="fold-probonly"> Only rolls that need a look</label>
         <span class="spacer" style="flex:1"></span><a class="btn ghost" href="api/report?name=folding-rolls&fmt=pdf">⤓ PDF</a>
@@ -1750,7 +1751,7 @@ function wvSetView(v){
   if(v==="scb") initScb();                            // lazy-load the live scoreboard
   if(v==="cmp" && !STATIC_DATA) loadScbCompare();     // the merged Compare view
   if(v==="live") startLiveFloor(); else stopLiveFloor();   // 0.23.0: beam-balance grid with its own 5-min refresh
-  if(v==="fold" && !STATIC_DATA) loadFolding();       // 0.24: the Folding rolls view
+  if(v==="fold" && !STATIC_DATA){ loadFolding(); loadProdVerify(); }   // 0.24: Folding rolls + ERP production check
   if(v==="month" && !STATIC_DATA) loadMonthCheck();   // 0.24: month-end closing check
   if(v==="ledger" && !STATIC_DATA) loadLedger();      // 0.24: loom ledger
   if(v==="weft" && !STATIC_DATA) loadWeftCheck();     // 0.24: weft-issue check
@@ -3025,6 +3026,21 @@ async function loadMonthCheck(){
   }catch(e){ $("#mc-body").innerHTML='<p class="muted">Could not load.</p>'; }
 }
 function openLedgerFor(code,from,to){ pendingLedger={code:code,from:from,to:to}; wvSetView("ledger"); }
+
+async function loadProdVerify(){
+  var el=$("#fold-verify"); if(!el) return;
+  try{
+    var j=await (await fetch("api/looms/prodverify")).json();
+    if(!j.total){ el.innerHTML=""; return; }
+    var c=j.counts||{};
+    var bad=(j.off_looms||[]).concat(j.missing_looms||[]);
+    var chips=`<span class="tag ok">${c.verified||0} ✓</span> <span class="tag mid">${c.estimate||0} ◐ est.</span> <span class="tag mid">${c.missing||0} ⚠ missing</span> <span class="tag ${c.off?'low':''}">${c.off||0} ❌ off</span>`;
+    var badtxt=bad.length?` · <a id="pv-open" style="cursor:pointer;text-decoration:underline">looms ${bad.map(esc).join(", ")}</a>`:"";
+    el.innerHTML=`<div class="card" style="margin:0 0 12px"><div class="pad" style="padding:10px 14px">`+
+      `<b>ERP production ${esc(dshort(j.date))}</b> — ${j.total} roll(s) checked vs forms + scoreboard: ${chips}${badtxt}</div></div>`;
+    var o=$("#pv-open"); if(o) o.onclick=function(){ var first=(j.rows||[]).find(function(r){return r.status==='off'||r.status==='missing';}); if(first) openLedgerFor(String(first.loom_no), j.date, j.date); };
+  }catch(e){ el.innerHTML=""; }
+}
 
 async function loadWeftCheck(){
   $("#wc-body").innerHTML='<p class="muted">Loading…</p>';

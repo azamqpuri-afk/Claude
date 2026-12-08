@@ -882,6 +882,14 @@ class App:
     def weft_monthly(self):
         return self._weft_call("weft_monthly", None)
 
+    def production_verify(self, day=None):
+        from ..folding import verify
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return verify.production_status(con, self.cfg, day)
+        finally:
+            con.close()
+
     def weft_check_report(self):
         return self._weft_call("weft_issue_report", None)
 
@@ -1123,7 +1131,7 @@ def get_response(app, path, query, check_licence=True):
                 "/api/edits", "/api/edits/detail",
                 "/api/looms/efficiency", "/api/looms/days", "/api/looms/list",
                 "/api/looms/ledger", "/api/looms/ledger-all", "/api/looms/monthcheck", "/api/looms/weftcheck",
-                "/api/looms/weftmonthly",
+                "/api/looms/weftmonthly", "/api/looms/prodverify",
                 "/api/scoreboard", "/api/scoreboard/trend", "/api/scoreboard/live", "/api/sensor/episode",
                 "/api/weaving/sized-beams", "/api/weft",
                 "/api/purchasing", "/api/purchasing/item",
@@ -1267,6 +1275,12 @@ def get_response(app, path, query, check_licence=True):
             return 200, app.weft_check(), "application/json", {}
         if path == "/api/looms/weftmonthly":             # 0.24: per-family month-by-month surplus vs contract (both bases)
             return 200, app.weft_monthly(), "application/json", {}
+        if path == "/api/looms/prodverify":              # 0.24: each ERP production roll verified vs forms + scoreboard
+            try:
+                pday = date.fromisoformat(params["date"]) if params.get("date") else None
+            except ValueError:
+                return 400, {"error": "date must be YYYY-MM-DD"}, "application/json", {}
+            return 200, app.production_verify(pday), "application/json", {}
         if path == "/api/looms/monthcheck":              # 0.24: month-end closing check per loom, ERP vs scoreboard
             month = params.get("month") or None
             fmt = params.get("fmt", "json")
