@@ -1263,8 +1263,8 @@ function render(){
     tile("⚙️ Efficiency", (k.eff!=null?k.eff+"%":"–"), "today") +
     tile("📦 Fabric in stock", num(yf.fabric_m)+' <span class="cur">m</span>', "<b>"+num(yf.fabric_lots)+"</b> lots · tap for qualities", "", "", "fabric") +
     tile("🧶 Yarn in godown", num(yf.yarn_hand_bags)+' <span class="cur">bags</span>', "<b>"+num(yf.yarn_hand_cones)+" cones</b> loose · "+num(yf.yarn_counts)+" counts", "", "", "yarn") +
-    ((D.gully&&(D.gully.yarns||D.gully.pending_kg||D.gully.in_stock_kg))
-      ? tile("♻️ Gully book", num(D.gully.pending_kg)+' <span class="cur">kg</span>', num(D.gully.in_stock_kg)+" kg rewound in stock · tap to open", (D.gully.pending_kg>0?"accent":""), "", "gully")
+    ((D.gully&&(D.gully.yarns||D.gully.unaccounted_kg||D.gully.rewound_kg))
+      ? tile("♻️ Gully book", num(D.gully.unaccounted_kg)+' <span class="cur">kg</span>', num(D.gully.rewound_kg)+" kg rewound · tap to open", (D.gully.unaccounted_kg>0?"accent":""), "", "gully")
       : "") +
     (D.folding
       ? tile("📒 Folding", num(D.folding.need), "roll(s) need you · "+num(D.folding.rolls)+" today · tap to open", (D.folding.need>0?"accent":""), "", "folding")
@@ -2351,43 +2351,43 @@ async function renderGullyBook(){
   gbData=book;
   var t=book.totals||{};
   var tiles=`<div class="grid g4" style="margin-bottom:14px">`+
-    tile("♻️ Received (net)", num(t.received)+' <span class="cur">kg</span>', "gully net of the empty cones")+
+    tile("♻️ Net gully", num(t.net)+' <span class="cur">kg</span>', "gully net of the empty cones")+
     tile("↩ Rewound", num(t.rewound)+' <span class="cur">kg</span>', "owner-recovered yarn")+
-    tile("📦 In stock", num(t.in_stock)+' <span class="cur">kg</span>', "rewound − used")+
-    tile("⏳ Pending to rewind", num(t.pending)+' <span class="cur">kg</span>', "net − rewound", (t.pending>0?"accent":""))+
+    tile("🗑 Rewind waste", num(t.waste)+' <span class="cur">kg</span>', "owner-entered waste")+
+    tile("❓ Unaccounted", num(t.unaccounted)+' <span class="cur">kg</span>', "net − rewound − waste", (t.unaccounted>0?"accent":""))+
     `</div>`;
-  // per-yarn roll-up
+  // per-yarn roll-up (set-wise)
   var yrows=(book.yarns||[]).map(y=>`<tr><td style="white-space:nowrap">${esc(y.yarn)}</td>`+
-    `<td><span class="tag ${y.route==='sizing'?'mid':''}">${esc(y.route)}</span></td>`+
-    `<td class="num">${num(y.received_kg)}</td><td class="num">${num(y.rewound_kg)}</td>`+
-    `<td class="num">${num(y.used_kg)}</td><td class="num"><b>${num(y.in_stock_kg)}</b></td>`+
-    `<td class="num">${num(y.pending_kg)}</td><td class="num">${y.loss_pct==null?"—":y.loss_pct+"%"}</td></tr>`).join("");
+    `<td class="num">${num(y.net_kg)}</td><td class="num">${num(y.rewound_kg)}</td>`+
+    `<td class="num">${num(y.waste_kg)}</td><td class="num"><b>${num(y.unaccounted_kg)}</b></td>`+
+    `<td class="num">${y.waste_pct==null?"—":y.waste_pct+"%"}</td><td class="num">${num(y.sets)}</td></tr>`).join("");
   var yCard=`<div class="card" style="margin:0 0 14px"><div class="hd"><h3>Per yarn</h3><span class="count">as of ${book.date?dshort(book.date):""}${book.start?` · from ${dshort(book.start)}`:""}</span></div><div class="tscroll">`+
-    ((book.yarns||[]).length? `<table class="edtbl"><thead><tr><th>Yarn</th><th>Route</th><th>Received kg</th><th>Rewound kg</th><th>Used kg</th><th>In stock kg</th><th>Pending kg</th><th>Loss %</th></tr></thead><tbody>${yrows}</tbody></table>`
+    ((book.yarns||[]).length? `<table class="edtbl"><thead><tr><th>Yarn</th><th>Net gully kg</th><th>Rewound kg</th><th>Waste kg</th><th>Unaccounted kg</th><th>Waste %</th><th>Sets</th></tr></thead><tbody>${yrows}</tbody></table>`
       : '<p class="cnote">No sized sets in range. Set the start date in config, or sync.</p>')+`</div></div>`;
-  // the book, one row per set, expandable for the dated rewound / weft entries + Done
+  // the book, one row per set, expandable for the dated rewound / rewind-waste entries + Done
   var srows=(book.rows||[]).map(r=>{
     var sno=esc(String(r.set_no));
     var main=`<tr class="gbr" data-set="${sno}"><td><button class="btn ghost gb-exp" data-set="${sno}" style="padding:2px 7px">▸</button></td>`+
       `<td class="muted">${r.set_date?dshort(r.set_date):""}</td><td style="white-space:nowrap">${sno}</td>`+
-      `<td>${esc(r.yarn||"—")} <span class="tag ${r.route==='sizing'?'mid':''}" style="font-size:10px">${esc(r.route)}</span></td>`+
+      `<td>${esc(r.yarn||"—")}</td>`+
       `<td class="num"><b>${num(r.net_kg)}</b></td><td class="num">${num(r.rewound_kg)}</td>`+
-      `<td class="num">${num(r.pending_kg)}</td>`+
+      `<td class="num">${num(r.waste_kg)}</td>`+
+      `<td class="num">${num(r.unaccounted_kg)}</td>`+
       `<td style="text-align:center"><input type="checkbox" class="gb-done" data-set="${sno}" ${r.done?"checked":""}></td>`+
-      `<td class="num">${r.loss_kg==null?"—":num(r.loss_kg)}</td></tr>`;
-    var chips=(scope,entries)=>entries.map(e=>`<span class="gchip">${num(e.kg)} kg${e.on?` · ${dshort(e.on)}`:""}${e.loom?` · L${e.loom}`:""} <a class="gb-void" data-set="${sno}" data-seq="${esc(e.seq)}" data-scope="${scope}" title="remove">✕</a></span>`).join(" ")||'<span class="muted" style="font-size:12px">none yet</span>';
+      `<td class="num">${r.waste_pct==null?"—":r.waste_pct+"%"}</td></tr>`;
+    var chips=(scope,entries)=>entries.map(e=>`<span class="gchip">${num(e.kg)} kg${e.on?` · ${dshort(e.on)}`:""} <a class="gb-void" data-set="${sno}" data-seq="${esc(e.seq)}" data-scope="${scope}" title="remove">✕</a></span>`).join(" ")||'<span class="muted" style="font-size:12px">none yet</span>';
     var rwadd=`<div class="gadd">rewound <input type="number" min="0" step="1" class="gi gb-kg" data-set="${sno}" placeholder="kg" style="width:72px"> on <input type="date" class="gi gb-on" data-set="${sno}"> <button class="btn gb-add" data-set="${sno}">Add</button></div>`;
-    var wfadd=r.route==='weft'?`<div class="gadd" style="margin-top:6px">used as weft <input type="number" min="0" step="1" class="gi gw-kg" data-set="${sno}" placeholder="kg" style="width:72px"> on <input type="date" class="gi gw-on" data-set="${sno}"> loom <input type="number" min="0" step="1" class="gi gw-loom" data-set="${sno}" placeholder="#" style="width:56px"> <button class="btn gb-wadd" data-set="${sno}">Add</button></div>`:"";
-    var det=`<tr class="gbd" data-set="${sno}" style="display:none"><td colspan="9" style="background:var(--field)"><div style="padding:8px 4px">`+
+    var wsadd=`<div class="gadd" style="margin-top:6px">rewind waste <input type="number" min="0" step="1" class="gi gs-kg" data-set="${sno}" placeholder="kg" style="width:72px"> on <input type="date" class="gi gs-on" data-set="${sno}"> <button class="btn gb-sadd" data-set="${sno}">Add</button></div>`;
+    var det=`<tr class="gbd" data-set="${sno}" style="display:none"><td colspan="10" style="background:var(--field)"><div style="padding:8px 4px">`+
       `<div><b>Rewound entries</b> &nbsp; ${chips('rw',r.rewound_entries||[])}</div>${rwadd}`+
-      (r.route==='weft'?`<div style="margin-top:8px"><b>Weft used</b> &nbsp; ${chips('weft',r.weft_entries||[])}</div>${wfadd}`:"")+
-      `<div class="muted" style="font-size:11px;margin-top:6px">Gully ${num(r.slip_kg)} kg${r.gate_kg!=null?` · gate ${num(r.gate_kg)} kg`:""} · ${num(r.cones)} cones · tubes ${num(r.tube_kg)} kg · net ${num(r.net_kg)} kg. Pending = net − rewound; loss shows once Done.</div>`+
+      `<div style="margin-top:8px"><b>Rewind waste</b> &nbsp; ${chips('waste',r.waste_entries||[])}</div>${wsadd}`+
+      `<div class="muted" style="font-size:11px;margin-top:6px">Gully ${num(r.slip_kg)} kg${r.gate_kg!=null?` · gate ${num(r.gate_kg)} kg`:""} · ${num(r.cones)} cones · tubes ${num(r.tube_kg)} kg · net ${num(r.net_kg)} kg. Unaccounted = net − rewound − waste.</div>`+
       `</div></td></tr>`;
     return main+det;
   }).join("");
   var bookCard=`<div class="card" style="margin:0 0 14px"><div class="hd"><h3>Gully Book · per set</h3><span class="count">${(book.rows||[]).length} set(s)</span></div>`+
-    `<div class="tools" style="margin:0 0 8px"><label class="fld">Your name <input id="gb-who" placeholder="who" style="min-width:100px"></label><span class="muted" style="font-size:12px">Open a set (▸) to log the yarn you rewound, with its date. Tick Done when the set is fully rewound.</span></div><div class="tscroll">`+
-    ((book.rows||[]).length? `<table class="edtbl"><thead><tr><th></th><th>Date</th><th>Set</th><th>Yarn</th><th>Net gully kg</th><th>Rewound kg</th><th>Pending kg</th><th>Done</th><th>Loss kg</th></tr></thead><tbody>${srows}</tbody></table>`
+    `<div class="tools" style="margin:0 0 8px"><label class="fld">Your name <input id="gb-who" placeholder="who" style="min-width:100px"></label><span class="muted" style="font-size:12px">Open a set (▸) to log the yarn you rewound and any rewind waste, with dates. Tick Done when the set is finished.</span></div><div class="tscroll">`+
+    ((book.rows||[]).length? `<table class="edtbl"><thead><tr><th></th><th>Date</th><th>Set</th><th>Yarn</th><th>Net gully kg</th><th>Rewound kg</th><th>Waste kg</th><th>Unaccounted kg</th><th>Done</th><th>Waste %</th></tr></thead><tbody>${srows}</tbody></table>`
       : '<p class="cnote">No sized sets in range.</p>')+`</div></div>`;
   // yarn-ledger data quality (optional, from the old check): lines whose weight is missing or implausible
   var qrows=(qual.rows||[]).map(r=>`<tr class="ed-del"><td class="muted">${r.date?dshort(r.date):""}</td><td>${esc(r.gatepass_no||r.doc_no||"")}</td>`+
@@ -2401,8 +2401,8 @@ async function renderGullyBook(){
   $("#gl-body").querySelectorAll(".gb-exp").forEach(b=>b.onclick=()=>{ var d=$("#gl-body").querySelector(`.gbd[data-set="${CSS.escape(b.dataset.set)}"]`); if(d){ var open=d.style.display==="none"; d.style.display=open?"table-row":"none"; b.textContent=open?"▾":"▸"; } });
   $("#gl-body").querySelectorAll(".gb-done").forEach(cb=>cb.onchange=()=>gullyPost("api/gully/done",{set_no:cb.dataset.set,done:cb.checked?1:0,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }));
   $("#gl-body").querySelectorAll(".gb-add").forEach(b=>b.onclick=()=>{ var s=b.dataset.set, kg=$("#gl-body").querySelector(`.gb-kg[data-set="${CSS.escape(s)}"]`).value, on=$("#gl-body").querySelector(`.gb-on[data-set="${CSS.escape(s)}"]`).value; if(kg==="") return; gullyPost("api/gully/rewound",{set_no:s,seq:String(Date.now()),kg:Number(kg),on:on||null,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
-  $("#gl-body").querySelectorAll(".gb-wadd").forEach(b=>b.onclick=()=>{ var s=b.dataset.set, kg=$("#gl-body").querySelector(`.gw-kg[data-set="${CSS.escape(s)}"]`).value, on=$("#gl-body").querySelector(`.gw-on[data-set="${CSS.escape(s)}"]`).value, lm=$("#gl-body").querySelector(`.gw-loom[data-set="${CSS.escape(s)}"]`).value; if(kg==="") return; gullyPost("api/gully/weft",{set_no:s,seq:String(Date.now()),kg:Number(kg),on:on||null,loom:(lm===""?null:Number(lm)),who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
-  $("#gl-body").querySelectorAll(".gb-void").forEach(a=>a.onclick=()=>{ var scope=a.dataset.scope==='weft'?"weft":"rewound"; gullyPost("api/gully/"+scope,{set_no:a.dataset.set,seq:a.dataset.seq,void:1,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
+  $("#gl-body").querySelectorAll(".gb-sadd").forEach(b=>b.onclick=()=>{ var s=b.dataset.set, kg=$("#gl-body").querySelector(`.gs-kg[data-set="${CSS.escape(s)}"]`).value, on=$("#gl-body").querySelector(`.gs-on[data-set="${CSS.escape(s)}"]`).value; if(kg==="") return; gullyPost("api/gully/waste",{set_no:s,seq:String(Date.now()),kg:Number(kg),on:on||null,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
+  $("#gl-body").querySelectorAll(".gb-void").forEach(a=>a.onclick=()=>{ var scope=a.dataset.scope==='waste'?"waste":"rewound"; gullyPost("api/gully/"+scope,{set_no:a.dataset.set,seq:a.dataset.seq,void:1,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
 }
 
 async function loadSetYield(){

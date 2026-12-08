@@ -498,10 +498,10 @@ def _gully_summary(con, cfg, as_of):
     try:
         book = gully.gully_book(con, cfg, as_of)
     except Exception:
-        return {"pending_kg": 0, "in_stock_kg": 0, "received_kg": 0, "yarns": 0}
+        return {"net_kg": 0, "rewound_kg": 0, "waste_kg": 0, "unaccounted_kg": 0, "yarns": 0}
     t = book.get("totals", {})
-    return {"pending_kg": t.get("pending", 0), "in_stock_kg": t.get("in_stock", 0),
-            "received_kg": t.get("received", 0), "yarns": len(book.get("yarns", []))}
+    return {"net_kg": t.get("net", 0), "rewound_kg": t.get("rewound", 0), "waste_kg": t.get("waste", 0),
+            "unaccounted_kg": t.get("unaccounted", 0), "yarns": len(book.get("yarns", []))}
 
 
 def _edits_installed(con):

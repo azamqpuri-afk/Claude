@@ -1630,7 +1630,7 @@ def handler(app):
                     return self._send(200 if res.get("ok") else 400, res)
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
-            if self.path in ("/api/gully/set", "/api/gully/line", "/api/gully/rewound", "/api/gully/weft",
+            if self.path in ("/api/gully/set", "/api/gully/line", "/api/gully/rewound", "/api/gully/waste",
                              "/api/gully/done"):   # Gully Book owner inputs (kept only in Smart Layer)
                 from .. import licence
                 if not licence.status(app.cfg).allowed:
@@ -1646,7 +1646,7 @@ def handler(app):
                         return self._send(200, app.save_gully_line(str(body.get("line_id", ""))[:120], body.get("rewound"), who))
                     if self.path == "/api/gully/done":
                         return self._send(200, app.save_gully_done(sno, body.get("done"), who))
-                    scope = "gully_rw" if self.path == "/api/gully/rewound" else "gully_weft"
+                    scope = "gully_rw" if self.path == "/api/gully/rewound" else "gully_waste"
                     return self._send(200, app._save_gully_entry(scope, sno, str(body.get("seq", ""))[:40],
                                                                  body.get("kg"), body.get("on"),
                                                                  body.get("loom"), body.get("void"), who))

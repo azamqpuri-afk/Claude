@@ -2578,41 +2578,43 @@ def test_v0170_gully_net_of_tubes_and_balance(env):
 
 
 def test_v0230_gully_book(env):
-    # 0.23.0 Feature B: the Gully Book - per-set net gully, owner rewound, Done, loss, pending, per-yarn roll-up.
+    # Gully Book (0.24 set-wise): per-set net gully, owner rewound + rewind waste (dated, summed), Done, unaccounted
+    # = net − rewound − waste, waste %, and a per-yarn roll-up.
     cfg, con = env
     from smart_layer import manual
     from smart_layer.textile import gully
     saved = cfg.data.get("gully", {})
-    cfg.data["gully"] = {**config.DEFAULTS["gully"], "reuse_to": {"default": "weft"}, "cone_weight_kg": 0.060}
+    cfg.data["gully"] = {**config.DEFAULTS["gully"], "cone_weight_kg": 0.060}
     try:
         book = gully.gully_book(con, cfg, END)
         assert book["rows"] and book["yarns"]
         row = next(r for r in book["rows"] if r["net_kg"] > 0)
         sno = str(row["set_no"])
-        assert row["pending_kg"] == pytest.approx(row["net_kg"], abs=0.1)   # nothing rewound yet -> all pending
-        assert row["rewound_kg"] == 0 and row["done"] is False and row["loss_kg"] is None
-        # owner enters two dated rewound lots for the set -> summed; pending drops; loss shows once Done
+        assert row["unaccounted_kg"] == pytest.approx(row["net_kg"], abs=0.1)   # nothing entered yet -> all unaccounted
+        assert row["rewound_kg"] == 0 and row["waste_kg"] == 0 and row["done"] is False
+        # owner enters two dated rewound lots + a rewind-waste entry -> summed; unaccounted drops; waste % shows
         manual.set_value(con, "gully_rw", f"{sno}|a", "kg", 10, "t")
         manual.set_value(con, "gully_rw", f"{sno}|a", "on", date(2026, 9, 1).toordinal(), "t")
         manual.set_value(con, "gully_rw", f"{sno}|b", "kg", 5, "t")
+        manual.set_value(con, "gully_waste", f"{sno}|w", "kg", 3, "t")
         b2 = gully.gully_book(con, cfg, END)
         r2 = next(r for r in b2["rows"] if str(r["set_no"]) == sno)
         assert r2["rewound_kg"] == pytest.approx(15, abs=0.01) and len(r2["rewound_entries"]) == 2
-        assert r2["pending_kg"] == pytest.approx(max(0.0, row["net_kg"] - 15), abs=0.1)
-        assert r2["loss_kg"] is None                                        # not Done yet
+        assert r2["waste_kg"] == pytest.approx(3, abs=0.01) and len(r2["waste_entries"]) == 1
+        assert r2["unaccounted_kg"] == pytest.approx(row["net_kg"] - 18, abs=0.1)
+        assert r2["waste_pct"] == pytest.approx(round(100.0 * 3 / row["net_kg"], 1), abs=0.1)
+        # Done tick stored and read back
         manual.set_value(con, "gully_set", sno, "done", 1, "t")
         r3 = next(r for r in gully.gully_book(con, cfg, END)["rows"] if str(r["set_no"]) == sno)
-        assert r3["done"] is True and r3["loss_kg"] == pytest.approx(row["net_kg"] - 15, abs=0.1)
+        assert r3["done"] is True
         # a voided rewound entry stops counting
         manual.set_value(con, "gully_rw", f"{sno}|b", "void", 1, "t")
         r4 = next(r for r in gully.gully_book(con, cfg, END)["rows"] if str(r["set_no"]) == sno)
         assert r4["rewound_kg"] == pytest.approx(10, abs=0.01)
-        # per-yarn roll-up: received/rewound/pending/in-stock present; weft "used" from owner weft entries
+        # per-yarn roll-up: net / rewound / waste / unaccounted present
         y = next(d for d in b2["yarns"] if gully._norm(d["yarn"]) == gully._norm(row["yarn"]))
-        assert y["received_kg"] > 0 and y["route"] == "weft"
-        manual.set_value(con, "gully_weft", f"{sno}|w", "kg", 4, "t")
-        yb = next(d for d in gully.gully_book(con, cfg, END)["yarns"] if gully._norm(d["yarn"]) == gully._norm(row["yarn"]))
-        assert yb["used_kg"] >= 4 and yb["in_stock_kg"] == yb["rewound_kg"] - yb["used_kg"]
+        assert y["net_kg"] > 0 and y["rewound_kg"] >= 15 and y["waste_kg"] >= 3
+        assert y["unaccounted_kg"] == pytest.approx(y["net_kg"] - y["rewound_kg"] - y["waste_kg"], abs=1.0)
     finally:
         cfg.data["gully"] = saved
 

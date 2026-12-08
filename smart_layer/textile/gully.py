@@ -375,28 +375,16 @@ def _ledger(con, scope):
 
 
 def gully_book(con, cfg, as_of=None):
-    """One row per sized set from [gully].start_date: the gully the sizer returned (net of the empty cones), the
-    owner's rewound yarn (dated entries summed), a Done tick, the rewind loss (once Done) and what is still pending
-    to rewind. Rolled up per yarn to received / rewound / used / in stock / pending / loss %."""
+    """One row per sized set from [gully].start_date, tracked SET-WISE: the gully the sizer returned (net of the empty
+    cones), the owner's rewound yarn and rewind waste (each dated entries summed), a Done tick, what is unaccounted
+    (net - rewound - waste) and the waste %. Rolled up per yarn. Owner figures live only in Smart Layer."""
     as_of = as_of or date.today()
     gcfg = cfg["gully"]
     start = _start_date(gcfg)
     sets = gully_sets(con, cfg, as_of)                       # per-set gross/net/cones/yarn (net = gully less tubes)
     rw = _ledger(con, "gully_rw")                            # owner rewound kg per set (dated)
-    wf = _ledger(con, "gully_weft")                          # owner weft usage per set (dated, optional loom)
+    ws = _ledger(con, "gully_waste")                         # owner rewind waste kg per set (dated)
     done_m = manual.latest(con, "gully_set", "done")         # {set_no: {"done": 1/0}}
-
-    # "Used" for a sizing-route yarn: the rewound lots the ERP shows re-sent to sizing (reuse the auto-match), per
-    # yarn, only on/after the start date. Weft-route "used" is the owner's weft entries (attributed to the set's yarn).
-    sizing_used = {}
-    for line in rewind_lines(con, cfg, as_of):
-        if line["kind"] != "to_sizing" or not line["rewound"]:
-            continue
-        d = _as_date(line["date"])
-        if start and d and d < start:
-            continue
-        y = _norm(line["yarn"])
-        sizing_used[y] = sizing_used.get(y, 0.0) + line["kg"]
 
     rows = []
     for r in sets["rows"]:
@@ -405,49 +393,40 @@ def gully_book(con, cfg, as_of=None):
             continue
         sno, y = str(r["set_no"]), r["yarn"]
         net = r["net_kg"]
-        rwl, wfl = rw.get(sno, []), wf.get(sno, [])
+        rwl, wsl = rw.get(sno, []), ws.get(sno, [])
         rewound = round(sum(e["kg"] for e in rwl), 1)
-        weft_used = round(sum(e["kg"] for e in wfl), 1)
+        waste = round(sum(e["kg"] for e in wsl), 1)
         done = bool(float((done_m.get(sno, {}) or {}).get("done") or 0))
-        pending = round(max(0.0, net - rewound), 1)
-        loss = round(net - rewound, 1) if done else None    # rewind loss is only meaningful once the set is Done
+        unaccounted = round(net - rewound - waste, 1)
+        waste_pct = round(100.0 * waste / net, 1) if net else None
         rows.append({"set_no": r["set_no"], "set_date": r["set_date"], "contract": r["contract"], "yarn": y,
                      "route": route_for(gcfg, y), "slip_kg": r["slip_kg"], "gate_kg": r["gate_kg"],
                      "cones": r["cones"], "tube_kg": r["tube_kg"], "net_kg": net,
                      "rewound_kg": rewound, "rewound_entries": rwl,
-                     "weft_used_kg": weft_used, "weft_entries": wfl,
-                     "done": done, "pending_kg": pending, "loss_kg": loss})
+                     "waste_kg": waste, "waste_entries": wsl,
+                     "done": done, "unaccounted_kg": unaccounted, "waste_pct": waste_pct})
 
-    # per-yarn roll-up
+    # per-yarn roll-up (set-wise totals)
     yt = {}
     for row in rows:
         y = _norm(row["yarn"])
-        d = yt.setdefault(y, {"yarn": row["yarn"] or y, "route": row["route"], "received": 0.0, "rewound": 0.0,
-                              "weft_used": 0.0, "pending": 0.0, "loss": 0.0, "done_net": 0.0, "sets": 0})
-        d["received"] += row["net_kg"]
+        d = yt.setdefault(y, {"yarn": row["yarn"] or y, "net": 0.0, "rewound": 0.0, "waste": 0.0,
+                              "unaccounted": 0.0, "sets": 0})
+        d["net"] += row["net_kg"]
         d["rewound"] += row["rewound_kg"]
-        d["weft_used"] += row["weft_used_kg"]
-        d["pending"] += row["pending_kg"]
+        d["waste"] += row["waste_kg"]
+        d["unaccounted"] += row["unaccounted_kg"]
         d["sets"] += 1
-        if row["done"]:
-            d["loss"] += (row["loss_kg"] or 0)
-            d["done_net"] += row["net_kg"]
     yarns = []
     for y, d in yt.items():
-        route = d["route"]
-        used = sizing_used.get(y, 0.0) if route == "sizing" else d["weft_used"]
-        in_stock = d["rewound"] - used
-        loss_pct = (100.0 * d["loss"] / d["done_net"]) if d["done_net"] else None
-        yarns.append({"yarn": d["yarn"], "route": route, "received_kg": round(d["received"]),
-                      "rewound_kg": round(d["rewound"]), "used_kg": round(used), "in_stock_kg": round(in_stock),
-                      "pending_kg": round(d["pending"]), "sets": d["sets"],
-                      "loss_pct": (round(loss_pct, 1) if loss_pct is not None else None)})
-    yarns.sort(key=lambda d: -d["pending_kg"])
+        yarns.append({"yarn": d["yarn"], "net_kg": round(d["net"]), "rewound_kg": round(d["rewound"]),
+                      "waste_kg": round(d["waste"]), "unaccounted_kg": round(d["unaccounted"]), "sets": d["sets"],
+                      "waste_pct": (round(100.0 * d["waste"] / d["net"], 1) if d["net"] else None)})
+    yarns.sort(key=lambda d: -d["net_kg"])
     rows.sort(key=lambda r: (str(r["set_date"]), str(r["set_no"])))
-    tot = {"received": round(sum(r["net_kg"] for r in rows)), "rewound": round(sum(r["rewound_kg"] for r in rows)),
-           "pending": round(sum(r["pending_kg"] for r in rows)),
-           "in_stock": round(sum(d["in_stock_kg"] for d in yarns)),
-           "used": round(sum(d["used_kg"] for d in yarns))}
+    tot = {"net": round(sum(r["net_kg"] for r in rows)), "rewound": round(sum(r["rewound_kg"] for r in rows)),
+           "waste": round(sum(r["waste_kg"] for r in rows)),
+           "unaccounted": round(sum(r["unaccounted_kg"] for r in rows))}
     return {"date": as_of.isoformat(), "start": (start.isoformat() if start else None),
             "rows": rows, "yarns": yarns, "totals": tot}
 
@@ -607,15 +586,14 @@ def set_yield(con, cfg, as_of=None):
 
 def gully_report(con, cfg, day=None):
     book = gully_book(con, cfg, day)
-    cols = ["Yarn", "Route", "Received kg (net)", "Rewound kg", "Used kg", "In stock kg", "Pending kg", "Loss %"]
-    rows = [[r["yarn"], r["route"], r["received_kg"], r["rewound_kg"], r["used_kg"], r["in_stock_kg"],
-             r["pending_kg"], (r["loss_pct"] if r["loss_pct"] is not None else "")] for r in book["yarns"]]
+    cols = ["Yarn", "Net gully kg", "Rewound kg", "Rewind waste kg", "Unaccounted kg", "Waste %", "Sets"]
+    rows = [[r["yarn"], r["net_kg"], r["rewound_kg"], r["waste_kg"], r["unaccounted_kg"],
+             (r["waste_pct"] if r["waste_pct"] is not None else ""), r["sets"]] for r in book["yarns"]]
     t = book["totals"]
     summary = [f"Gully Book as of {book['date']}" + (f", from {book['start']}." if book["start"] else "."),
-               "Net gully = the sizer's gully weight less the empty cones. Pending = net − rewound; in stock = "
-               "rewound − used (sizing lots re-sent / weft woven).",
-               f"Received {t['received']:,} kg · rewound {t['rewound']:,} kg · in stock {t['in_stock']:,} kg · "
-               f"pending to rewind {t['pending']:,} kg across {len(rows)} yarn(s)."]
+               "Net gully = the sizer's gully weight less the empty cones. Unaccounted = net − rewound − rewind waste.",
+               f"Net {t['net']:,} kg · rewound {t['rewound']:,} kg · waste {t['waste']:,} kg · "
+               f"unaccounted {t['unaccounted']:,} kg across {len(rows)} yarn(s)."]
     return Report("Gully Book", cols, rows, summary)
 
 
