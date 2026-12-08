@@ -192,6 +192,9 @@ ENTITIES = (
          C("warp_count", "REAL", "Warp yarn count (English cotton count, Ne)"),
          C("weft_yarn", "TEXT", "Weft yarn code"),
          C("weft_count", "REAL", "Weft yarn count (Ne)"),
+         C("weft_margin_count", "REAL", "Weft count the yarn WEIGHT is planned at (the count margin / allowance, e.g. a "
+                                        "54s yarn planned at 53); the weft-issue check uses this as the issue limit. Blank = no margin"),
+         C("warp_margin_count", "REAL", "Warp count the warp weight is planned at (the warp count margin), if the ERP records it"),
          C("ordered_meters", "REAL", "Contract quantity in meters"),
          C("rate_per_meter", "REAL", "Conversion / sale rate per meter"),
          C("rate_per_pick", "REAL", "Conversion rate per pick (value per meter = picks per inch x rate per pick)"),
@@ -356,6 +359,20 @@ ENTITIES += (
          C("process", "TEXT", "Live process state (99 = running / no active stop)"),
          C("updated_at", "DATETIME", "When the monitor last updated this row")),
         key=("loom_code",),
+    ),
+    Entity(
+        "loom_styles",
+        "The loom monitor's STYLE table (e.g. Dost RTLSTYLE): one row per style the scoreboard knows, with the picks/"
+        "inch, counts and reed width it plans yarn by. Optional; used by the weft-issue check to turn a loom's style "
+        "(loom_monitor.style) into a weft plan. A snapshot replaced each sync (a dimension, like looms).",
+        (C("style_code", "TEXT", "Style code the monitor tags a loom with (loom_monitor.style)", True),
+         C("description", "TEXT", "Style description, e.g. '76x66/31x36=118\"' (parsed as a fallback for ppi/width)"),
+         C("picks_per_inch", "REAL", "Picks per inch for this style"),
+         C("weft_count", "REAL", "Weft yarn count (Ne) the style weaves"),
+         C("warp_count", "REAL", "Warp yarn count (Ne)"),
+         C("width_in", "REAL", "Reed / fabric width in inches"),
+         C("waste_pct", "REAL", "Waste % the scoreboard plans (optional; the weft-issue check uses the count margin, not waste)")),
+        key=("style_code",),
     ),
     Entity(
         "loom_stops",

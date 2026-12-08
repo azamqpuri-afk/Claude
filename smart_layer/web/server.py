@@ -868,6 +868,20 @@ class App:
     def loom_list(self):
         return self._looms_call("loom_list")
 
+    def _weft_call(self, fn, *a):
+        from ..textile import weft_issue
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return getattr(weft_issue, fn)(con, self.cfg, *a)
+        finally:
+            con.close()
+
+    def weft_check(self):
+        return self._weft_call("weft_issue", None)
+
+    def weft_check_report(self):
+        return self._weft_call("weft_issue_report", None)
+
     def scoreboard_live(self):
         """The live running-shift scoreboard efficiency (reuses the Overview tile source) + the sensor live panel."""
         from . import data as _data, looms
@@ -1105,7 +1119,7 @@ def get_response(app, path, query, check_licence=True):
                 "/api/feed", "/api/feed/production", "/api/fabric/history", "/api/fabric/dispatches", "/api/finance/sales", "/api/finance/banks", "/api/finance/cost", "/api/finance/realcost", "/api/beams/live",
                 "/api/edits", "/api/edits/detail",
                 "/api/looms/efficiency", "/api/looms/days", "/api/looms/list",
-                "/api/looms/ledger", "/api/looms/ledger-all", "/api/looms/monthcheck",
+                "/api/looms/ledger", "/api/looms/ledger-all", "/api/looms/monthcheck", "/api/looms/weftcheck",
                 "/api/scoreboard", "/api/scoreboard/trend", "/api/scoreboard/live", "/api/sensor/episode",
                 "/api/weaving/sized-beams", "/api/weft",
                 "/api/purchasing", "/api/purchasing/item",
@@ -1242,6 +1256,11 @@ def get_response(app, path, query, check_licence=True):
             return 200, app.loom_efficiency(a0, a1, picked), "application/json", {}
         if path == "/api/looms/list":                    # 0.24: the loom dropdown for the ledger (idle looms marked)
             return 200, app.loom_list(), "application/json", {}
+        if path == "/api/looms/weftcheck":               # 0.24: weft issued to looms vs the scoreboard plan (count margin)
+            fmt = params.get("fmt", "json")
+            if fmt in ("pdf", "csv", "xlsx", "excel"):
+                return _report_body(app, app.weft_check_report(), "weft-check", date.today().isoformat(), fmt, cell)
+            return 200, app.weft_check(), "application/json", {}
         if path == "/api/looms/monthcheck":              # 0.24: month-end closing check per loom, ERP vs scoreboard
             month = params.get("month") or None
             fmt = params.get("fmt", "json")

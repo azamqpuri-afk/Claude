@@ -350,6 +350,33 @@ day = 4            # run from this day of the month, for the PREVIOUS month (giv
 tol_pct = 2.0     # flag when the ERP is below the scoreboard by more than this %
 over_pct = 10.0   # INFO (report only) when the ERP is above the scoreboard by more than this %
 
+[weft_check]
+# 0.24 Weft-issue check (Weaving tab + Needs attention). Each day, per weft-yarn family, the weft the ERP issued to
+# the looms over a rolling window is compared with the scoreboard's planned weft weight. The plan is shown at THREE
+# counts - the yarn's actual count, the mill's FACTORY count (the issue limit, tighter than the contract to leave
+# room for rejection) and the contract margin count - computed from the scoreboard metres + style ppi/width, with an
+# ERP-metres plan alongside. ACTION when the issue exceeds the factory-count plan by over a bag; a running surplus /
+# deficit vs the contract allowance is shown in kg and bags+cones. Needs loom_styles + loom_monitor.
+enabled = true
+# start_date = "2026-12-01"    # only raise findings on/after this date; earlier data is context (and the surplus anchor)
+window_days = 7                # rolling window compared each day
+min_excess_kg = 45.36          # one bag; an excess smaller than this is ignored
+bag_kg = 45.36                 # bag weight, for showing kg as bags + cones
+# yarn_alias = { "18" = "6" }  # a yarn booked under one code but really another (counted together)
+# [weft_check.families]        # group weft yarn codes into families (how issues are booked)
+# mehak = ["6", "18"]
+# pc118 = ["109", "125"]
+# [weft_check.actual_counts]   # the yarn's real count, keyed by the ERP count (52/1 CTN is really 54)
+# "52" = 54
+# [weft_check.factory_counts]  # the mill's own issue limit per count / family
+# "54" = 53
+# "34" = 33.5
+# [weft_check.contract_margin_override]   # per-contract margin count for doubled yarn (36/2 -> 18)
+# "67" = 18
+# [weft_check.cones_per_bag]   # cones per bag per count / family, for bags + cones
+# "54" = 40
+# "34" = 24
+
 [edits]
 # ERP edit history -> the Edits tab. Needs the optional change-history entities (erp_change_events,
 # erp_change_values) mapped - a small layer the ERP can be made to write (e.g. Oracle triggers into a locked

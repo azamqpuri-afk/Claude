@@ -100,6 +100,20 @@ DEFAULTS = {
         "day": 4,                                 # run from this day of the month, for the PREVIOUS month (ERP complete by then)
         "tol_pct": 2.0,                           # flag when ERP is BELOW scoreboard by more than this % (owner's rule)
         "over_pct": 10.0},                        # INFO (report only) when ERP is ABOVE scoreboard by more than this % (sensor under-count)
+    "weft_check": {                               # 0.24: weft yarn issued to looms vs the scoreboard's plan, at three counts
+        "enabled": True,                          # needs loom_styles + loom_monitor; no-ops without them
+        "start_date": "",                         # only raise findings on/after this date (ISO); history before it is context only
+        "window_days": 7,                         # rolling window compared each day
+        "min_excess_kg": 45.36,                   # ignore an excess smaller than this (1 bag)
+        "bag_kg": 45.36,                          # weight of one bag, for showing kg as bags + cones
+        "yarn_alias": {},                         # map a booked yarn code to its real one, e.g. { "18" = "6" }
+        "families": {},                           # group weft yarn codes into families, e.g. mehak = ["6","18"], pc118 = ["109","125"]
+        # the plan is shown at THREE counts; the FACTORY count is the issue limit the ACTION uses (tighter than the
+        # contract margin, to leave room for rejection). Maps keyed by the ERP weft count (or family name).
+        "actual_counts": {},                      # the yarn's real count, e.g. { "52" = 54 } (52/1 CTN is really 54)
+        "factory_counts": {},                     # the mill's own issue limit, e.g. { "54" = 53, "34" = 33.5 }
+        "contract_margin_override": {},           # per-contract margin count (doubled yarn), e.g. { "67" = 18 }
+        "cones_per_bag": {}},                     # cones per bag per count/family, e.g. { "54" = 40, "34" = 24 } (for bags+cones)
     "sensor": {                                   # loom sensor duplicate-timings (sensor-swap) check - needs loom_stops
         "tol_seconds": 2,                         # two looms "twin" if they stop AND restart within this many seconds
         "gap_minutes": 20,                        # twin stops of one pair no more than this apart are one episode

@@ -1099,7 +1099,10 @@ def test_server_will_not_open_to_network_without_password(env):
 def test_pilferage_compares_per_party_and_yarn(env):
     """Weft booked to one contract but woven on another contract of the same party and yarn is not excess."""
     cfg, con = env
-    con.execute("""INSERT INTO contracts SELECT 'CON-41B', party_code, party_name, contract_date, quality, ends_per_inch,
+    con.execute("""INSERT INTO contracts (contract_no, party_code, party_name, contract_date, quality, ends_per_inch,
+                   picks_per_inch, width_in, warp_yarn, warp_count, weft_yarn, weft_count, ordered_meters,
+                   rate_per_meter, rate_per_pick, yarn_owner)
+                   SELECT 'CON-41B', party_code, party_name, contract_date, quality, ends_per_inch,
                    picks_per_inch, width_in, warp_yarn, warp_count, weft_yarn, weft_count, 0, rate_per_meter, rate_per_pick, yarn_owner
                    FROM contracts WHERE contract_no = 'CON-41'""")
     con.execute("UPDATE yarn_movements SET contract_no = 'CON-41B' WHERE contract_no = 'CON-41' AND move_type = 'to_looms'")
@@ -3358,6 +3361,51 @@ def test_v0240_ledger_all_and_loom_list():
     lst = looms.loom_list(con, _ledger_cfg())
     assert any(l["code"] == "L06" for l in lst["looms"])
     assert all("idle" in l for l in lst["looms"])
+
+
+def test_v0240_weft_check():
+    # weft issued to looms vs the scoreboard plan at three counts (actual/factory/contract-margin); the FACTORY count
+    # is the issue limit the ACTION uses, with an ERP-metres plan alongside and a running surplus vs the contract.
+    from smart_layer.textile import weft_issue
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L04','LOOM # 4')")
+    con.execute("INSERT INTO loom_styles (style_code, description, picks_per_inch, weft_count, warp_count, width_in) "
+                "VALUES ('4','Mehak',82,54,76,118)")
+    con.execute("INSERT INTO contracts (contract_no, weft_yarn, weft_count, weft_margin_count, picks_per_inch, width_in) "
+                "VALUES ('70','6',52,52.5,82,118)")
+    con.executemany("INSERT INTO loom_production (prod_date, loom_code, shift, meters, contract_no) VALUES (?,?,?,?,'70')",
+                    [("2026-12-05", "L04", "A", 500), ("2026-12-06", "L04", "A", 500)])
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters, style) VALUES (?,?,?,'4')",
+                    [("2026-12-05", "L04", 520), ("2026-12-06", "L04", 520)])
+    con.execute("INSERT INTO yarn_movements (move_date, move_type, yarn_code, kg) VALUES ('2026-12-06','to_looms','6',220)")
+    con.commit()
+    cfg = {"weft_check": {**config.DEFAULTS["weft_check"], "families": {"mehak": ["6", "18"]},
+                          "actual_counts": {"52": 54}, "factory_counts": {"54": 53}, "cones_per_bag": {"mehak": 40},
+                          "start_date": "2026-12-01"}}
+    d = weft_issue.weft_issue(con, cfg, date(2026, 12, 7))
+    f = {x["family"]: x for x in d["families"]}["mehak"]
+    assert f["metres"] == 1040 and f["erp_metres"] == 1000               # both bases
+    assert f["plan_margin_kg"] > f["plan_factory_kg"] >= f["plan_actual_kg"]   # tighter count -> larger plan
+    assert f["plan_factory_erp_kg"] > 0                                  # ERP-basis plan present
+    assert f["issued_kg"] == 220 and f["vs_factory_kg"] == 220 - f["plan_factory_kg"]
+    assert f["over"] and d["flagged"] == 1                               # issued 220 > factory plan + 1 bag
+    assert f["surplus_kg"] == f["plan_margin_kg"] - 220                  # running surplus vs the contract margin
+    assert "6" in f["yarn_codes"]
+
+    # a style with no settings -> the family is "plan incomplete", not an ACTION
+    con.execute("UPDATE loom_monitor SET style = 'ZZ' WHERE loom_code = 'L04'")
+    con.commit()
+    d2 = weft_issue.weft_issue(con, cfg, date(2026, 12, 7))
+    assert {x["family"]: x for x in d2["families"]}["mehak"]["incomplete"]
+
+
+def test_v0240_weft_check_report():
+    from smart_layer.textile import weft_issue
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L04','LOOM # 4')")
+    con.commit()
+    rep = weft_issue.weft_issue_report(con, {"weft_check": dict(config.DEFAULTS["weft_check"])}, date(2026, 12, 7))
+    assert rep.title == "Weft-issue check" and "Plan@factory" in rep.columns
 
 
 # ------------------------------------------------------------------- 0.24 Gate

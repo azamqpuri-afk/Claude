@@ -167,6 +167,8 @@ SELECT TO_CHAR(c.cont_no) AS contract_no, c.party_code AS party_code, a.an AS pa
        c.warp_thread AS ends_per_inch, c.weft_thread AS picks_per_inch, c.width AS width_in,
        TO_CHAR(c.warp_yarn_code) AS warp_yarn, wy.count AS warp_count,
        TO_CHAR(c.weft_yarn_code) AS weft_yarn, fy.count AS weft_count,
+       -- the count the yarn WEIGHT is planned at (the margin), for the weft-issue check (0.24)
+       c.weft_marginal_count AS weft_margin_count, c.warp_marginal_count AS warp_margin_count,
        -- construction, so beams of the same cloth share a learned shrinkage (beam report) and rejection pattern
        c.warp_thread || 'x' || c.weft_thread || ' ' || wy.count || '/' || fy.count || ' ' || c.width AS quality,
        c.cont_qty AS ordered_meters, c.conver_per_meter AS rate_per_meter, 'party' AS yarn_owner
@@ -369,6 +371,17 @@ SELECT PDATE AS read_date, PMACH AS loom_code,
        SUM(PPROD) AS picks,
        MAX(PDELV) AS pieces, MAX(PSTYLEDESC) AS style
 FROM RTLSUM WHERE PDATE >= :since GROUP BY PDATE, PMACH, PSHIFT
+"""
+
+# The scoreboard STYLE table (RTLSTYLE) for the 0.24 weft-issue check: ppi, counts and reed width per style. Keyed by
+# the DESCRIPTION, because loom_monitor.style above is PSTYLEDESC (the description), so the two line up. A dimension
+# (no date window). MS Access / Jet SQL - keep -- comments out. VERIFY the column names on the scoreboard copy.
+[entities.loom_styles]
+source = "scoreboard"
+sql = """
+SELECT STYL_DESC AS style_code, STYL_DESC AS description, STYL_PINCH AS picks_per_inch,
+       STYL_PCOUNT AS weft_count, STYL_ECOUNT AS warp_count, STYL_WIDTH AS width_in, STYL_WASTE AS waste_pct
+FROM RTLSTYLE
 """
 
 # The CURRENT (running) shift, one row per loom, from the OLMS SCREEN table - a live snapshot (no date window),

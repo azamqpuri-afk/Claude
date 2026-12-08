@@ -566,6 +566,7 @@
       <button data-v="fold" aria-selected="false">📒 Folding</button>
       <button data-v="month" aria-selected="false">📅 Month check</button>
       <button data-v="ledger" aria-selected="false">📖 Ledger</button>
+      <button data-v="weft" aria-selected="false">🧵 Weft check</button>
     </div>
 
     <div class="grid g5" id="wv-tiles" style="margin-bottom:16px"></div>
@@ -657,6 +658,16 @@
         <a class="btn ghost" id="mc-pdf">⤓ PDF</a><a class="btn ghost" id="mc-xlsx">⤓ Excel</a></div>
       <div class="grid g4" id="mc-tiles" style="margin:10px 0 14px"></div>
       <div id="mc-body"><p class="muted">Loading…</p></div>
+    </div>
+
+    <!-- 0.24: Weft check — weft issued to looms vs the scoreboard's plan at the count margin -->
+    <div id="wv-weftview" hidden>
+      <div class="tools" style="flex-wrap:wrap"><span class="count" id="wc-note"></span>
+        <span class="spacer" style="flex:1"></span>
+        <a class="btn ghost" href="api/looms/weftcheck?fmt=pdf">⤓ PDF</a>
+        <a class="btn ghost" href="api/looms/weftcheck?fmt=xlsx">⤓ Excel</a></div>
+      <div class="grid g4" id="wc-tiles" style="margin:10px 0 14px"></div>
+      <div id="wc-body"><p class="muted">Loading…</p></div>
     </div>
 
     <!-- 0.24: Loom ledger — day by day, forms vs ERP roll vs scoreboard, to pinpoint a missing roll -->
@@ -1730,7 +1741,8 @@ function wvSetView(v){
   var fv=$("#wv-foldview"); if(fv) fv.hidden = v!=="fold";
   var mv=$("#wv-monthview"); if(mv) mv.hidden = v!=="month";
   var gv=$("#wv-ledgerview"); if(gv) gv.hidden = v!=="ledger";
-  var fr=$("#wv-reports"); if(fr) fr.hidden = (v==="fold"||v==="month"||v==="ledger");
+  var wv=$("#wv-weftview"); if(wv) wv.hidden = v!=="weft";
+  var fr=$("#wv-reports"); if(fr) fr.hidden = (v==="fold"||v==="month"||v==="ledger"||v==="weft");
   wvSrc = (v==="scb") ? "scb" : "erp";               // the floor source follows the toggle
   if(D) renderWeaving();                              // re-render the floor/tiles for the chosen source (D is a module let, not window.D)
   if(v==="scb") initScb();                            // lazy-load the live scoreboard
@@ -1739,6 +1751,7 @@ function wvSetView(v){
   if(v==="fold" && !STATIC_DATA) loadFolding();       // 0.24: the Folding rolls view
   if(v==="month" && !STATIC_DATA) loadMonthCheck();   // 0.24: month-end closing check
   if(v==="ledger" && !STATIC_DATA) loadLedger();      // 0.24: loom ledger
+  if(v==="weft" && !STATIC_DATA) loadWeftCheck();     // 0.24: weft-issue check
   setTimeout(()=>Object.values(charts).forEach(ch=>ch.resize()),40);
 }
 // 0.23.0: Live floor (beam balance + efficiency), the same grid the floor display shows, refreshing on its own timer
@@ -3010,6 +3023,41 @@ async function loadMonthCheck(){
   }catch(e){ $("#mc-body").innerHTML='<p class="muted">Could not load.</p>'; }
 }
 function openLedgerFor(code,from,to){ pendingLedger={code:code,from:from,to:to}; wvSetView("ledger"); }
+
+async function loadWeftCheck(){
+  $("#wc-body").innerHTML='<p class="muted">Loading…</p>';
+  try{
+    var j=await (await fetch("api/looms/weftcheck")).json();
+    $("#wc-note").textContent=(j.from||"")+" → "+(j.to||"")+" · rolling "+(j.window_days||7)+" days (weft issued vs the scoreboard plan at the count margin)";
+    $("#wc-tiles").innerHTML=
+      tile("🧵 Weft families", num((j.families||[]).length), "weft yarns to looms")+
+      tile("⚠ Over plan", num(j.flagged||0), "issued > plan + 1 bag", (j.flagged>0?"accent":""))+
+      tile("ℹ Plan incomplete", num(j.incomplete||0), "a style has no settings")+
+      tile("🧰 One bag", "45.4 kg", "excess ignored below this");
+    var rows=(j.families||[]).map(function(f){
+      var st=f.incomplete?'<span class="tag mid">plan incomplete</span>':(f.over?'<span class="tag low">over</span>':'<span class="tag ok">ok</span>');
+      var vf=f.vs_factory_kg, vfc=vf>0?'style="color:var(--red)"':"";
+      var sc=f.surplus_kg, scc=sc<0?'style="color:var(--red)"':'style="color:var(--green)"';
+      return `<tr class="wcrow" data-f="${esc(f.family)}" style="cursor:pointer"><td>${esc(f.family)}<div class="muted" style="font-size:10px">${esc((f.yarn_codes||[]).join(", "))}</div></td>`+
+        `<td class="num">${num(f.plan_actual_kg)}</td><td class="num"><b>${num(f.plan_factory_kg)}</b></td><td class="num">${num(f.plan_margin_kg)}</td>`+
+        `<td class="num muted">${num(f.plan_factory_erp_kg)}</td>`+
+        `<td class="num">${num(f.issued_kg)}<div class="muted" style="font-size:10px">${esc(f.issued_bags||"")}</div></td>`+
+        `<td class="num" ${vfc}>${vf>0?"+":""}${num(vf)}</td>`+
+        `<td class="num" ${scc}>${sc>=0?"+":""}${num(sc)}<div class="muted" style="font-size:10px">${esc(f.surplus_bags||"")}</div></td>`+
+        `<td>${st}</td></tr>`;
+    }).join("");
+    $("#wc-body").innerHTML=(j.families||[]).length
+      ? `<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Weft family</th><th>Plan@actual</th><th>Plan@factory</th><th>Plan@margin</th><th>Plan@factory<br>(ERP)</th><th>Issued</th><th>vs factory</th><th>vs contract<br>(from ${esc((j.families[0]||{}).surplus_from||"")})</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></div><p class="cnote">Plan at three counts — actual / <b>factory (the issue limit)</b> / contract margin — on the scoreboard metres, plus plan@factory on the ERP's own woven metres. "vs factory" over ${num(j.window_days||7)} days drives the alert; "vs contract" is the running surplus/deficit vs the contract allowance. Tap a family for its looms.</p>`
+      : `<p class="cnote">No weft families to check — needs the scoreboard style table (loom_styles) and weft issues to looms.</p>`;
+    $("#wc-body").querySelectorAll(".wcrow").forEach(function(tr){ tr.onclick=function(){ wcDrill(j, tr.dataset.f); }; });
+  }catch(e){ $("#wc-body").innerHTML='<p class="muted">Could not load.</p>'; }
+}
+function wcDrill(j, famname){
+  var f=(j.families||[]).find(function(x){ return x.family===famname; }); if(!f) return;
+  var rows=(f.looms||[]).map(function(l){ return `<tr><td>${esc(l.loom)}</td><td class="num">${num(l.plan_kg)}</td></tr>`; }).join("");
+  var miss=(f.missing_styles||[]).length?`<p class="cnote">Styles with no settings: ${esc(f.missing_styles.join(", "))}</p>`:"";
+  openDrawer("Weft "+famname+" — looms in the plan", (rows?`<table class="edtbl"><thead><tr><th>Loom</th><th>Plan kg</th></tr></thead><tbody>${rows}</tbody></table>`:'<p class="muted">No looms with a computable plan.</p>')+miss);
+}
 
 var lgBound=false, lgLooms=null, pendingLedger=null;
 var LG=(function(){ try{ return JSON.parse(localStorage.getItem("sl-ledger")||"{}")||{}; }catch(e){ return {}; } })();

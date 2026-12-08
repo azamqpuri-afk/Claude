@@ -28,6 +28,11 @@ def _month_check(con, cfg, day=None):       # 0.24: month-end closing check (the
     return looms.month_check_report(con, cfg, day)
 
 
+def _weft_check(con, cfg, day=None):        # 0.24: weft-issue check (rolling window ending at `day`)
+    from .textile import weft_issue
+    return weft_issue.weft_issue_report(con, cfg, day)
+
+
 REPORTS = {
     "stock":        (stock.stock_status,            "Store: stock status (out / low / in stock)", False),
     "zero":         (stock.new_zero,                "Store: items newly at zero", False),
@@ -54,6 +59,7 @@ REPORTS = {
     "folding-rolls": (_folding_rolls,                "Folding: rolls vs ERP + scoreboard", False),
     "folding-pieces": (_folding_pieces,              "Folding: piece log", False),
     "month-check":  (_month_check,                  "Weaving: month-end closing check (ERP vs scoreboard)", False),
+    "weft-check":   (_weft_check,                   "Yarn: weft-issue check (issued vs scoreboard plan)", False),
     "weft-consumption": (sizing.weft_consumption,    "Yarn: weft consumption vs issued", False),
     "cost-metre":   (finance.cost_per_metre,        "Finance: cost per metre (with / without sizing)", False),
     "contracts":    (contracts.contract_progress,   "Weaving: contract progress", False),
@@ -80,7 +86,7 @@ RANGE = {"unbalanced", "store-expense", "issue-slips", "store-returns", "loom-co
 # item AR-3: the broad section each report belongs to, for grouping it on a tab (e.g. the Weaving tab's reports card).
 # Reports not listed here have section "" and appear only in the full Reports tab. Kept generic - no mill specifics.
 SECTIONS = {
-    "production": "weaving", "value": "weaving", "contracts": "weaving", "month-check": "weaving",
+    "production": "weaving", "value": "weaving", "contracts": "weaving", "month-check": "weaving", "weft-check": "weaving",
     "beams": "beams", "weekly-beams": "beams", "sizers": "beams", "empty-beams": "beams",
     "sizer-ledger": "sizing", "sized-closing": "sizing", "weft-consumption": "sizing",
     "gully": "sizing", "set-yield": "sizing",
