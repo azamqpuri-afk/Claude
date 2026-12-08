@@ -879,6 +879,9 @@ class App:
     def weft_check(self):
         return self._weft_call("weft_issue", None)
 
+    def weft_monthly(self):
+        return self._weft_call("weft_monthly", None)
+
     def weft_check_report(self):
         return self._weft_call("weft_issue_report", None)
 
@@ -1120,6 +1123,7 @@ def get_response(app, path, query, check_licence=True):
                 "/api/edits", "/api/edits/detail",
                 "/api/looms/efficiency", "/api/looms/days", "/api/looms/list",
                 "/api/looms/ledger", "/api/looms/ledger-all", "/api/looms/monthcheck", "/api/looms/weftcheck",
+                "/api/looms/weftmonthly",
                 "/api/scoreboard", "/api/scoreboard/trend", "/api/scoreboard/live", "/api/sensor/episode",
                 "/api/weaving/sized-beams", "/api/weft",
                 "/api/purchasing", "/api/purchasing/item",
@@ -1261,6 +1265,8 @@ def get_response(app, path, query, check_licence=True):
             if fmt in ("pdf", "csv", "xlsx", "excel"):
                 return _report_body(app, app.weft_check_report(), "weft-check", date.today().isoformat(), fmt, cell)
             return 200, app.weft_check(), "application/json", {}
+        if path == "/api/looms/weftmonthly":             # 0.24: per-family month-by-month surplus vs contract (both bases)
+            return 200, app.weft_monthly(), "application/json", {}
         if path == "/api/looms/monthcheck":              # 0.24: month-end closing check per loom, ERP vs scoreboard
             month = params.get("month") or None
             fmt = params.get("fmt", "json")

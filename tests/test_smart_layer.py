@@ -3394,6 +3394,18 @@ def test_v0240_weft_check():
     assert f["surplus_kg"] == f["plan_margin_kg"] - 220                  # running surplus vs the contract margin
     assert "6" in f["yarn_codes"]
 
+    # bags + cones use the issue line's own CONE_PBAG (40) when present
+    con.execute("UPDATE yarn_movements SET bags = 4, cones_per_bag = 40 WHERE yarn_code = '6'")
+    con.commit()
+    d_cpb = weft_issue.weft_issue(con, cfg, date(2026, 12, 7))
+    assert "bag" in {x["family"]: x for x in d_cpb["families"]}["mehak"]["issued_bags"]
+
+    # the month-by-month view returns both bases per family
+    mo = weft_issue.weft_monthly(con, cfg, date(2026, 12, 7))
+    assert mo["months"] == ["2026-12"] and mo["families"]
+    mr = mo["families"][0]["rows"][0]
+    assert "surplus_scb_kg" in mr and "surplus_erp_kg" in mr and mr["issued_kg"] == 220
+
     # a style with no settings -> the family is "plan incomplete", not an ACTION
     con.execute("UPDATE loom_monitor SET style = 'ZZ' WHERE loom_code = 'L04'")
     con.commit()

@@ -229,6 +229,25 @@ def _plan(con, cfg, lo, hi, basis, styles, contracts, tl, fam, alias):
     return acc
 
 
+def _line_cpb(con, lo, hi, fam, alias):
+    """family -> cones per bag, from the weft issue lines' own CONE_PBAG (the value carrying the most bags wins);
+    the config map is the fallback in weft_issue when a family has no line packing."""
+    def family_of(code):
+        return fam.get(alias.get(str(code), str(code)), alias.get(str(code), str(code))) if code is not None else None
+    tally = {}
+    try:
+        for yc, cpb, bags in con.execute(
+                "SELECT yarn_code, cones_per_bag, SUM(COALESCE(bags,0)) FROM yarn_movements WHERE move_type = 'to_looms' "
+                "AND cones_per_bag IS NOT NULL AND move_date BETWEEN ? AND ? GROUP BY yarn_code, cones_per_bag", (lo, hi)):
+            f = family_of(yc)
+            if f is None or not cpb:
+                continue
+            tally.setdefault(f, {})[_num(cpb)] = tally.setdefault(f, {}).get(_num(cpb), 0) + (bags or 0)
+    except Exception:
+        pass
+    return {f: max(d.items(), key=lambda kv: kv[1])[0] for f, d in tally.items() if d}
+
+
 def _issued(con, cfg, lo, hi, fam, alias):
     """Net weft kg issued to looms per family over [lo, hi] (to_looms minus from_looms)."""
     def family_of(code):
@@ -269,6 +288,7 @@ def weft_issue(con, cfg, as_of=None):
     run_from = str(g.get("start_date") or "")[:10] or (as_of.replace(month=1, day=1).isoformat())
     run_scb = _plan(con, cfg, run_from, hi, "scb", styles, contracts, tl, fam, alias)   # surplus vs contract, from the anchor
     issued_r = _issued(con, cfg, run_from, hi, fam, alias)
+    line_cpb = _line_cpb(con, run_from, hi, fam, alias)     # cones/bag from the issue lines (config is the fallback)
 
     fams = []
     for f in sorted(set(scb) | set(erp) | set(issued_w)):
@@ -280,7 +300,7 @@ def weft_issue(con, cfg, as_of=None):
         run_margin, run_issued = round(run_scb.get(f, {}).get("margin", 0)), round(issued_r.get(f, 0))
         surplus = run_margin - run_issued                   # + = allowance left under the contract margin; - = over
         codes = sorted(c for c in (b.get("codes", set()) | e.get("codes", set())) if c and c != "?")
-        cpb = _lookup(g.get("cones_per_bag"), f) or _lookup(g.get("cones_per_bag"), codes[0] if codes else None)
+        cpb = line_cpb.get(f) or _lookup(g.get("cones_per_bag"), f) or _lookup(g.get("cones_per_bag"), codes[0] if codes else None)
         incomplete = b.get("incomplete", False)
         fams.append({
             "family": f, "metres": round(b.get("metres", 0)), "erp_metres": round(e.get("metres", 0)), "yarn_codes": codes,
@@ -306,6 +326,39 @@ def _code_of(names, n):
         if ds and int(ds[0]) == n:
             return code
     return None
+
+
+def weft_monthly(con, cfg, as_of=None):
+    """Per weft family, a month-by-month surplus/deficit vs the contract allowance, on both bases (scoreboard metres
+    and the ERP's own woven metres), from [weft_check].start_date (or this year) to `as_of`. For the Weaving table."""
+    g = cfg["weft_check"]
+    as_of = as_of or date.today()
+    styles, contracts, tl, fam, alias = _styles(con), _contracts(con), _loom_contract_timeline(con), _family_map(g), _alias(g)
+    anchor = str(g.get("start_date") or "")[:10] or as_of.replace(month=1, day=1).isoformat()
+    y, m = int(anchor[:4]), int(anchor[5:7])
+    months, fams = [], {}
+    while (y, m) <= (as_of.year, as_of.month):
+        first = date(y, m, 1)
+        last = min(as_of, (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1))
+        mk = f"{y:04d}-{m:02d}"
+        months.append(mk)
+        lo, hi = first.isoformat(), last.isoformat()
+        scb = _plan(con, cfg, lo, hi, "scb", styles, contracts, tl, fam, alias)
+        erp = _plan(con, cfg, lo, hi, "erp", styles, contracts, tl, fam, alias)
+        iss = _issued(con, cfg, lo, hi, fam, alias)
+        for f in set(scb) | set(erp) | set(iss):
+            issued = round(iss.get(f, 0))
+            fams.setdefault(f, []).append({
+                "month": mk, "issued_kg": issued,
+                "plan_margin_scb_kg": round(scb.get(f, {}).get("margin", 0)),
+                "plan_margin_erp_kg": round(erp.get(f, {}).get("margin", 0)),
+                "surplus_scb_kg": round(scb.get(f, {}).get("margin", 0)) - issued,
+                "surplus_erp_kg": round(erp.get(f, {}).get("margin", 0)) - issued})
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+    return {"from": anchor, "to": as_of.isoformat(), "months": months,
+            "families": [{"family": f, "rows": rows} for f, rows in sorted(fams.items())]}
 
 
 def weft_issue_report(con, cfg, day=None):

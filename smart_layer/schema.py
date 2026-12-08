@@ -218,6 +218,8 @@ ENTITIES = (
          C("party_code", "TEXT", "Party (yarn owner for receipts/returns, the sizer for sizing movements)"),
          C("party_name", "TEXT", "Party name"),
          C("bags", "REAL", "Bags"),
+         C("cones_per_bag", "REAL", "Cones per bag on this issue line (the ERP's CONE_PBAG), for showing kg as bags + "
+                                    "cones in the weft-issue check (optional; a config map is the fallback)"),
          C("kg", "REAL", "Weight in kg (the mapping may substitute bags x a standard bag weight when the ERP weight "
                          "is missing/implausible; raw_kg keeps the untouched ERP figure for the data-quality check)", True),
          C("raw_kg", "REAL", "The ERP's own entered weight, before any plausibility substitution (optional)"),

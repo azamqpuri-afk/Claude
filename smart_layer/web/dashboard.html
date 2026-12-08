@@ -667,7 +667,9 @@
         <a class="btn ghost" href="api/looms/weftcheck?fmt=pdf">⤓ PDF</a>
         <a class="btn ghost" href="api/looms/weftcheck?fmt=xlsx">⤓ Excel</a></div>
       <div class="grid g4" id="wc-tiles" style="margin:10px 0 14px"></div>
+      <div class="subtabs" id="wc-view" style="margin-bottom:10px"><button data-wc="now" aria-selected="true">This week</button><button data-wc="month" aria-selected="false">By month</button></div>
       <div id="wc-body"><p class="muted">Loading…</p></div>
+      <div id="wc-monthbody" hidden></div>
     </div>
 
     <!-- 0.24: Loom ledger — day by day, forms vs ERP roll vs scoreboard, to pinpoint a missing roll -->
@@ -3050,7 +3052,31 @@ async function loadWeftCheck(){
       ? `<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Weft family</th><th>Plan@actual</th><th>Plan@factory</th><th>Plan@margin</th><th>Plan@factory<br>(ERP)</th><th>Issued</th><th>vs factory</th><th>vs contract<br>(from ${esc((j.families[0]||{}).surplus_from||"")})</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div></div><p class="cnote">Plan at three counts — actual / <b>factory (the issue limit)</b> / contract margin — on the scoreboard metres, plus plan@factory on the ERP's own woven metres. "vs factory" over ${num(j.window_days||7)} days drives the alert; "vs contract" is the running surplus/deficit vs the contract allowance. Tap a family for its looms.</p>`
       : `<p class="cnote">No weft families to check — needs the scoreboard style table (loom_styles) and weft issues to looms.</p>`;
     $("#wc-body").querySelectorAll(".wcrow").forEach(function(tr){ tr.onclick=function(){ wcDrill(j, tr.dataset.f); }; });
+    $("#wc-view").querySelectorAll("button").forEach(function(b){ b.onclick=function(){ wcSetView(b.dataset.wc); }; });
   }catch(e){ $("#wc-body").innerHTML='<p class="muted">Could not load.</p>'; }
+}
+function wcSetView(v){
+  $("#wc-view").querySelectorAll("button").forEach(function(b){ b.setAttribute("aria-selected", b.dataset.wc===v); });
+  $("#wc-body").hidden = v!=="now";
+  $("#wc-monthbody").hidden = v!=="month";
+  if(v==="month") loadWeftMonthly();
+}
+var wcMonthly=null;
+async function loadWeftMonthly(){
+  if(wcMonthly){ return; }
+  $("#wc-monthbody").innerHTML='<p class="muted">Loading…</p>';
+  try{
+    var j=await (await fetch("api/looms/weftmonthly")).json(); wcMonthly=j;
+    var cards=(j.families||[]).map(function(f){
+      var rows=(f.rows||[]).map(function(r){
+        var ssc=r.surplus_scb_kg<0?'style="color:var(--red)"':'style="color:var(--green)"';
+        var sec=r.surplus_erp_kg<0?'style="color:var(--red)"':'style="color:var(--green)"';
+        return `<tr><td class="muted">${esc(r.month)}</td><td class="num">${num(r.issued_kg)}</td><td class="num">${num(r.plan_margin_scb_kg)}</td><td class="num" ${ssc}>${r.surplus_scb_kg>=0?"+":""}${num(r.surplus_scb_kg)}</td><td class="num">${num(r.plan_margin_erp_kg)}</td><td class="num" ${sec}>${r.surplus_erp_kg>=0?"+":""}${num(r.surplus_erp_kg)}</td></tr>`;
+      }).join("");
+      return `<div class="card" style="margin:0 0 12px"><div class="hd"><h3>${esc(f.family)}</h3><span class="count">surplus (+) / deficit (−) vs the contract allowance</span></div><div class="tscroll"><table class="edtbl"><thead><tr><th>Month</th><th>Issued kg</th><th>Plan@margin (scb)</th><th>vs contract (scb)</th><th>Plan@margin (ERP)</th><th>vs contract (ERP)</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+    }).join("");
+    $("#wc-monthbody").innerHTML=cards||'<p class="cnote">No monthly data yet.</p>';
+  }catch(e){ $("#wc-monthbody").innerHTML='<p class="muted">Could not load.</p>'; }
 }
 function wcDrill(j, famname){
   var f=(j.families||[]).find(function(x){ return x.family===famname; }); if(!f) return;
