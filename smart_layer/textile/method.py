@@ -29,6 +29,11 @@ DEFAULT_CLOSING = {
     "bag_lb": 100,
     "count_margin": 0,               # closing count = yarn count - margin, unless the yarn has its own closing count
     "basis": "dispatched",           # dispatched (net of returns) | woven
+    "count_sized_beams_as_yarn_in": False,  # closing sheet "Yarn in (IGP)": count sized beams received as yarn-in?
+                                     # False (safe default): the mill books yarn first as party_receipt even when the
+                                     # party delivers straight to the sizer, so sized beams would double-count - hidden.
+                                     # True: the mill does NOT book straight-to-sizer yarn, so count only the part of
+                                     # sized beams not covered by to_sizer (max(0, beams - to_sizing) per contract+yarn).
     "rejection_charged_to": "mill",  # mill: party is charged yarn for fresh meters only | party: for all meters
     "wastage_allowance_pct": 0,      # extra yarn allowed to the mill on top of the calculated consumption
     "erp_start_date": "",            # this ERP's go-live date (YYYY-MM-DD); contracts that started earlier are

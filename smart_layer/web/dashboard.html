@@ -2456,7 +2456,13 @@ async function loadSetYield(){
 }
 
 /* ---------- yarn-closing redesign (#6): party → contract → 3 modes, IGP yarn + OGP fabric date-wise ---------- */
-var clParty="", clContract="", clQuality="", clMode="contract", clContracts=[];
+var clParty="", clContract="", clQuality="", clMode="contract", clContracts=[], clAll=[];
+// cascade helpers: Party narrows Contract; the selected Contract (else the party) narrows Quality
+function clPartyContracts(){ return clParty ? clAll.filter(c=>String(c.party)===String(clParty)) : clAll.slice(); }
+function clQualsInScope(){
+  var scope = clContract ? clAll.filter(c=>String(c.contract)===String(clContract)) : clPartyContracts();
+  return [...new Set(scope.map(c=>c.quality).filter(Boolean))].sort();
+}
 function closingQ(){
   // 3 modes: one contract / party+quality across contracts / whole party
   if(clMode==="contract") return "contract="+encodeURIComponent(clContract);
@@ -2464,7 +2470,7 @@ function closingQ(){
   return "party="+encodeURIComponent(clParty);
 }
 async function loadClosingSheet(){
-  $("#yf-tools").innerHTML = `<label class="fld">Party <input id="cl-party" placeholder="all parties" value="${esc(clParty)}" style="min-width:160px"></label>
+  $("#yf-tools").innerHTML = `<label class="fld">Party <select id="cl-party" style="min-width:180px"></select></label>
     <label class="fld">Contract <select id="cl-contract" style="min-width:150px"></select></label>
     <label class="fld">Quality <select id="cl-quality" style="min-width:130px"></select></label>
     <span class="subtabs" id="cl-mode" style="margin:0;border:0">
@@ -2476,14 +2482,20 @@ async function loadClosingSheet(){
     <a class="btn ghost" id="cl-pdf">⤓ PDF</a><a class="btn ghost" id="cl-xlsx">⤓ Excel</a>`;
   $("#yf-out").innerHTML=""; $("#yf-msg").textContent="";
   if(STATIC_DATA){ $("#yf-msg").textContent="Open from the server to see the closing sheet."; return; }
-  $("#cl-party").addEventListener("keydown",ev=>{ if(ev.key==="Enter"){ clParty=$("#cl-party").value.trim(); clContract=""; clQuality=""; refreshClosingPickers(true); } });
-  $("#cl-party").addEventListener("change",()=>{ clParty=$("#cl-party").value.trim(); clContract=""; clQuality=""; refreshClosingPickers(true); });
+  // Party is a dropdown of parties that have contracts ("all parties" first); changing it cascades down
+  $("#cl-party").onchange=()=>{ clParty=$("#cl-party").value; clContract=""; clQuality=""; refreshClosingPickers(true); };
   $("#cl-mode").querySelectorAll("button").forEach(b=>b.onclick=()=>{ clMode=b.dataset.m; $("#cl-mode").querySelectorAll("button").forEach(x=>x.setAttribute("aria-selected",x===b)); renderClosingSheet(); });
-  $("#cl-contract").onchange=()=>{ clContract=$("#cl-contract").value; clMode="contract"; $("#cl-mode").querySelectorAll("button").forEach(x=>x.setAttribute("aria-selected",x.dataset.m==="contract")); renderClosingSheet(); };
+  // Contract narrows Quality: rescope the quality list to the chosen contract (reset the quality if it no longer fits)
+  $("#cl-contract").onchange=()=>{ clContract=$("#cl-contract").value; clMode="contract"; $("#cl-mode").querySelectorAll("button").forEach(x=>x.setAttribute("aria-selected",x.dataset.m==="contract")); refreshClosingPickers(false); };
   $("#cl-quality").onchange=()=>{ clQuality=$("#cl-quality").value; clMode="quality"; $("#cl-mode").querySelectorAll("button").forEach(x=>x.setAttribute("aria-selected",x.dataset.m==="quality")); renderClosingSheet(); };
   $("#cl-pdf").onclick=()=>{ location.href="api/closing/sheet?fmt=pdf&"+closingQ(); };
   $("#cl-xlsx").onclick=()=>{ location.href="api/closing/sheet?fmt=xlsx&"+closingQ(); };
   $("#cl-counts").onclick=openFabricCounts;
+  // load every contract once (each carries its party + quality) and build the party dropdown from them
+  try{ var j=await (await fetch("api/closing/contracts?party=")).json(); clAll=j.contracts||[]; }catch(e){ clAll=[]; }
+  var parties=[...new Set(clAll.map(c=>c.party).filter(Boolean))].sort();
+  $("#cl-party").innerHTML='<option value="">all parties</option>'+parties.map(p=>`<option value="${esc(p)}">${esc(p)}</option>`).join("");
+  $("#cl-party").value=clParty;
   await refreshClosingPickers(false);
 }
 
@@ -2575,17 +2587,18 @@ async function importFabricCounts(){
   }catch(e){ m.textContent="Could not reach the server."; }
 }
 async function refreshClosingPickers(reset){
-  try{
-    var j=await (await fetch("api/closing/contracts?party="+encodeURIComponent(clParty))).json();
-    clContracts=j.contracts||[];
-  }catch(e){ clContracts=[]; }
   var csel=$("#cl-contract"), qsel=$("#cl-quality"); if(!csel) return;
+  if(!clAll.length){ try{ var j=await (await fetch("api/closing/contracts?party=")).json(); clAll=j.contracts||[]; }catch(e){ clAll=[]; } }
+  // Party narrows Contract
+  clContracts = clPartyContracts();
   csel.innerHTML = clContracts.map(c=>`<option value="${esc(c.contract)}">${esc(c.contract)}${c.quality?" · "+esc(c.quality):""}</option>`).join("") || '<option value="">(none)</option>';
-  var quals=[...new Set(clContracts.map(c=>c.quality).filter(Boolean))].sort();
+  if(reset || !clContracts.some(c=>String(c.contract)===String(clContract))) clContract = clContracts.length?String(clContracts[0].contract):"";  // reset to the first valid
+  csel.value=clContract;
+  // Contract (else the party) narrows Quality: show ONLY the qualities that ran under the current selection
+  var quals=clQualsInScope();
   qsel.innerHTML = quals.map(q=>`<option value="${esc(q)}">${esc(q)}</option>`).join("") || '<option value="">(none)</option>';
-  if(reset || !clContract){ clContract = clContracts.length?clContracts[0].contract:""; }
-  if(reset || !clQuality){ clQuality = quals.length?quals[0]:""; }
-  csel.value=clContract; qsel.value=clQuality;
+  if(reset || quals.indexOf(clQuality)<0) clQuality = quals.length?quals[0]:"";   // reset to the first valid
+  qsel.value=clQuality;
   renderClosingSheet();
 }
 async function renderClosingSheet(){
@@ -2609,7 +2622,9 @@ async function renderClosingSheet(){
       tile("🧵 Warp count", esc(wc||"—"), "closing · nominal "+esc(c.warp_count||"?")+" · "+(c.ends_per_inch||"?")+" ends/in")+
       tile("🧵 Weft count", esc(wfc||"—"), "closing · nominal "+esc(c.weft_count||"?")+" · "+(c.picks_per_inch||"?")+" picks/in")+
       `</div>`;
-    var igp=(j.igp||[]).map(r=>[dshort(r.date), esc(r.doc_no||""), num(r.bags), num(r.kg)]);
+    var igp=(j.igp||[]).map(r=>[dshort(r.date),
+      esc(r.doc||r.doc_no||"")+((r.gp_no&&r.gp_no!==r.doc)?` <span class="muted">(GP ${esc(r.gp_no)})</span>`:"")+(r.note?` <span class="muted">· ${esc(r.note)}</span>`:""),
+      num(r.bags), num(r.kg)]);
     var ogp=(j.ogp||[]).map(r=>[dshort(r.date), esc(r.doc_no||""), num(r.meters)]);
     // per-yarn closing balance (as the closing report shows it), plus the combined total
     var brows=(b.rows||[]).map(r=>[esc(r.yarn_name||r.yarn), (r.count!=null?esc(r.count):"—"),

@@ -164,6 +164,9 @@ bag_lb = 100
 basis = "dispatched"               # dispatched (net of returns) | woven
 rejection_charged_to = "mill"      # mill: party pays yarn for fresh meters only | party: all meters
 wastage_allowance_pct = 0
+count_sized_beams_as_yarn_in = false   # closing sheet "Yarn in (IGP)": leave false when the mill books yarn first as
+                                   # party_receipt even for straight-to-sizer deliveries (else sized beams, the same
+                                   # yarn coming back, double-count). true = count only max(0, beams - to_sizing).
 yarn_groups = []                   # e.g. [["6", "18"]] when one yarn is booked under two codes
 # Physical rejection count. The ERP marks only these grades as rejection, so its "fresh stock" runs high; when the
 # mill enters a physical count (Weaving > Closing > Fabric counts) the closing uses the counted rejection instead,

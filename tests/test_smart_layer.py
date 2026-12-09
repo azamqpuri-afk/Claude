@@ -1842,6 +1842,66 @@ def test_v015_fabric_history_stock_matches_report(env):
     assert fh["totals"]["stock"] == round(live)
 
 
+def test_v0241_closing_yarn_in_sized_beams_not_double_counted():
+    # 0.24.1 bug: the yarn-closing sheet "Yarn in (IGP)" summed party_receipt + sized_beams_received. At a mill that
+    # books yarn first as party_receipt and then sends it to the sizer (Dost), the sized beams are the SAME yarn
+    # coming back - counted twice. Default [closing].count_sized_beams_as_yarn_in = false hides them.
+    from smart_layer.textile import closing as cl
+    con = sqlite3.connect(":memory:")
+    con.execute("""CREATE TABLE yarn_movements (move_date TEXT, gatepass_no TEXT, doc_no TEXT,
+                   contract_no TEXT, yarn_code TEXT, move_type TEXT, bags REAL, kg REAL)""")
+    B = 45.36
+
+    def ins(d, tno, gp, mt, bags, kg):
+        con.execute("INSERT INTO yarn_movements VALUES (?,?,?,'76','30PC',?,?,?)", (d, tno, gp, mt, bags, kg))
+
+    # contract 76, 30/1 PC - the owner's Nov case: party receipts 59 + 10 + 10 + 44 bags = 123 bags = 5,579.28 kg
+    ins("2026-11-04", "613", "11", "party_receipt", 59, 59 * B)
+    ins("2026-11-20", "620", "14", "party_receipt", 10, 10 * B)
+    ins("2026-11-28", "621", "16", "party_receipt", 10, 10 * B)
+    ins("2026-12-02", "622", "17", "party_receipt", 44, 44 * B)
+    # the same yarn to the sizer and back as sized beams (heavier - sizing adds size); must NOT be yarn-in at Dost
+    ins("2026-11-04", "", "11", "to_sizer", 59, 59 * B)
+    ins("2026-12-02", "", "17", "to_sizer", 44, 44 * B)
+    ins("2026-11-07", "280", "6", "sized_beams_received", 61.15, 2784)
+    ins("2026-12-07", "285", "9", "sized_beams_received", 46.05, 2092)
+
+    rows = cl._yarn_in_rows(con, ["76"], count_beams=False)       # default: beams hidden
+    assert all(r["kind"] == "yarn" for r in rows) and len(rows) == 4
+    assert round(sum(r["counted_kg"] for r in rows)) == 5579      # == round(123 * 45.36), not 123*B + beams
+
+    # Doc column: the ERP document number (gatepass_no / tno) first, the party gate-pass (doc_no) second
+    r0 = rows[0]
+    assert r0["doc"] == "613" and r0["gp_no"] == "11" and cl._doc_label(r0) == "613 (GP 11)"
+
+
+def test_v0241_closing_yarn_in_netting_when_switch_on():
+    # With the switch ON (a mill that does NOT book straight-to-sizer yarn), count only the sized beams NOT covered
+    # by to_sizer: max(0, beams - to_sizing) per contract + yarn. Beams fully covered add nothing.
+    from smart_layer.textile import closing as cl
+    con = sqlite3.connect(":memory:")
+    con.execute("""CREATE TABLE yarn_movements (move_date TEXT, gatepass_no TEXT, doc_no TEXT,
+                   contract_no TEXT, yarn_code TEXT, move_type TEXT, bags REAL, kg REAL)""")
+
+    def ins(yc, d, tno, mt, bags, kg):
+        con.execute("INSERT INTO yarn_movements VALUES (?,?,'1','80',?,?,?,?)", (d, tno, yc, mt, bags, kg))
+
+    ins("A", "2026-11-01", "500", "party_receipt", 11, 500)       # a normal receipt
+    ins("A", "2026-11-02", "", "to_sizer", 22, 1000)              # yarn A fully covered: sized == to_sizer
+    ins("A", "2026-11-05", "501", "sized_beams_received", 22, 1000)
+    ins("B", "2026-11-03", "", "to_sizer", 8, 360)               # yarn B: sized 900 - to_sizer 360 = 540 uncovered
+    ins("B", "2026-11-06", "502", "sized_beams_received", 20, 900)
+
+    off = cl._yarn_in_rows(con, ["80"], count_beams=False)
+    assert round(sum(r["counted_kg"] for r in off)) == 500        # only the party receipt
+
+    on = cl._yarn_in_rows(con, ["80"], count_beams=True)
+    assert round(sum(r["counted_kg"] for r in on)) == 500 + 540   # party + uncovered B; A fully covered adds 0
+    covered = next(r for r in on if r["kind"] == "beams" and r["doc"] == "501")
+    uncovered = next(r for r in on if r["kind"] == "beams" and r["doc"] == "502")
+    assert not covered["counted"] and uncovered["counted"] and round(uncovered["counted_kg"]) == 540
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)

@@ -581,6 +581,69 @@ def contract_list(con, party=None):
     return out
 
 
+def _doc_label(r):
+    """Doc cell for a yarn-in row: the ERP document number first (gatepass_no / WYTM.TNO - the IGP the owner looks
+    up), with the party's gate-pass number second when it differs."""
+    doc, gp = str(r.get("doc") or ""), str(r.get("gp_no") or "")
+    return f"{doc} (GP {gp})" if gp and gp != doc else doc
+
+
+def _yarn_in_rows(con, cnos, count_beams):
+    """Date-wise yarn IN for the closing sheet.
+
+    party_receipt always counts. Sized beams received are the SAME yarn coming back from the sizer, so adding them to
+    yarn-in double-counts what already arrived as party_receipt. Two mill conventions, via [closing]
+    count_sized_beams_as_yarn_in:
+      * False (the safe default - Dost): the mill books yarn first as party_receipt even for straight-to-sizer
+        deliveries, so sized beams are NEVER yarn-in here; their lines are hidden.
+      * True: the mill does not book straight-to-sizer yarn as a receipt, so count only the part of sized beams not
+        covered by to_sizer - max(0, sized - to_sizer) per contract + yarn - and show those lines labelled.
+    Each row carries the ERP document number (gatepass_no / tno) as `doc`, the party gate-pass (doc_no) as `gp_no`,
+    and counted_kg/counted_bags (what actually enters the yarn-in total; 0 for an uncounted sized-beam line)."""
+    if not cnos:
+        return []
+    qmarks = ",".join("?" * len(cnos))
+    raw = con.execute(
+        f"""SELECT move_date, gatepass_no, doc_no, contract_no, yarn_code, move_type,
+                   SUM(COALESCE(bags,0)) AS bags, SUM(COALESCE(kg,0)) AS kg
+            FROM yarn_movements
+            WHERE contract_no IN ({qmarks})
+              AND move_type IN ('party_receipt','sized_beams_received','to_sizer')
+            GROUP BY move_date, gatepass_no, doc_no, contract_no, yarn_code, move_type
+            ORDER BY move_date, gatepass_no""", cnos).fetchall()
+
+    def mkrow(md, tno, gp, bags, kg, kind, ckg, cbags, note=""):
+        # counted_kg / counted_bags stay UNROUNDED so the sheet total is sum-then-round (not a drift of per-row rounds)
+        return {"date": md, "doc": tno, "gp_no": gp, "bags": round(bags or 0, 1), "kg": round(kg or 0),
+                "kind": kind, "counted": ckg > 0, "counted_kg": ckg, "counted_bags": cbags, "note": note}
+
+    out = [mkrow(md, tno, gp, bags, kg, "yarn", kg or 0, bags or 0)
+           for md, tno, gp, cno, yc, mt, bags, kg in raw if mt == "party_receipt"]
+    if count_beams:
+        # net sized beams by to_sizer, PER contract + yarn: rem = max(0, Σ sized - Σ to_sizer) is the yarn a party
+        # sent straight to the sizer (never booked as a receipt). Consume it across the sized-beam lines, oldest first.
+        rem_kg, rem_bags = defaultdict(float), defaultdict(float)
+        for md, tno, gp, cno, yc, mt, bags, kg in raw:
+            sign = 1 if mt == "sized_beams_received" else (-1 if mt == "to_sizer" else 0)
+            if sign:
+                rem_kg[(cno, yc)] += sign * (kg or 0)
+                rem_bags[(cno, yc)] += sign * (bags or 0)
+        for k in list(rem_kg):
+            rem_kg[k] = max(0.0, rem_kg[k])
+            rem_bags[k] = max(0.0, rem_bags.get(k, 0.0))
+        for md, tno, gp, cno, yc, mt, bags, kg in raw:
+            if mt != "sized_beams_received":
+                continue
+            k = (cno, yc)
+            ckg = min(kg or 0, rem_kg.get(k, 0.0)); rem_kg[k] = rem_kg.get(k, 0.0) - ckg
+            cbags = min(bags or 0, rem_bags.get(k, 0.0)); rem_bags[k] = rem_bags.get(k, 0.0) - cbags
+            note = ("beams from the party's own yarn (counted)" if ckg > 0
+                    else "sized beams from our yarn - already counted at receipt")
+            out.append(mkrow(md, tno, gp, bags, kg, "beams", ckg, cbags, note))
+    out.sort(key=lambda r: (r["date"] or "", str(r["doc"] or "")))
+    return out
+
+
 def closing_sheet(con, cfg, party=None, contract=None, quality=None):
     """A neat per-contract closing sheet: IGP yarn date-wise (date, doc, bags, kg), OGP fabric date-wise (date,
     doc, metres), the warp/weft weight & count used, and totals. mode is implied by the arguments:
@@ -603,10 +666,8 @@ def closing_sheet(con, cfg, party=None, contract=None, quality=None):
         return {"contracts": [], "igp": [], "ogp": [], "counts": {}, "totals": {}}
     cnos = [m[0] for m in meta]
     qmarks = ",".join("?" * len(cnos))
-    igp = [{"date": a, "doc_no": b, "bags": round(c or 0, 1), "kg": round(d or 0)} for a, b, c, d in con.execute(
-        f"""SELECT move_date, doc_no, SUM(COALESCE(bags,0)), SUM(kg) FROM yarn_movements
-            WHERE contract_no IN ({qmarks}) AND move_type IN ('party_receipt','sized_beams_received')
-            GROUP BY move_date, doc_no ORDER BY move_date""", cnos)]
+    count_beams = bool((cfg["closing"] or {}).get("count_sized_beams_as_yarn_in", False))
+    igp = _yarn_in_rows(con, cnos, count_beams)
     ogp = [{"date": a, "doc_no": b, "meters": round(c or 0), "grade": "fresh"} for a, b, c in con.execute(
         f"""SELECT dispatch_date, doc_no, SUM(CASE direction WHEN 'out' THEN 1 ELSE -1 END * meters) FROM fabric_dispatches
             WHERE contract_no IN ({qmarks}) GROUP BY dispatch_date, doc_no ORDER BY dispatch_date""", cnos)]
@@ -655,7 +716,8 @@ def closing_sheet(con, cfg, party=None, contract=None, quality=None):
               "width_in": m0[5], "rate_per_meter": m0[8],
               "warp_closing_count": warp_cc, "weft_closing_count": weft_cc}
     counts_used = {"warp": warp_cc, "weft": weft_cc, "warp_nominal": m0[6], "weft_nominal": m0[7]}
-    totals = {"yarn_in_kg": round(sum(r["kg"] for r in igp)), "yarn_in_bags": round(sum(r["bags"] for r in igp), 1),
+    totals = {"yarn_in_kg": round(sum(r["counted_kg"] for r in igp)),
+              "yarn_in_bags": round(sum(r["counted_bags"] for r in igp), 1),
               "fabric_out_m": round(sum(r["meters"] for r in ogp)), "contracts": len(cnos)}
     return {"contracts": [{"contract": m[0], "party": m[1], "quality": m[2]} for m in meta],
             "party": m0[1], "quality": m0[2], "igp": igp, "ogp": ogp, "counts": counts, "counts_used": counts_used,
@@ -707,7 +769,8 @@ def closing_sheet_report(con, cfg, party=None, contract=None, quality=None, as_o
     columns = ["Section", "Date / Yarn", "Doc / Count", "Bags", "Qty / Balance"]
     rows = [["Balance", f"{r['yarn_name']}", (f"count {r['count']:g}" if r.get('count') else ""),
              f"{r['balance_bags']:+,.1f}", f"{r['balance_kg']:+,} kg"] for r in bal_rows]
-    rows += [["Yarn in", r["date"], r["doc_no"], r["bags"], f"{r['kg']:,} kg"] for r in s["igp"]]
+    rows += [["Yarn in", r["date"], _doc_label(r) + (f" - {r['note']}" if r.get("note") else ""),
+              r["bags"], f"{r['kg']:,} kg"] for r in s["igp"]]
     rows += [["Fabric out", r["date"], r["doc_no"], "", f"{r['meters']:,} m"] for r in s["ogp"]]
     summary = [
         f"{tot.get('contracts', 0)} contract(s): {who}.",
@@ -748,8 +811,8 @@ def closing_sheet_report(con, cfg, party=None, contract=None, quality=None, as_o
             "money_cols": [5],
             "rows": [[r["yarn_name"], r.get("count"), r["received_bags"], r["used_bags"], r["balance_bags"], r["balance_kg"]]
                      for r in bal_rows] + [["TOTAL", "", round(recv_bags, 1), round(used_bags, 1), bal_bags, bal_kg]]}
-    yin = {"name": "Yarn in (IGP)", "title": "Yarn received - date-wise", "headers": ["Date", "Doc", "Bags", "Kg"],
-           "money_cols": [3], "rows": [[r["date"], r["doc_no"], r["bags"], Inp(r["kg"])] for r in s["igp"]]}
+    yin = {"name": "Yarn in (IGP)", "title": "Yarn received - date-wise", "headers": ["Date", "Doc", "GP no", "Bags", "Kg"],
+           "money_cols": [4], "rows": [[r["date"], r["doc"], r.get("gp_no"), r["bags"], Inp(r["kg"])] for r in s["igp"]]}
     fout = {"name": "Fabric out (OGP)", "title": "Fabric dispatched - date-wise", "headers": ["Date", "Doc", "Meters"],
             "money_cols": [2], "rows": [[r["date"], r["doc_no"], Inp(r["meters"])] for r in s["ogp"]]}
     rep.xlsx_sheets = [summ, ybal, yin, fout]
