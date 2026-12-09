@@ -72,7 +72,9 @@ jobs:
 
       - name: Compile with Nuitka (standalone)
         run: |
-          python -m nuitka --standalone --assume-yes-for-downloads --output-filename=SmartLayer.exe `
+          # Use clang for the C backend: MSVC overflows its per-file heap (C1002, "out of heap space in
+          # pass 2") on the huge generated google.genai.types translation unit. clang has no such limit.
+          python -m nuitka --standalone --clang --assume-yes-for-downloads --output-filename=SmartLayer.exe `
             --output-dir=build `
             --include-package=smart_layer `
             --include-package-data=smart_layer `
