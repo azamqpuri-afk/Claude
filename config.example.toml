@@ -364,6 +364,8 @@ window_days = 7                # rolling window compared each day
 hank_yards = 840               # the mill's weft hank length: 840 = textile standard. A mill that weighs weft on a
                                # shorter hank sets its own (Dost = 800, ~5% heavier: builds in weft crimp + waste).
                                # Drives ALL weft kg (this check + the weaving compare). Keep equal to [closing] divisor.
+                               # A mill on a short hank (e.g. 800) should also set [weaving] weft_waste_pct = 0 - the
+                               # hank already includes the waste, so the weaving compare would otherwise run heavy.
 min_excess_kg = 45.36          # one bag; an excess smaller than this is ignored
 bag_kg = 45.36                 # bag weight, for showing kg as bags + cones
 # yarn_alias = { "18" = "6" }  # a yarn booked under one code but really another (counted together)
