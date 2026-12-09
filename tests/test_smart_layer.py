@@ -1902,6 +1902,38 @@ def test_v0241_closing_yarn_in_netting_when_switch_on():
     assert not covered["counted"] and uncovered["counted"] and round(uncovered["counted_kg"]) == 540
 
 
+def test_v0241_set_yield_infers_panels_when_bwidth_missing():
+    # 0.24.1 Set Yield bug: a 3-panel (Mehak) set showed "panels?" because the production BWIDTH (3) did not reach
+    # beam_movements, so a 3-panel beam's woven (~3x its warp length) overshot and was discarded, marking the set
+    # "assumed". Fix: infer the panel count from the woven/length ratio. Reproduces the owner's Oracle figures.
+    from smart_layer.textile import gully
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE beams (beam_no TEXT, set_no TEXT, status TEXT, set_length_m REAL, woven_m REAL, bwidth REAL)")
+    con.execute("CREATE TABLE beam_movements (beam_no TEXT, set_no TEXT, move_type TEXT, length_m REAL, woven_m REAL, bwidth REAL)")
+    # set 260261 (36/2 VA): one finished beam, 3,200 m warp, 9,388 m woven; bwidth stored 1 -> infer 3 panels -> 2.2%
+    con.execute("INSERT INTO beams VALUES ('00009','260261','complete',3200,9388,1)")
+    # set 260262 (52/1 CTN): 4 beams x 5,120 m warp; woven 14621/14354/14314/15035; bwidth 1 -> infer 3 each -> 5.1%
+    for b, wov in [("B1", 14621), ("B2", 14354), ("B3", 14314), ("B4", 15035)]:
+        con.execute("INSERT INTO beams VALUES (?,?,'complete',5120,?,1)", (b, "260262", wov))
+    w = gully._set_weaving(con, {})
+    assert not w["260261"]["assumed"] and w["260261"]["shrink_pct"] == 2.2
+    assert not w["260262"]["assumed"] and w["260262"]["shrink_pct"] == 5.1
+
+
+def test_v0241_set_yield_names_low_beam():
+    # nice-to-have: when one beam weaves far less of its warp than the rest of the set, name it (it drags the %).
+    from smart_layer.textile import gully
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE beams (beam_no TEXT, set_no TEXT, status TEXT, set_length_m REAL, woven_m REAL, bwidth REAL)")
+    con.execute("CREATE TABLE beam_movements (beam_no TEXT, set_no TEXT, move_type TEXT, length_m REAL, woven_m REAL, bwidth REAL)")
+    # set 260266 (30/1 PC, 1 panel): beam 00413 wove only 1,645 of 3,197 while the others wove ~2,900 (10.1% is real)
+    con.execute("INSERT INTO beams VALUES ('00413','260266','complete',3197,1645,1)")
+    con.execute("INSERT INTO beams VALUES ('00414','260266','complete',3197,2900,1)")
+    con.execute("INSERT INTO beams VALUES ('00415','260266','complete',3197,2950,1)")
+    w = gully._set_weaving(con, {})["260266"]
+    assert w["low_beam"] == "00413" and not w["running"]
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)
@@ -2832,8 +2864,9 @@ def test_v0230_set_yield_matches_owner_numbers(env):
 
 
 def test_v0230_set_weaving_panels_and_dedup():
-    # finished-beam shrinkage: panels from the production record (bwidth) divide the woven back to warp length; a
-    # beam whose panels look wrong (woven ~ 3x the warp) is left out and the set marked "assumed", never a wrong %.
+    # finished-beam shrinkage: panels from the production record (bwidth) divide the woven back to warp length. When
+    # the production bwidth is missing (SB), the panel count is INFERRED from the woven/length ratio (0.24.1) instead
+    # of withholding the % - so a 3-panel beam resolves like one whose bwidth was carried.
     import sqlite3
     from smart_layer.textile import gully
     con = sqlite3.connect(":memory:")
@@ -2841,13 +2874,14 @@ def test_v0230_set_weaving_panels_and_dedup():
     con.execute("CREATE TABLE beam_movements (beam_no TEXT, set_no TEXT, move_type TEXT, length_m REAL, woven_m REAL, bwidth REAL)")
     con.executemany("INSERT INTO beam_movements VALUES (?,?,?,?,?,?)", [
         ("B1", "SA", "sized_received", 5000, None, None), ("B1", "SA", "from_loom_finished", None, 14550, 3),   # 3-panel, bwidth carried
-        ("B2", "SB", "sized_received", 5000, None, None), ("B2", "SB", "from_loom_finished", None, 14550, None),  # 3-panel, bwidth missing
+        ("B2", "SB", "sized_received", 5000, None, None), ("B2", "SB", "from_loom_finished", None, 14550, None),  # 3-panel, bwidth missing -> inferred
         ("B3", "SC", "sized_received", 5000, None, 1), ("B3", "SC", "from_loom_finished", None, 4800, 1),       # reused beam no.
         ("B3", "SD", "sized_received", 6000, None, 1), ("B3", "SD", "from_loom_finished", None, 5700, 1),
     ])
     w = gully._set_weaving(con, {})
     assert not w["SA"]["running"] and w["SA"]["shrink_pct"] == pytest.approx(3.0, abs=0.5) and not w["SA"]["assumed"]
-    assert not w["SB"]["running"] and w["SB"]["shrink_pct"] is None and w["SB"]["assumed"]       # panels wrong -> withheld
+    # SB: bwidth missing but woven ~3x warp -> panels inferred as 3, so it now resolves (not withheld) like SA
+    assert not w["SB"]["running"] and w["SB"]["shrink_pct"] == pytest.approx(3.0, abs=0.5) and not w["SB"]["assumed"]
     assert w["SC"]["shrink_pct"] == pytest.approx(100 * (1 - 4800 / 5000), abs=0.1)              # SC uses only SC's woven
     assert w["SD"]["shrink_pct"] == pytest.approx(100 * (1 - 5700 / 6000), abs=0.1)              # dedup by (beam, set)
 

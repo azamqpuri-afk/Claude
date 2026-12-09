@@ -433,16 +433,20 @@ def gully_book(con, cfg, as_of=None):
 
 # ---- Set Yield: theoretical warp length vs the ERP, and weaving shrinkage ---------------------
 
+_MAX_PANELS = 12            # sane cap when inferring a beam's panel count from its woven/length ratio
+
+
 def _set_weaving(con, cfg):
     """Per set: woven metres and weaving shrinkage from the set's beams, deduped to the beam instance of THAT set
     (a beam number is re-used across sets) by keying on (beam, set) and merging the beams snapshot with the beam
     movements - so a finished beam that has left the snapshot (its row now carries a later set) is still counted.
     Shrinkage = 1 - SUM(woven / panels) / SUM(set length) over the FINISHED beams; running until all are off."""
-    length, wov, panels, fin, setof = {}, {}, {}, {}, {}
+    length, wov, panels, fin, setof, beamno = {}, {}, {}, {}, {}, {}
 
     def k(beam, sno):
         key = (_norm(beam), _norm(sno))
         setof.setdefault(key, sno)
+        beamno[key] = beam
         return key
 
     try:
@@ -484,22 +488,37 @@ def _set_weaving(con, cfg):
         if fin.get(key):
             d["n_off"] += 1                             # off the loom (finished / cut)
             p = panels.get(key, 1) or 1
-            warp_equiv = (wov.get(key, 0) / p) if p else 0
+            wvk = wov.get(key, 0)
             lnk = length.get(key, 0)
-            # a finished beam counts toward shrinkage only when its panels look right: warp-equivalent woven must not
-            # exceed the warp length by more than ~10% (shrinkage makes woven < warp). A 3-panel beam mapped as 1
-            # panel shows warp_equiv ~ 3x length - leave it out and mark the set "assumed" rather than print a wrong %.
+            warp_equiv = (wvk / p) if p else 0
+            # A finished beam counts toward shrinkage only when its panels look right: warp-equivalent woven must not
+            # exceed the warp length by more than ~10% (shrinkage makes woven < warp). wybeams often stores 1 panel
+            # for a 3-panel beam, so warp_equiv comes out ~3x the length. When the production BWIDTH did not reach
+            # beam_movements, INFER the panels from the woven/length ratio (each panel weaves just under the warp
+            # length) instead of discarding the beam and printing "panels?".
+            if lnk > 0 and warp_equiv > lnk * 1.10:
+                guess = max(1, min(_MAX_PANELS, int(round(wvk / lnk))))
+                if guess > p and (wvk / guess) <= lnk * 1.10:
+                    p, warp_equiv = guess, wvk / guess
             if lnk > 0 and warp_equiv <= lnk * 1.10:
                 d["n_used"] += 1
                 d["num"] += warp_equiv
                 d["den"] += lnk
+                d.setdefault("ratios", []).append((beamno.get(key), warp_equiv / lnk))
     out = {}
     for sn, d in agg.items():
         running = d["n"] == 0 or d["n_off"] < d["n"]    # still running until every beam is off the loom
         shrink = (100.0 * (1 - d["num"] / d["den"])) if d["den"] else None
+        # name a beam that wove far less of its warp than the rest of the set (it drags the set's shrinkage up)
+        low_beam, ratios = None, [r for r in d.get("ratios", []) if r[0] and r[1] is not None]
+        if len(ratios) >= 2:
+            rs = sorted(ratios, key=lambda x: x[1])
+            if rs[0][1] < 0.85 * rs[-1][1]:
+                low_beam = rs[0][0]
         out[sn] = {"running": running, "assumed": (d["n_off"] > 0 and d["n_used"] < d["n_off"]),
                    "n": d["n"], "n_fin": d["n_off"], "n_used": d["n_used"], "woven": round(d["woven"]),
-                   "beam_len": round(d["den"]), "shrink_pct": (round(shrink, 1) if shrink is not None else None)}
+                   "beam_len": round(d["den"]), "shrink_pct": (round(shrink, 1) if shrink is not None else None),
+                   "low_beam": low_beam}
     return out
 
 
@@ -549,6 +568,7 @@ def set_yield(con, cfg, as_of=None):
                      "woven_m": w.get("woven"), "beam_len_m": w.get("beam_len"),
                      "weav_shrink_pct": (None if w.get("running", True) else w.get("shrink_pct")),
                      "weav_running": w.get("running", True), "weav_assumed": w.get("assumed", False),
+                     "weav_low_beam": w.get("low_beam"),
                      "beams_fin": w.get("n_fin"), "beams_n": w.get("n")})
 
     # per-yarn summary
