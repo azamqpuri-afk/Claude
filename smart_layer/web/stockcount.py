@@ -53,6 +53,13 @@ def _system_yarn(con, cfg):
     for d in out.values():
         d["cones"] = round(d["cones"])
         d["kg"] = round(d["kg"]) if d["kg"] else None
+        # also as bags + loose cones (how the accountant counts), from this line's own packing
+        cpb = d.get("cone_pbag")
+        if cpb:
+            d["bags"] = int(d["cones"] // cpb)
+            d["loose_cones"] = int(d["cones"] - d["bags"] * cpb)
+        else:
+            d["bags"], d["loose_cones"] = None, None
     return out
 
 

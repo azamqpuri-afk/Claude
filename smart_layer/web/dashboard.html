@@ -3581,7 +3581,8 @@ function renderVoucher(){
   var yn=(c.body.yarn||[]).map(function(r,i){ var s=r.system||{};
     var ib=ed?`<input type="number" class="gi cyb" data-i="${i}" value="${r.physical.bags==null?"":r.physical.bags}" style="width:56px">`:(r.physical.bags==null?"—":r.physical.bags);
     var ic=ed?`<input type="number" class="gi cyc" data-i="${i}" value="${r.physical.loose_cones==null?"":r.physical.loose_cones}" style="width:56px">`:(r.physical.loose_cones==null?"—":r.physical.loose_cones);
-    return `<tr><td>${esc(r.count)} ${esc(r.brand||"")} <span class="muted" style="font-size:10px">${r.cone_pbag?r.cone_pbag+"/bag":""}</span></td><td class="num muted">${s.kg==null?"—":num(s.kg)}</td><td class="num">${ib}</td><td class="num">${ic}</td><td class="num cvy" data-i="${i}">${r.var_kg==null?"—":((r.var_kg>=0?"+":"")+num(r.var_kg)+(r.var_pct==null?"":" ("+r.var_pct+"%)"))}</td></tr>`;
+    var sysbags=(s.bags!=null)?`<div class="muted" style="font-size:10px">${s.bags} bags ${s.loose_cones||0} cones</div>`:"";
+    return `<tr><td>${esc(r.count)} ${esc(r.brand||"")} <span class="muted" style="font-size:10px">${r.cone_pbag?r.cone_pbag+"/bag":""}</span></td><td class="num muted">${s.kg==null?"—":num(s.kg)}${sysbags}</td><td class="num">${ib}</td><td class="num">${ic}</td><td class="num cvy" data-i="${i}">${r.var_kg==null?"—":((r.var_kg>=0?"+":"")+num(r.var_kg)+(r.var_pct==null?"":" ("+r.var_pct+"%)"))}</td></tr>`;
   }).join("");
   var acts= ed?`<button class="btn" id="cv-save">Save draft</button> <button class="btn" id="cv-submit">Submit for approval</button>`
     :(c.status==="submitted"?`<button class="btn ok" id="cv-approve">Approve</button> <button class="btn warn" id="cv-reject">Reject</button> <span class="muted" style="font-size:12px">only the owner can decide</span>`:"");

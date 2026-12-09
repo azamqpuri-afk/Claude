@@ -37,6 +37,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest nuitka oracledb pyodbc pymysql "psycopg[binary]"
+          pip install google-genai google-api-python-client google-auth   # 0.24 Folding/Gate OCR + Drive (bundled below)
 
       - name: Run the test suite (a failing test stops the build)   # item B6
         run: python -m pytest tests -q
@@ -85,7 +86,9 @@ jobs:
             --include-data-files=smart_layer/web/folding.html=smart_layer/web/folding.html `
             --include-data-files=smart_layer/web/static/chart.min.js=smart_layer/web/static/chart.min.js `
             --include-package=oracledb --include-package=pyodbc --include-package=pymysql --include-package=psycopg `
-            --include-package=reportlab --include-package=anthropic `
+            --include-package=reportlab --include-package=anthropic --include-package=openpyxl `
+            --include-package=google.genai --include-package=google.oauth2 --include-package=google.auth `
+            --include-package=googleapiclient --include-module=google_auth_httplib2 `
             app_main.py
 
       - name: Smoke-test the compiled exe (redirected cp1252 stdout)   # item B6 / Q
@@ -95,7 +98,9 @@ jobs:
           build\app_main.dist\SmartLayer.exe schema > schema_out.txt 2>&1 || exit /b 1
           build\app_main.dist\SmartLayer.exe machine-id > machine_out.txt 2>&1 || exit /b 1
           findstr /C:"TABLE items" schema_out.txt > nul || (echo schema output looks wrong & type schema_out.txt & exit /b 1)
-          echo Smoke test OK - exe starts and writes to a redirected cp1252 pipe without crashing.
+          build\app_main.dist\SmartLayer.exe check-ocr > ocr_out.txt 2>&1 || (echo OCR libs not bundled & type ocr_out.txt & exit /b 1)
+          findstr /C:"OCR libraries OK" ocr_out.txt > nul || (echo OCR libs missing & type ocr_out.txt & exit /b 1)
+          echo Smoke test OK - exe starts, cp1252 pipe safe, and the Folding/Gate Google libs are bundled.
 
       - name: Build the installer with Inno Setup
         run: |
@@ -108,11 +113,20 @@ jobs:
           path: dist/SmartLayer-Setup-*.exe
           if-no-files-found: error
 
+      - name: Stage the mill mappings for the release (so a mill can update its mapping after the install)
+        shell: cmd
+        run: |
+          mkdir dist\mappings 2>nul
+          copy /Y mappings\dost_textiles_oracle.toml dist\mappings\ >nul
+          copy /Y mappings\demo_sqlite.toml dist\mappings\ >nul
+
       - name: Publish as a Release (permanent download)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'ci-latest' }}
           name: Smart Layer ${{ steps.ver.outputs.version }}
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          files: dist/SmartLayer-Setup-*.exe
+          files: |
+            dist/SmartLayer-Setup-*.exe
+            dist/mappings/dost_textiles_oracle.toml
           fail_on_unmatched_files: true

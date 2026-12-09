@@ -842,6 +842,7 @@ def main(argv=None):
     d.add_argument("--date")
     d.add_argument("--out")
     sub.add_parser("schema")
+    sub.add_parser("check-ocr")                           # 0.24: verify the Folding/Gate Google libs are bundled
     apr = sub.add_parser("autoprofile")
     apr.add_argument("--write-draft", metavar="PATH", help="write a draft mapping .toml (for an ERP with no known profile)")
     sub.add_parser("setup")
@@ -868,6 +869,18 @@ def main(argv=None):
     if args.cmd == "machine-id":
         from .licence import machine_id
         print(machine_id())
+        return 0
+    if args.cmd == "check-ocr":                           # 0.24: confirm the frozen exe bundles the Folding/Gate libs
+        missing = []
+        for mod in ("google.genai", "google.oauth2.service_account", "googleapiclient.discovery"):
+            try:
+                __import__(mod)
+            except Exception as ex:                        # noqa: BLE001 - report any import failure
+                missing.append(f"{mod} ({type(ex).__name__}: {ex})")
+        if missing:
+            print("OCR libraries MISSING: " + "; ".join(missing))
+            return 1
+        print("OCR libraries OK: google.genai, google.oauth2, googleapiclient all import.")
         return 0
     if args.cmd == "logtrim":                            # no config needed: logs exist before setup runs
         from .logs import trim_log
