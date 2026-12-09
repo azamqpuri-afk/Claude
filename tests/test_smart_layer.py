@@ -4525,6 +4525,62 @@ def test_vJ_weft_check(env):
     assert any(r["contract"] == "74" for r in ov["rows"])
 
 
+def test_v0241_weft_hank_yards_matches_owner_sheet():
+    # 0.24.1 fix: weft kg follows the mill's hank. The textile standard is 840 yd/hank; Dost weighs weft on 800
+    # (~5% heavier, building in crimp + waste). Earlier builds hardwired the 840 hank (1693.3 m/kg), running ~5% low.
+    #   kg/m = ppi x width_in x 1.0936 x 0.45359237 / (hank_yards x count) = ppi x width_in / (count x m_per_kg)
+    from smart_layer.textile.yarn import weft_m_per_kg
+
+    # default hank (840) reproduces the old fixed constant within rounding
+    assert abs(weft_m_per_kg({}) - 1693.3) < 0.1
+
+    mpk = weft_m_per_kg({"weft_check": {"hank_yards": 800}})        # Dost's hank
+
+    def kg(ppi, width, metres, count):
+        return metres * ppi * width / (count * mpk)
+
+    # the owner's "Closing November 2026" figures, at the factory counts, with hank 800
+    assert abs(kg(82, 46, 154654, 53) - 6825.70) < 3.0            # 52/1 CTN
+    assert abs(kg(66, 118, 21691, 33.5) - 3127.0) < 3.0           # 34/1 PC
+    assert abs(kg(42, 45, 6284, 18) - 409.04) < 2.0              # 36/2 VA (2-ply -> count 18)
+
+    # an explicit ne_m_per_kg (a denier/tex mill) overrides the hank model, in either section
+    assert weft_m_per_kg({"weft_check": {"ne_m_per_kg": 1500, "hank_yards": 800}}) == 1500
+    assert weft_m_per_kg({"weaving": {"ne_m_per_kg": 1550}}) == 1550
+
+
+def test_v0241_weft_issue_plan_uses_hank_yards(env):
+    # The weft-issue plan (actual/factory/margin) must scale with [weft_check].hank_yards: 800 is ~5% heavier than 840.
+    from smart_layer.textile import weft_issue
+    con = sqlite3.connect(":memory:")
+    con.executescript("""
+        CREATE TABLE loom_monitor (read_date TEXT, loom_code TEXT, meters REAL, style TEXT);
+        CREATE TABLE loom_production (loom_code TEXT, prod_date TEXT, contract_no TEXT, meters REAL);
+        CREATE TABLE loom_styles (style_code TEXT, description TEXT, picks_per_inch REAL, weft_count REAL, warp_count REAL, width_in REAL, waste_pct REAL);
+        CREATE TABLE contracts (contract_no TEXT, weft_yarn TEXT, weft_count REAL, weft_margin_count REAL, picks_per_inch REAL, width_in REAL);
+        CREATE TABLE looms (loom_code TEXT, loom_name TEXT);
+        CREATE TABLE yarn_movements (move_date TEXT, yarn_code TEXT, move_type TEXT, kg REAL, bags REAL, cones_per_bag REAL, yarn_name TEXT);
+    """)
+    con.execute("INSERT INTO looms VALUES ('L1','1')")
+    con.execute("INSERT INTO loom_styles VALUES ('S1','66x66/34x34=118',66,34,34,118,5)")
+    con.execute("INSERT INTO contracts VALUES ('C1','109',34,33.5,66,118)")
+    con.execute("INSERT INTO loom_production VALUES ('L1','2026-12-05','C1',21691)")
+    con.execute("INSERT INTO loom_monitor VALUES ('2026-12-05','L1',21691,'S1')")
+
+    g = {"enabled": True, "start_date": "2026-12-01", "window_days": 30, "min_excess_kg": 45.36, "bag_kg": 45.36,
+         "yarn_alias": {}, "families": {}, "actual_counts": {}, "factory_counts": {"34": 33.5},
+         "contract_margin_override": {}, "cones_per_bag": {}}
+    c800 = {"weft_check": {**g, "hank_yards": 800}, "weaving": {}}
+    c840 = {"weft_check": {**g, "hank_yards": 840}, "weaving": {}}
+    d800 = weft_issue.weft_issue(con, c800, date(2026, 12, 6))
+    d840 = weft_issue.weft_issue(con, c840, date(2026, 12, 6))
+    f800 = next(f for f in d800["families"] if f["plan_factory_kg"] > 0)
+    f840 = next(f for f in d840["families"] if f["plan_factory_kg"] > 0)
+    assert abs(f800["plan_factory_kg"] - 3127) <= 3               # 34 PC at factory 33.5, hank 800
+    assert f800["plan_factory_kg"] > f840["plan_factory_kg"]      # 800 hank is heavier than 840
+    assert abs(f800["plan_factory_kg"] / f840["plan_factory_kg"] - 840 / 800) < 0.01   # the ratio is exactly the hanks
+
+
 def test_vJ_weft_picks_derived_when_monitor_has_none(env):
     # J fallback: when the monitor gives no pick count, picks = metres x picks/inch x 39.37.
     from smart_layer.textile import weft_check

@@ -15,11 +15,15 @@ Formula (locked against live contract 74):
   - width_in: the contract's PER-PANEL fabric width (inches); the weft traverses the whole reed, so the reed width is
     width_in × panels. panels = the scoreboard pieces for that loom/day, else 1.
   - weft_count: contracts.weft_count (Ne).
-  - weft_waste, ne_m_per_kg, tolerance: all in config [weaving], so a denier/tex mill can change the constants.
+  - weft_waste, tolerance: config [weaving]. The metres-per-kg basis follows the mill's weft hank
+    ([weft_check].hank_yards: 840 textile-standard, Dost 800 - see textile/yarn.py); a denier/tex mill can still
+    set an explicit ne_m_per_kg to override it.
 
 Generic: it reads only the canonical entities (loom_monitor, loom_production, contracts, yarn_movements); which ERP
 columns feed them lives in the mapping, never here.
 """
+
+from .yarn import weft_m_per_kg          # the mill's weft hank basis (metres of 1-Ne yarn per kg; 840 vs Dost's 800)
 
 IN_TO_M = 0.0254
 PICKS_PER_M = 39.37          # inches per metre - converts metres woven to picks when the monitor gives no pick count
@@ -28,7 +32,7 @@ PICKS_PER_M = 39.37          # inches per metre - converts metres woven to picks
 def _cfg(cfg):
     w = cfg["weaving"]
     return (float(w.get("weft_waste_pct", 3.0)) / 100.0,
-            float(w.get("ne_m_per_kg", 1693.3)),
+            weft_m_per_kg(cfg),                               # m/kg from [weft_check].hank_yards (not the old fixed 1693.3)
             float(w.get("weft_tolerance_pct", 5.0)))
 
 

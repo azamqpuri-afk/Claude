@@ -104,6 +104,9 @@ DEFAULTS = {
         "enabled": True,                          # needs loom_styles + loom_monitor; no-ops without them
         "start_date": "",                         # only raise findings on/after this date (ISO); history before it is context only
         "window_days": 7,                         # rolling window compared each day
+        "hank_yards": 840,                        # the mill's weft hank: 840 = textile standard; Dost weighs on 800
+                                                  # (~5% heavier - builds in weft crimp + waste). Drives all weft kg;
+                                                  # keep equal to [closing].divisor (Set-Yield hank). See textile/yarn.py
         "min_excess_kg": 45.36,                   # ignore an excess smaller than this (1 bag)
         "bag_kg": 45.36,                          # weight of one bag, for showing kg as bags + cones
         "yarn_alias": {},                         # map a booked yarn code to its real one, e.g. { "18" = "6" }
@@ -175,7 +178,8 @@ DEFAULTS = {
         # Scoreboard-vs-ERP weft check (item J): weft used (kg) = picks x reed width (m) x (1 + waste) / (count x m/kg).
         "weft_waste_pct": 3.0,            # crimp + wastage added to the woven weft length (%)
         "weft_tolerance_pct": 5.0,        # flag a contract whose scoreboard vs ERP weft differ by more than this (%)
-        "ne_m_per_kg": 1693.3,            # metres of 1-Ne cotton yarn per kg; a denier/tex mill changes this constant
+        # metres-per-kg now follows the mill's weft hank, [weft_check].hank_yards (840 standard, Dost 800). Set an
+        # explicit ne_m_per_kg here (or in [weft_check]) ONLY for a denier/tex mill that does not use the Ne hank.
         "weft_active_days": 60,           # the weft check lists contracts with scoreboard data in this many days first
         "max_reed_width_in": 150,         # weft check: cap panels so width_in x panels <= this (a stale 3-panel count
                                           # on a 118" loom is physically impossible); panels = floor(max / width_in)

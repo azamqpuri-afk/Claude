@@ -6,7 +6,10 @@ The mill plans weft weight at a COUNT MARGIN (a 54s yarn is weighed at ~53), and
 that. So for each loom-day we compute the planned weft weight from the scoreboard's own metres and style, at the
 contract's margin count, and compare the family's 7-day plan against the family's 7-day net weft issued to looms.
 
-  plan kg (loom-day) = scoreboard metres x ppi x 39.37 x width_in x 0.0254 / (margin_count x 1693.3)
+  plan kg (loom-day) = scoreboard metres x ppi x width_in / (margin_count x m_per_kg)
+
+where m_per_kg follows the mill's weft hank ([weft_check].hank_yards: 840 textile-standard, Dost uses 800 - see
+textile/yarn.py). Earlier builds hardwired the 840 hank, which ran ~5% low for a mill weighing on 800.
 
 ppi and width come from the loom's style (loom_styles, matched by loom_monitor.style; its description is parsed as a
 fallback). The margin count comes from the contract on the loom that day (weft_margin_count), with a config fallback
@@ -19,7 +22,8 @@ Nothing is written back; this only reads what Smart Layer already syncs.
 import re
 from datetime import date, timedelta
 
-CONST = 39.37 * 0.0254 / 1693.3          # the fixed part of the kg/metre formula (panels cancel - metres are all widths)
+from .yarn import weft_m_per_kg          # the mill's weft hank basis (metres of 1-Ne yarn per kg; 840 vs Dost's 800)
+
 BAG_KG = 45.36
 
 
@@ -178,6 +182,7 @@ def _plan(con, cfg, lo, hi, basis, styles, contracts, tl, fam, alias):
     'scb' uses the scoreboard's metres (loom_monitor) and the style's ppi/width; 'erp' uses the ERP's own woven
     metres (loom_production) and the contract's ppi/width. Same counts either way. Returns {family: {...}}."""
     g = cfg["weft_check"]
+    mpk = weft_m_per_kg(cfg)              # metres of 1-Ne weft per kg (follows [weft_check].hank_yards: 840, Dost 800)
 
     def family_of(code):
         if code is None:
@@ -218,7 +223,7 @@ def _plan(con, cfg, lo, hi, basis, styles, contracts, tl, fam, alias):
             if style:
                 b["missing_styles"].add(str(style))
             continue
-        num = m * ppi * width * CONST
+        num = m * ppi * width / mpk       # kg/m = ppi x width / (count x mpk); the margin count is divided in below
         b["metres"] += m
         b["actual"] += num / actual
         b["factory"] += num / factory
