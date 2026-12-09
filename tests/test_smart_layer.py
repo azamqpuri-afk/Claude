@@ -1920,6 +1920,41 @@ def test_v0241_set_yield_infers_panels_when_bwidth_missing():
     assert not w["260262"]["assumed"] and w["260262"]["shrink_pct"] == 5.1
 
 
+def test_v0241_set_yield_start_date_independent_of_gully():
+    # 0.24.1: Set Yield can use its own start date so the Gully Book can start from a date while Set Yield keeps
+    # all history. [gully].set_yield_start_date: "" = all sets; absent = fall back to start_date; a date = that date.
+    from smart_layer.textile import gully
+    assert gully._set_yield_start({"start_date": "2026-10-01", "set_yield_start_date": ""}) is None   # "" -> all
+    assert gully._set_yield_start({"start_date": "2026-10-01"}) == date(2026, 10, 1)                  # absent -> fallback
+    assert gully._set_yield_start({"start_date": "2026-10-01", "set_yield_start_date": "2026-06-01"}) == date(2026, 6, 1)
+    assert gully._set_yield_start({}) is None                                                         # neither set -> all
+
+
+def test_v0241_gully_rewound_net_from_gross_and_tare():
+    # 0.24.1: rewound yarn is weighed GROSS; net = gross - cones*cone_g/1000 - bags*bag_g/1000.
+    from smart_layer.textile import gully
+    assert gully.rewound_net(50, 600, 65, 4, 80) == 10.68           # the owner's example
+    assert gully.rewound_net(50) == 50.0                            # plain net entry (no tare)
+    assert gully.rewound_net(50, 0, 65, 0, 80) == 50.0              # cones = bags = 0 -> net = gross
+    assert gully.rewound_net(12.0, 100, 70) == pytest.approx(5.0)   # 12 - 100*0.07 = 5.0
+
+
+def test_v0241_gully_track_reuse_off_disables_reuse_lines():
+    # 0.24.1: [gully] track_reuse = false -> the Gully Book is sets + set rewind only; the reuse line machinery
+    # (sizing auto-match / weft line ticking) is off, so rewind_lines returns nothing.
+    from smart_layer.textile import gully
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE yarn_movements (move_date TEXT, doc_no TEXT, gatepass_no TEXT, move_type TEXT, "
+                "yarn_name TEXT, contract_no TEXT, kg REAL, bags REAL)")
+    con.execute("CREATE TABLE manual_inputs (id INTEGER PRIMARY KEY, scope TEXT, key TEXT, field TEXT, value)")
+    con.execute("INSERT INTO yarn_movements VALUES ('2026-10-05','D1','T1','to_sizer','30/1 PC','C1',100,2)")
+    base = {"reuse_to": {"default": "sizing"}, "to_sizing_types": ["to_sizer"],
+            "party_receipt_types": ["party_receipt"], "weft_issue_types": ["to_looms"], "match_days": 3, "match_tolerance_pct": 1.0}
+    assert gully.rewind_lines(con, {"gully": {**base, "track_reuse": False}}, date(2026, 11, 1)) == []
+    on = gully.rewind_lines(con, {"gully": {**base, "track_reuse": True}}, date(2026, 11, 1))
+    assert len(on) == 1 and on[0]["kind"] == "to_sizing"
+
+
 def test_v0241_set_yield_inference_respects_panel_vocabulary():
     # the inference must not turn real over-production on a 1-panel beam into "2 panels": accept an inferred count
     # only if the mill actually runs that many panels (the bwidth values seen in the data; Dost = 1 or 3).

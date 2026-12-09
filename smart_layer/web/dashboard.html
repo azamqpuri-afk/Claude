@@ -2371,6 +2371,7 @@ async function renderGullyBook(){
   try{ qual=await (await fetch("api/gully/quality"+gq())).json(); }catch(e){}
   gbData=book;
   var t=book.totals||{};
+  var rwCg=(book.rewind_cone_g!=null?book.rewind_cone_g:65), rwBg=(book.rewind_bag_g!=null?book.rewind_bag_g:0);
   var tiles=`<div class="grid g4" style="margin-bottom:14px">`+
     tile("♻️ Net gully", num(t.net)+' <span class="cur">kg</span>', "gully net of the empty cones")+
     tile("↩ Rewound", num(t.rewound)+' <span class="cur">kg</span>', "owner-recovered yarn")+
@@ -2396,8 +2397,18 @@ async function renderGullyBook(){
       `<td class="num">${num(r.unaccounted_kg)}</td>`+
       `<td style="text-align:center"><input type="checkbox" class="gb-done" data-set="${sno}" ${r.done?"checked":""}></td>`+
       `<td class="num">${r.waste_pct==null?"—":r.waste_pct+"%"}</td></tr>`;
-    var chips=(scope,entries)=>entries.map(e=>`<span class="gchip">${num(e.kg)} kg${e.on?` · ${dshort(e.on)}`:""} <a class="gb-void" data-set="${sno}" data-seq="${esc(e.seq)}" data-scope="${scope}" title="remove">✕</a></span>`).join(" ")||'<span class="muted" style="font-size:12px">none yet</span>';
-    var rwadd=`<div class="gadd">rewound <input type="number" min="0" step="1" class="gi gb-kg" data-set="${sno}" placeholder="kg" style="width:72px"> on <input type="date" class="gi gb-on" data-set="${sno}"> <button class="btn gb-add" data-set="${sno}">Add</button></div>`;
+    var chips=(scope,entries)=>entries.map(e=>{
+      var lbl=(e.gross!=null&&Math.round(e.gross)!==Math.round(e.kg))?`net ${num(e.kg)} kg <span class="muted">(gross ${num(e.gross)})</span>`:`${num(e.kg)} kg`;
+      return `<span class="gchip">${lbl}${e.on?` · ${dshort(e.on)}`:""} <a class="gb-void" data-set="${sno}" data-seq="${esc(e.seq)}" data-scope="${scope}" title="remove">✕</a></span>`;
+    }).join(" ")||'<span class="muted" style="font-size:12px">none yet</span>';
+    // rewound yarn comes back weighed GROSS; Smart Layer nets off the rewind cones and the polythene bags (tare)
+    var rwadd=`<div class="gadd">rewound gross <input type="number" min="0" step="0.01" class="gi rw-gross" data-set="${sno}" placeholder="kg" style="width:68px">`+
+      ` cones <input type="number" min="0" step="1" class="gi rw-cones" data-set="${sno}" placeholder="0" style="width:58px">`+
+      ` @ <input type="number" min="0" step="1" class="gi rw-coneg" data-set="${sno}" value="${rwCg}" title="cone weight, grams" style="width:46px">g`+
+      ` bags <input type="number" min="0" step="1" class="gi rw-bags" data-set="${sno}" placeholder="0" style="width:52px">`+
+      ` @ <input type="number" min="0" step="1" class="gi rw-bagg" data-set="${sno}" value="${rwBg}" title="bag weight, grams" style="width:46px">g`+
+      ` on <input type="date" class="gi gb-on" data-set="${sno}"> <span class="rw-net" data-set="${sno}" style="font-size:12px;font-weight:600">net —</span>`+
+      ` <button class="btn gb-add" data-set="${sno}">Add</button></div>`;
     var wsadd=`<div class="gadd" style="margin-top:6px">rewind waste <input type="number" min="0" step="1" class="gi gs-kg" data-set="${sno}" placeholder="kg" style="width:72px"> on <input type="date" class="gi gs-on" data-set="${sno}"> <button class="btn gb-sadd" data-set="${sno}">Add</button></div>`;
     var det=`<tr class="gbd" data-set="${sno}" style="display:none"><td colspan="10" style="background:var(--field)"><div style="padding:8px 4px">`+
       `<div><b>Rewound entries</b> &nbsp; ${chips('rw',r.rewound_entries||[])}</div>${rwadd}`+
@@ -2421,7 +2432,15 @@ async function renderGullyBook(){
   $("#gl-msg").textContent="";
   $("#gl-body").querySelectorAll(".gb-exp").forEach(b=>b.onclick=()=>{ var d=$("#gl-body").querySelector(`.gbd[data-set="${CSS.escape(b.dataset.set)}"]`); if(d){ var open=d.style.display==="none"; d.style.display=open?"table-row":"none"; b.textContent=open?"▾":"▸"; } });
   $("#gl-body").querySelectorAll(".gb-done").forEach(cb=>cb.onchange=()=>gullyPost("api/gully/done",{set_no:cb.dataset.set,done:cb.checked?1:0,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }));
-  $("#gl-body").querySelectorAll(".gb-add").forEach(b=>b.onclick=()=>{ var s=b.dataset.set, kg=$("#gl-body").querySelector(`.gb-kg[data-set="${CSS.escape(s)}"]`).value, on=$("#gl-body").querySelector(`.gb-on[data-set="${CSS.escape(s)}"]`).value; if(kg==="") return; gullyPost("api/gully/rewound",{set_no:s,seq:String(Date.now()),kg:Number(kg),on:on||null,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
+  // rewound entry: read the gross weigh-in + tare, show the net live, and post gross/cones/cone_g/bags/bag_g
+  var rwFields=s=>{ var g=c=>$("#gl-body").querySelector(`.${c}[data-set="${CSS.escape(s)}"]`); return {
+    gross:g("rw-gross"), cones:g("rw-cones"), coneg:g("rw-coneg"), bags:g("rw-bags"), bagg:g("rw-bagg"),
+    on:g("gb-on"), net:g("rw-net") }; };
+  var rwNet=f=>(Number(f.gross.value||0) - Number(f.cones.value||0)*Number(f.coneg.value||0)/1000 - Number(f.bags.value||0)*Number(f.bagg.value||0)/1000);
+  var rwShow=s=>{ var f=rwFields(s); if(!f.net) return; f.net.textContent = f.gross.value===""?"net —":("net "+num(Math.round(rwNet(f)*100)/100)+" kg"); };
+  $("#gl-body").querySelectorAll(".rw-gross,.rw-cones,.rw-coneg,.rw-bags,.rw-bagg").forEach(inp=>inp.oninput=()=>rwShow(inp.dataset.set));
+  $("#gl-body").querySelectorAll(".gb-add").forEach(b=>b.onclick=()=>{ var s=b.dataset.set, f=rwFields(s); if(f.gross.value==="") return;
+    gullyPost("api/gully/rewound",{set_no:s,seq:String(Date.now()),gross:Number(f.gross.value),cones:Number(f.cones.value||0),cone_g:Number(f.coneg.value||0),bags:Number(f.bags.value||0),bag_g:Number(f.bagg.value||0),on:f.on.value||null,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
   $("#gl-body").querySelectorAll(".gb-sadd").forEach(b=>b.onclick=()=>{ var s=b.dataset.set, kg=$("#gl-body").querySelector(`.gs-kg[data-set="${CSS.escape(s)}"]`).value, on=$("#gl-body").querySelector(`.gs-on[data-set="${CSS.escape(s)}"]`).value; if(kg==="") return; gullyPost("api/gully/waste",{set_no:s,seq:String(Date.now()),kg:Number(kg),on:on||null,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
   $("#gl-body").querySelectorAll(".gb-void").forEach(a=>a.onclick=()=>{ var scope=a.dataset.scope==='waste'?"waste":"rewound"; gullyPost("api/gully/"+scope,{set_no:a.dataset.set,seq:a.dataset.seq,void:1,who:gbWho()},(ok)=>{ if(ok) renderGullyBook(); }); });
 }

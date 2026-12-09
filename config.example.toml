@@ -192,6 +192,16 @@ shrink_pct = 7           # default sizing shrinkage % (metres after shrink); per
 [gully]
 # Gully Book + Set Yield (Yarn & Fabric -> Gully Book / Set Yield) count sets from this date (blank = all sets):
 # start_date = "2026-07-01"
+# Set Yield can use its OWN start date. Leave this unset and Set Yield follows start_date above; set it to a date to
+# start Set Yield there, or to "" (empty) to keep ALL Set Yield history while the Gully Book still runs from start_date.
+# set_yield_start_date = ""
+# track_reuse: follow where rewound gully is re-used (sizing auto-match + weft line ticking). Set false for a mill
+# that wants the Gully Book as sets + set rewind ONLY (no used / in-stock / used-as-weft, no sizing auto-match).
+# track_reuse = true
+# Rewound yarn is weighed GROSS; Smart Layer nets off the empty rewind cones and polythene bags (tare). These are the
+# default tare weights prefilled on a rewound entry (grams), editable per entry. net = gross − cones×g/1000 − bags×g/1000.
+# rewind_cone_g = 65            # one empty rewind cone (grams)
+# rewind_bag_g = 80             # one empty polythene bag (grams) - set to your mill's bag
 # Real (actual) yarn count per yarn, for Set Yield's cone-length (an ERP "30/1 PC" that runs 31). Matched as a
 # substring; without a match the count is parsed from the yarn label. NO lb keys - weights stay in kg (bag_kg below).
 # actual_count = { "30/1 PC" = 31, "20/1 PC" = 21 }

@@ -610,18 +610,28 @@ class App:
         finally:
             con.close()
 
-    def _save_gully_entry(self, scope, set_no, seq, kg, on, loom=None, void=None, who=""):
+    def _save_gully_entry(self, scope, set_no, seq, kg, on, loom=None, void=None, who="",
+                          gross=None, cones=None, cone_g=None, bags=None, bag_g=None):
         """One owner dated ledger entry (rewound yarn, or weft used) for a set, kept only in Smart Layer under the
-        key '{set_no}|{seq}'. kg + date (+ optional loom); void=1 removes an entry. Dates stored as ordinals."""
+        key '{set_no}|{seq}'. kg + date (+ optional loom); void=1 removes an entry. Dates stored as ordinals.
+        A rewound entry may instead be weighed GROSS with a tare (gross, cones, cone_g, bags, bag_g): Smart Layer
+        computes the net and stores it as kg, keeping the breakdown so the chip can show 'net X (gross Y)'."""
         from datetime import date as _date
         from .. import manual
+        from ..textile import gully as _gully
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
             key = (str(set_no).strip() + "|" + str(seq).strip())[:120]
             if void:
                 manual.set_value(con, scope, key, "void", 1, who)
                 return {"ok": True}
-            if kg not in (None, ""):
+            if gross not in (None, ""):                      # gross/tare rewound entry -> compute & store the net
+                net = _gully.rewound_net(gross, cones, cone_g, bags, bag_g)
+                manual.set_value(con, scope, key, "kg", net, who)
+                for fld, val in (("gross", gross), ("cones", cones), ("cone_g", cone_g), ("bags", bags), ("bag_g", bag_g)):
+                    if val not in (None, ""):
+                        manual.set_value(con, scope, key, fld, val, who)
+            elif kg not in (None, ""):
                 manual.set_value(con, scope, key, "kg", kg, who)
             if on:
                 try:
@@ -1736,8 +1746,13 @@ def handler(app):
                         return self._send(200, app.save_gully_line(str(body.get("line_id", ""))[:120], body.get("rewound"), who))
                     if self.path == "/api/gully/done":
                         return self._send(200, app.save_gully_done(sno, body.get("done"), who))
-                    scope = "gully_rw" if self.path == "/api/gully/rewound" else "gully_waste"
-                    return self._send(200, app._save_gully_entry(scope, sno, str(body.get("seq", ""))[:40],
+                    seq = str(body.get("seq", ""))[:40]
+                    if self.path == "/api/gully/rewound":                 # may be a gross weigh-in with a tare
+                        return self._send(200, app._save_gully_entry(
+                            "gully_rw", sno, seq, body.get("kg"), body.get("on"), body.get("loom"), body.get("void"),
+                            who, gross=body.get("gross"), cones=body.get("cones"), cone_g=body.get("cone_g"),
+                            bags=body.get("bags"), bag_g=body.get("bag_g")))
+                    return self._send(200, app._save_gully_entry("gully_waste", sno, seq,
                                                                  body.get("kg"), body.get("on"),
                                                                  body.get("loom"), body.get("void"), who))
                 except Exception as e:

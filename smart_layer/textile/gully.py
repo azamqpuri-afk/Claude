@@ -53,6 +53,20 @@ def _has_column(con, table, col):
         return False
 
 
+def _f(v):
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def rewound_net(gross, cones=0, cone_g=0, bags=0, bag_g=0):
+    """Net rewound yarn from a GROSS weigh-in, less the tare: the rewind cones and the polythene bags.
+        net = gross - cones x cone_g/1000 - bags x bag_g/1000   (grams -> kg)
+    cones = bags = 0 gives net = gross (a plain net-kg entry). Only the net is used in the Gully Book."""
+    return round(_f(gross) - _f(cones) * _f(cone_g) / 1000.0 - _f(bags) * _f(bag_g) / 1000.0, 2)
+
+
 def route_for(gcfg, yarn_label):
     """The reuse route for a yarn: "sizing" or "weft". reuse_to maps a yarn label -> route; "default" is the
     fallback. Matched case-insensitively, exact first, then as a substring either way, so "30/1 PC" in config
@@ -276,6 +290,8 @@ def rewind_lines(con, cfg, as_of=None):
     override (manual scope 'gully_line', field 'rewound', 1/0), with the override winning."""
     as_of = as_of or date.today()
     gcfg = cfg["gully"]
+    if not gcfg.get("track_reuse", True):
+        return []                                    # reuse tracking off: no sizing auto-match / weft line ticking
     md, tol = int(gcfg.get("match_days", 3) or 0), float(gcfg.get("match_tolerance_pct", 1.0) or 0)
     receipts = _movements(con, gcfg.get("party_receipt_types") or [], as_of)
     override = manual.latest(con, "gully_line")      # {line_id (date|doc|yarn): {"rewound": 1/0}}
@@ -303,12 +319,25 @@ def rewind_lines(con, cfg, as_of=None):
 # ---- the Gully Book and Set Yield ------------------------------------------------------------
 
 def _start_date(gcfg):
-    """[gully].start_date (ISO) - the Gully Book / Set Yield count only sets on or after it. Blank = all sets."""
+    """[gully].start_date (ISO) - the Gully Book counts only sets on or after it. Blank = all sets."""
     s = gcfg.get("start_date")
     try:
         return date.fromisoformat(str(s)[:10]) if s else None
     except (ValueError, TypeError):
         return None
+
+
+def _set_yield_start(gcfg):
+    """Set Yield's start date. [gully].set_yield_start_date when the KEY is present - an empty string "" means all
+    sets (no date filter) - else fall back to [gully].start_date. This lets a mill run the Gully Book from a date
+    while Set Yield keeps its full history (Dost: set_yield_start_date = "", start_date = "2026-10-01")."""
+    if "set_yield_start_date" in gcfg:
+        s = gcfg.get("set_yield_start_date")
+        try:
+            return date.fromisoformat(str(s)[:10]) if s else None
+        except (ValueError, TypeError):
+            return None
+    return _start_date(gcfg)
 
 
 def _count_from_label(label):
@@ -368,7 +397,15 @@ def _ledger(con, scope):
             loom = int(loom) if loom not in (None, "") else None
         except (TypeError, ValueError):
             loom = None
-        out.setdefault(set_no, []).append({"seq": seq, "kg": float(kg), "on": on_iso, "loom": loom})
+        entry = {"seq": seq, "kg": float(kg), "on": on_iso, "loom": loom}
+        for f in ("gross", "cones", "cone_g", "bags", "bag_g"):   # a gross/tare rewound entry carries its breakdown
+            v = flds.get(f)
+            if v not in (None, ""):
+                try:
+                    entry[f] = float(v)
+                except (TypeError, ValueError):
+                    pass
+        out.setdefault(set_no, []).append(entry)
     for v in out.values():
         v.sort(key=lambda e: (e["on"] or "", e["seq"]))
     return out
@@ -428,6 +465,8 @@ def gully_book(con, cfg, as_of=None):
            "waste": round(sum(r["waste_kg"] for r in rows)),
            "unaccounted": round(sum(r["unaccounted_kg"] for r in rows))}
     return {"date": as_of.isoformat(), "start": (start.isoformat() if start else None),
+            "track_reuse": bool(gcfg.get("track_reuse", True)),
+            "rewind_cone_g": _f(gcfg.get("rewind_cone_g", 65)) or 65, "rewind_bag_g": _f(gcfg.get("rewind_bag_g", 0)),
             "rows": rows, "yarns": yarns, "totals": tot}
 
 
@@ -533,12 +572,12 @@ def _set_weaving(con, cfg):
 
 
 def set_yield(con, cfg, as_of=None):
-    """Per sized set from [gully].start_date: the theoretical warp length from the cone count and the real yarn
-    count, the cone-used %, the actual warp length/end vs the ERP set length (warping/sizing difference %), and the
-    weaving shrinkage. Rolled up per yarn."""
+    """Per sized set from [gully].set_yield_start_date (falls back to start_date; "" = all history): the theoretical
+    warp length from the cone count and the real yarn count, the cone-used %, the actual warp length/end vs the ERP
+    set length (warping/sizing difference %), and the weaving shrinkage. Rolled up per yarn."""
     as_of = as_of or date.today()
     gcfg = cfg["gully"]
-    start = _start_date(gcfg)
+    start = _set_yield_start(gcfg)                 # Set Yield can run from its own date (or all history), see above
     gs = {str(r["set_no"]): r for r in gully_sets(con, cfg, as_of)["rows"]}
     weav = _set_weaving(con, cfg)
     rows = []

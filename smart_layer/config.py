@@ -33,6 +33,11 @@ DEFAULTS = {
     "gully": {                                    # gully / rewind-yarn tracking - see smart_layer/textile/gully.py
         "start_date": "",                         # Gully Book / Set Yield start from this date (ISO); blank = all sets
         "actual_count": {},                       # per-yarn REAL (actual) count, e.g. { "30/1 PC" = 31 } - else parsed from the label
+        "track_reuse": True,                      # track where rewound gully is re-used (sizing auto-match + weft line ticking).
+                                                  # false (Dost): Gully Book is sets + set rewind ONLY - no used / in-stock /
+                                                  # used-as-weft, no sizing auto-match; the tile shows only unaccounted kg
+        "rewind_cone_g": 65,                      # default weight of one empty rewind cone (grams), prefilled on a rewound entry
+        "rewind_bag_g": 0,                        # default weight of one empty polythene bag (grams); set per mill at install
         "reuse_to": {"default": "weft"},          # per-yarn reuse route: yarn label -> "sizing" | "weft"; "default" is the fallback
         "to_sizing_types": ["to_sizer"],          # yarn_movements.move_type values that mean "yarn sent to sizing"
         "party_receipt_types": ["party_receipt"], # fresh party-yarn receipts (used to tell rewound from fresh on the sizing route)
