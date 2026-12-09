@@ -1920,6 +1920,20 @@ def test_v0241_set_yield_infers_panels_when_bwidth_missing():
     assert not w["260262"]["assumed"] and w["260262"]["shrink_pct"] == 5.1
 
 
+def test_v0241_set_yield_inference_respects_panel_vocabulary():
+    # the inference must not turn real over-production on a 1-panel beam into "2 panels": accept an inferred count
+    # only if the mill actually runs that many panels (the bwidth values seen in the data; Dost = 1 or 3).
+    from smart_layer.textile import gully
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE beams (beam_no TEXT, set_no TEXT, status TEXT, set_length_m REAL, woven_m REAL, bwidth REAL)")
+    con.execute("CREATE TABLE beam_movements (beam_no TEXT, set_no TEXT, move_type TEXT, length_m REAL, woven_m REAL, bwidth REAL)")
+    con.execute("INSERT INTO beams VALUES ('BX','SX','complete',5000,14550,3)")   # a real 3-panel beam -> vocab = {3}
+    con.execute("INSERT INTO beams VALUES ('BY','SY','complete',3000,6000,1)")    # 1-panel beam woven ~2x: over-production
+    w = gully._set_weaving(con, {})
+    assert w["SX"]["shrink_pct"] == pytest.approx(3.0, abs=0.5)                   # explicit 3 panels: resolves
+    assert w["SY"]["assumed"] and w["SY"]["shrink_pct"] is None                   # guess 2 not in {3} -> stays "panels?"
+
+
 def test_v0241_set_yield_names_low_beam():
     # nice-to-have: when one beam weaves far less of its warp than the rest of the set, name it (it drags the %).
     from smart_layer.textile import gully

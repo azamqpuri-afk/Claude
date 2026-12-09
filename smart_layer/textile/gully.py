@@ -442,6 +442,7 @@ def _set_weaving(con, cfg):
     movements - so a finished beam that has left the snapshot (its row now carries a later set) is still counted.
     Shrinkage = 1 - SUM(woven / panels) / SUM(set length) over the FINISHED beams; running until all are off."""
     length, wov, panels, fin, setof, beamno = {}, {}, {}, {}, {}, {}
+    pvocab = set()             # panel counts (>=2) actually seen in the data - the mill's real panel vocabulary
 
     def k(beam, sno):
         key = (_norm(beam), _norm(sno))
@@ -451,12 +452,14 @@ def _set_weaving(con, cfg):
 
     try:
         for beam, sno, st, ln, wv, bw in con.execute(
-                "SELECT beam_no, set_no, status, COALESCE(set_length_m,0), COALESCE(woven_m,0), COALESCE(bwidth,1) "
+                "SELECT beam_no, set_no, status, COALESCE(set_length_m,0), COALESCE(woven_m,0), bwidth "
                 "FROM beams WHERE set_no IS NOT NULL AND set_no <> ''"):
             key = k(beam, sno)
             length[key] = max(length.get(key, 0), ln or 0)
             wov[key] = max(wov.get(key, 0), wv or 0)
-            panels[key] = (bw or 1)
+            panels[key] = (float(bw) if bw else 1)
+            if bw and float(bw) >= 2:
+                pvocab.add(int(round(float(bw))))
             fin[key] = st not in ("on_loom", "sized_waiting")
     except Exception:
         pass
@@ -471,6 +474,8 @@ def _set_weaving(con, cfg):
                 wov[key] = max(wov.get(key, 0), wv or 0)
             if bw not in (None, "") and float(bw) > (panels.get(key) or 0):
                 panels[key] = float(bw)                 # the production record's panel count wins (wybeams' is often 1)
+            if bw not in (None, "") and float(bw) >= 2:
+                pvocab.add(int(round(float(bw))))
             if mt in ("from_loom_finished", "from_loom_cut"):
                 fin[key] = True
     except Exception:
@@ -498,7 +503,12 @@ def _set_weaving(con, cfg):
             # length) instead of discarding the beam and printing "panels?".
             if lnk > 0 and warp_equiv > lnk * 1.10:
                 guess = max(1, min(_MAX_PANELS, int(round(wvk / lnk))))
-                if guess > p and (wvk / guess) <= lnk * 1.10:
+                pp = (wvk / guess / lnk) if guess else 0        # per-panel woven/length (= 1 - shrinkage) at the guess
+                # accept the inferred count only if the mill actually runs that many panels (pvocab, e.g. Dost's 1/3);
+                # with no panel vocabulary in the data, fall back to a tight shrinkage band so a genuine multi-panel
+                # beam still resolves but real over-production on a 1-panel beam (odd ratio) stays "panels?".
+                ok = (guess in pvocab) if pvocab else (0.85 <= pp <= 1.05)
+                if guess > p and ok and (wvk / guess) <= lnk * 1.10:
                     p, warp_equiv = guess, wvk / guess
             if lnk > 0 and warp_equiv <= lnk * 1.10:
                 d["n_used"] += 1
