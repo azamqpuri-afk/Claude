@@ -113,20 +113,11 @@ jobs:
           path: dist/SmartLayer-Setup-*.exe
           if-no-files-found: error
 
-      - name: Stage the mill mappings for the release (so a mill can update its mapping after the install)
-        shell: cmd
-        run: |
-          mkdir dist\mappings 2>nul
-          copy /Y mappings\dost_textiles_oracle.toml dist\mappings\ >nul
-          copy /Y mappings\demo_sqlite.toml dist\mappings\ >nul
-
       - name: Publish as a Release (permanent download)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'ci-latest' }}
           name: Smart Layer ${{ steps.ver.outputs.version }}
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          files: |
-            dist/SmartLayer-Setup-*.exe
-            dist/mappings/dost_textiles_oracle.toml
+          files: dist/SmartLayer-Setup-*.exe
           fail_on_unmatched_files: true
