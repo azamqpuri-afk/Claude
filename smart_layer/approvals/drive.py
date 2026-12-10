@@ -111,6 +111,20 @@ class Drive:
     def rename(self, file_id, new_name):
         self.svc.files().update(fileId=file_id, body={"name": new_name}, fields="id", supportsAllDrives=True).execute()
 
+    def download(self, file_id):
+        from googleapiclient.http import MediaIoBaseDownload
+        buf = io.BytesIO()
+        dl = MediaIoBaseDownload(buf, self.svc.files().get_media(fileId=file_id, supportsAllDrives=True))
+        done = False
+        while not done:
+            _status, done = dl.next_chunk()
+        return buf.getvalue()
+
+    def update_media(self, file_id, data, mime="application/pdf"):
+        from googleapiclient.http import MediaIoBaseUpload
+        media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mime, resumable=False)
+        self.svc.files().update(fileId=file_id, media_body=media, fields="id", supportsAllDrives=True).execute()
+
 
 # ---- filing orchestration (unit-tested with a fake Drive) ------------------------------------
 
@@ -160,15 +174,19 @@ def file_signed_pdf(drive, root_id, drive_folder, data, name, tail, *, archive_f
     return {"file_id": file_id, "name": final, "folder_id": folder_id, "archived": archived}
 
 
-def withdraw_file(drive, root_id, drive_folder, archive_folder, current_name, new_name):
-    """Move a signed PDF out of Approved/<drive_folder> into Approved/<archive_folder>/<drive_folder> and rename it
-    to the WITHDRAWN name. Returns {file_id, name, archive_dir}. Raises if the subfolder or the signed file is gone."""
+def withdraw_file(drive, root_id, drive_folder, archive_folder, current_name, new_name, new_bytes=None):
+    """Move a signed PDF out of Approved/<drive_folder> into Approved/<archive_folder>/<drive_folder> and rename it to
+    the WITHDRAWN name. When new_bytes is given (the copy restamped with a visible WITHDRAWN mark), the file's content
+    is replaced first, keeping the same file id. Returns {file_id, name, archive_dir}. Raises if the subfolder or the
+    signed file is gone."""
     folder_id = find_child_folder(drive, root_id, drive_folder)
     if not folder_id:
         raise DriveError(f"Approved subfolder not found: {drive_folder!r}")
     match = next((f for f in drive.children(folder_id) if f["name"] == current_name), None)
     if not match:
         raise DriveError(f"signed file not found to withdraw: {current_name!r}")
+    if new_bytes is not None:
+        drive.update_media(match["id"], new_bytes)
     arch_dir = ensure_child_folder(drive, ensure_child_folder(drive, root_id, archive_folder), drive_folder)
     drive.move(match["id"], arch_dir, folder_id)
     drive.rename(match["id"], new_name)

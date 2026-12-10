@@ -2259,10 +2259,10 @@ class _FakeDrive:
         self.files = {}
         self._n = 0
 
-    def _add(self, name, parent, folder):
+    def _add(self, name, parent, folder, data=None):
         self._n += 1
         fid = f"id{self._n}"
-        self.files[fid] = {"name": name, "parent": parent, "folder": folder}
+        self.files[fid] = {"name": name, "parent": parent, "folder": folder, "data": data}
         return fid
 
     def children(self, parent_id, name=None, folders_only=False):
@@ -2281,13 +2281,19 @@ class _FakeDrive:
         return self._add(name, parent_id, True)
 
     def upload(self, parent_id, name, data, mime="application/pdf"):
-        return self._add(name, parent_id, False)
+        return self._add(name, parent_id, False, data)
 
     def move(self, file_id, add_parent, remove_parent):
         self.files[file_id]["parent"] = add_parent
 
     def rename(self, file_id, new_name):
         self.files[file_id]["name"] = new_name
+
+    def download(self, file_id):
+        return self.files[file_id]["data"] or b""
+
+    def update_media(self, file_id, data, mime="application/pdf"):
+        self.files[file_id]["data"] = data
 
 
 def test_v0250_approvals_drive_naming_and_filing():
@@ -2486,7 +2492,8 @@ def test_v0250_approvals_undo_withdraw_and_status():
     assert d.children(sub) == []                                         # moved out of the live folder
     arch_root = next(f["id"] for f in d.children(root, folders_only=True) if f["name"] == "Archive")
     arch = next(f["id"] for f in d.children(arch_root, folders_only=True) if f["name"] == "OGP Yarn")
-    assert any(" - WITHDRAWN - " in f["name"] for f in d.children(arch))
+    wfile = next(f for f in d.children(arch) if " - WITHDRAWN - " in f["name"])
+    assert d.files[wfile["id"]]["data"][:5] == b"%PDF-"                 # archived copy restamped with the WITHDRAWN mark
     cur2 = ap.current(con, "GP_YARN", "OGP_YARN-900")
     assert cur2["state"] == "final" and cur2["version"] == 2            # fresh version waiting for re-approval
     assert ap.status_by_code(con, code)["state"] == "withdrawn"         # the signed version's QR now reads withdrawn

@@ -205,3 +205,37 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
     placement = {"how": how, "page": page_index, "x": round(bx, 1), "y": round(by, 1),
                  "w": round(bw, 1), "h": round(bh, 1), "qr_text": text}
     return out.getvalue(), placement
+
+
+def stamp_withdrawn(pdf_bytes, text):
+    """Overlay a visible 'WITHDRAWN ...' mark on every page of an already-signed PDF: a red banner across the top plus
+    a faint diagonal WITHDRAWN watermark, so a PRINTED archived copy shows it too, not only the file name. Returns the
+    new bytes (page count and the original content preserved - the mark sits on top)."""
+    from io import BytesIO
+    from pypdf import PdfReader, PdfWriter
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.colors import red
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(pdf_bytes)))
+    for page in writer.pages:
+        mb = page.mediabox
+        pw, ph = float(mb.width), float(mb.height)
+        buf = BytesIO()
+        c = canvas.Canvas(buf, pagesize=(pw, ph))
+        c.setFillColor(red)
+        c.setFont("Helvetica-Bold", 12)
+        c.drawCentredString(pw / 2.0, ph - 16, str(text)[:140])
+        c.saveState()
+        try:
+            c.setFillAlpha(0.16)
+        except Exception:
+            pass
+        c.translate(pw / 2.0, ph / 2.0)
+        c.rotate(35)
+        c.setFont("Helvetica-Bold", min(70, pw / 5.0))
+        c.drawCentredString(0, 0, "WITHDRAWN")
+        c.restoreState()
+        c.save()
+        page.merge_page(PdfReader(BytesIO(buf.getvalue())).pages[0])
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()

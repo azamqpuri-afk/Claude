@@ -13,6 +13,11 @@ class ApprovalError(Exception):
     pass
 
 
+def _today():
+    from datetime import date
+    return date.today().isoformat()
+
+
 # ---- owner push (reuse Smart Layer's existing ntfy channel via the outbox) -------------------
 
 def _dash_url(cfg, doc_type=None, erp_no=None):
@@ -259,8 +264,15 @@ def withdraw(con, cfg, mapping, doc_type, erp_no, reason, who, *, to_sender=Fals
         if dv is None:
             raise ApprovalError(f"owner Drive not available: {err}")
     if cur["pdf_name"]:
+        banner = f"WITHDRAWN {_today()} - {str(reason).strip()}"
+        restamped = None                                            # best-effort visible WITHDRAWN mark on the archived copy
+        try:
+            if cur["pdf_drive_id"]:
+                restamped = sign.stamp_withdrawn(dv.download(cur["pdf_drive_id"]), banner)
+        except Exception:
+            restamped = None                                        # a download/stamp hiccup must not block the withdrawal
         drivemod.withdraw_file(dv, _root_id(acfg), folder, acfg.get("archive_folder") or "Archive",
-                               cur["pdf_name"], wname)
+                               cur["pdf_name"], wname, new_bytes=restamped)
 
     engine.withdraw(con, doc_type, erp_no, reason, who, wname)       # mark the signed version withdrawn (kept as history)
     engine.new_version(con, doc_type, erp_no, erp_date, who)         # reopen a clean version for re-approval
