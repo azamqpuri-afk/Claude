@@ -2138,12 +2138,50 @@ def test_v0250_approvals_dost_registry_remaining_five_types():
     gr = {r["erp_no"]: r for r in ap.run_list(con, reg["IGP_STORE_NEW"])}
     assert set(gr) == {"47-20261126", "8-20261205"}                    # 2 lines of GP 47 collapse to one doc
     assert gr["47-20261126"]["P_DNO"] == "47" and gr["47-20261126"]["P_DD"] == "26-NOV-26"
-    assert gr["47-20261126"]["expect"] == "47" and gr["47-20261126"]["urgent"] == 0
+    assert gr["47-20261126"]["expect"] == "47GP No" and gr["47-20261126"]["urgent"] == 0   # tight match, not a bare "47"
 
     pdf = b"%PDF-1.4 ... 8 ..."
     _, u = rp.fetch_for_doctype(reg["IGP_STORE_NEW"], "http://x", gr["8-20261205"],
-                                _get=lambda a, b: pdf, _text=lambda b: "GP No 8 ...")
+                                _get=lambda a, b: pdf, _text=lambda b: "Store GRN ... 8GP No : 05-12-2026 ...")
     assert "P_DNO=8" in u and "P_DD=05-DEC-26" in u and "P_UC=01" in u and "P_YC" not in u
+
+
+def test_v0250_approvals_live_topup_short_window_preserves_history(tmp_path):
+    # 0.25 Approvals latency: the live refresh tops up the gate-pass SOURCE entities (daily full-history syncs) with
+    # a short window, so a new OUTWARD gate pass reaches the approval queue in ~5 min - WITHOUT wiping the full
+    # history the daily sync built (the windowed delete only clears the short window; older rows survive).
+    from datetime import date as _d, timedelta as _t
+
+    class FakeMapping:
+        name = "fake"
+        entities = {"yarn_movements": "x", "fabric_dispatches": "x", "beam_movements": "x", "loom_monitor": "x"}
+        source = {}
+
+    class FakeERP:
+        def __init__(self): self.mapping = FakeMapping(); self.calls = {}
+        def fetch(self, name, since, as_of=None):
+            self.calls[name] = since
+            if name == "yarn_movements":
+                cols = schema.BY_NAME["yarn_movements"].column_names
+                row = {c: None for c in cols}
+                row.update(move_date=_d.today().isoformat(), gatepass_no="900", tt="OGP_YARN",
+                           move_type="sale", yarn_code="Y", kg=1)          # a fresh outward GP, inside the window
+                return iter([tuple(row[c] for c in cols)])
+            return iter([])
+
+    con = store.open_store(tmp_path / "a.db")
+    old = (_d.today() - _t(days=120)).isoformat()                           # a pre-window row from the daily full sync
+    with con:
+        con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, move_type, yarn_code, kg) VALUES (?,?,?,?,?,?)",
+                    (old, "100", "IGP_YARN", "party_receipt", "Y", 5))
+    fe = FakeERP()
+    store.sync_approvals_live(con, fe, 3, log=lambda *_: None)
+    assert fe.calls["yarn_movements"] == _d.today() - _t(days=3)            # short window, not since=1900
+    assert set(fe.calls) == {"yarn_movements", "fabric_dispatches", "beam_movements"}   # loom_monitor not an approvals source
+    nums = {r[0] for r in con.execute("SELECT gatepass_no FROM yarn_movements")}
+    assert "100" in nums and "900" in nums                                 # old history preserved; new GP added
+    assert store.sync_approvals_live(con, fe, 3, entities=["loom_monitor"]) == {}       # narrowing to a non-source = no-op
+    con.close()
 
 
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):

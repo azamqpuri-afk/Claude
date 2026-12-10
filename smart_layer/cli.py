@@ -205,8 +205,11 @@ def _cmd_sync(cfg, args):
             print("Nothing to sync: none of the named data sets are refreshed by the live sync.")
             return 0
         print(f"Live sync from {e.mapping.name} (last {days} days: {', '.join(ent)})")  # rest are left to the daily sync
-        res = store.sync(_store(cfg), e, days, entities=ent, full_history=(), fabric_history=False,
+        st = _store(cfg)
+        res = store.sync(st, e, days, entities=ent, full_history=(), fabric_history=False,
                          short_history=short, track_changes=True)
+        if not args.entities:                            # 0.25 Approvals: top up outward GPs for ~5-min approval latency
+            store.sync_approvals_live(st, e, days, log=lambda *_: None)
         _folding_tick(cfg)                               # 0.24 Folding: poll Drive + read new forms (no-op when off)
         _gate_tick(cfg)                                  # 0.24 Gate: poll Drive + read new gate slips (no-op when off)
         return _sync_exit(res)

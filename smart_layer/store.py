@@ -268,6 +268,26 @@ LIVE_ENTITIES = ("loom_production", "loom_monitor", "loom_monitor_live", "loom_s
                  "account_balances")
 
 
+# 0.25 Approvals latency: the gate-pass SOURCE entities below are daily full-history syncs (contract closing and
+# fabric stock need each contract's whole life), so a brand-new OUTWARD gate pass would otherwise not reach the
+# approval queue - and so could not be pushed on Final - until the next daily sync. The live refresh therefore TOPS
+# THESE UP with a short window too, via sync_approvals_live(): a plain windowed pull with full_history overridden to
+# (), so only the last few days are deleted and re-inserted and the full history from the daily sync is left intact.
+# It is a SEPARATE call (not LIVE_ENTITIES) so the change feed and the month-end fabric history are untouched.
+APPROVALS_LIVE_ENTITIES = ("yarn_movements", "fabric_dispatches", "beam_movements")
+
+
+def sync_approvals_live(con, erp, days, entities=None, log=print):
+    """Top up the gate-pass source entities with a short window on the live refresh (0.25 approvals latency), so a
+    new outward gate pass appears within ~5 minutes. Windowed (full_history=()), change-feed and fabric-history off,
+    so the full history the daily sync builds is preserved. `entities` None = all approvals sources; a list narrows
+    to those that are approvals sources (anything else is ignored). Returns the per-entity row counts."""
+    want = [x for x in (entities or APPROVALS_LIVE_ENTITIES) if x in APPROVALS_LIVE_ENTITIES]
+    if not want:
+        return {}
+    return sync(con, erp, days, entities=want, full_history=(), fabric_history=False, track_changes=False, log=log)
+
+
 # Entities whose history is capped SHORTER than the main window, no matter how large history_days is: the raw
 # loom stop log is huge (~1M rows at 400 days) and the twin check only needs the last few days. The cap is
 # min(history_days, N), so the live sync (small window) still pulls even less. Override N via [sync] loom_stops_days.

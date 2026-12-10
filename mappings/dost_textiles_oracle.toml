@@ -861,7 +861,7 @@ const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01" }
 send_role = "accountant"
 stamp = { page = 0, page_w = 576, page_h = 792, x = 315, y = 264, box_w = 120, box_h = 40, label = "Approved By" }
 list_sql = """
-SELECT gp_no || '-' || strftime('%Y%m%d', gp_date) AS erp_no, gp_no AS expect, gp_date AS erp_date,
+SELECT gp_no || '-' || strftime('%Y%m%d', gp_date) AS erp_no, gp_no || 'GP No' AS expect, gp_date AS erp_date,
        MIN(supplier_name) AS party, gp_no AS P_DNO,
        strftime('%d', gp_date) || '-' || CASE strftime('%m', gp_date)
          WHEN '01' THEN 'JAN' WHEN '02' THEN 'FEB' WHEN '03' THEN 'MAR' WHEN '04' THEN 'APR'

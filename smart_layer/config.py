@@ -105,8 +105,11 @@ DEFAULTS = {
         "start_date": "",                         # list docs from this date; unsigned docs from before it are backfilled once
         "reminder_minutes": 30,                   # push a reminder if an URGENT (outward) doc is still unsigned this long after Final
         "rwservlet_base": "",                     # the ERP Oracle Reports URL, e.g. http://OWNER-PC:7001/reports/rwservlet (read-only)
-        "signature_image": "",                    # path to the owner's signature PNG (transparent background), stamped on approval
-        "drive_scope": "drive.file",              # "drive.file" (Smart Layer owns the Approved tree) or "drive" (write into an existing folder)
+        "signature_file": "",                     # local path to the owner's signature PNG, stamped on approval. NEVER in the repo;
+        #                                           placed at install. Works with a transparent (alpha) PNG; near-white is treated
+        #                                           as transparent so a white-background scan also stamps cleanly.
+        "drive_scope": "drive",                   # owner's choice: "drive" (write into his EXISTING Approved/<type> folders) or
+        #                                           "drive.file" (Smart Layer owns the Approved tree). Owner uses full "drive".
         "owner_token_file": "approvals_owner.token",  # the owner's Drive OAuth refresh token, sealed to this machine (secret.py / DPAPI)
         "approved_folder": "Approved",            # Drive folder the signed PDFs go into, per doc type
         "archive_folder": "Archive",              # old signed PDFs move here (under Approved) when a doc is corrected and re-signed
