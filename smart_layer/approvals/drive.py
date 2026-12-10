@@ -106,9 +106,17 @@ class Drive:
 
 # ---- filing orchestration (unit-tested with a fake Drive) ------------------------------------
 
+def _norm(s):
+    return re.sub(r"\s+", " ", str(s or "").strip()).lower()
+
+
 def find_child_folder(drive, parent_id, name):
-    for f in drive.children(parent_id, name=name, folders_only=True):
-        return f["id"]
+    """Resolve a subfolder by name, case- and whitespace-insensitively (Drive's own name='' query is exact, so we
+    list the folders and match normalised). Returns the id or None - the caller decides whether a miss is an error."""
+    want = _norm(name)
+    for f in drive.children(parent_id, folders_only=True):
+        if _norm(f.get("name")) == want:
+            return f["id"]
     return None
 
 

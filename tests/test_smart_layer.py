@@ -2320,6 +2320,39 @@ def test_v0250_approvals_drive_naming_and_filing():
         dv.file_signed_pdf(d, root, "No Such Folder", b"%PDF", name, tail)
 
 
+def test_v0250_approvals_approve_path_and_change_detection():
+    # 0.25: the owner approve path end to end - fetch (faked) -> stamp (real) -> Drive (fake) -> record snapshot +
+    # Drive ref; then an ERP edit after signing flips the doc to 'changed'.
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    from PIL import Image
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, yarn_name, bags) "
+                "VALUES ('2026-12-02','622','IGP_YARN','Haroon','34 PC',10)")
+    con.commit()
+
+    # a tiny ERP print + signature, and a fake Drive with the type's Approved subfolder present
+    pbuf = BytesIO(); pc = canvas.Canvas(pbuf, pagesize=(612, 792)); pc.drawString(72, 700, "IGP YARN 622"); pc.showPage(); pc.save()
+    erp_pdf = pbuf.getvalue()
+    sbuf = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sbuf, "PNG"); sig = sbuf.getvalue()
+    d = _FakeDrive(); root = "ROOT"; d.create_folder(root, "Yarn Received (Yarn From Party)")
+    cfg = config.Config({"approvals": {"approved_folder_id": root, "file_prefix": "SL", "snapshot_round": 3}}, ROOT)
+
+    ap.mark_final(con, "GP_YARN", "IGP_YARN-622", "2026-12-02", "accountant", urgent=False)
+    r = flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-622", "owner",
+                     fetch_fn=lambda dc, base, row: (erp_pdf, "http://x"), drive_obj=d, signature=sig)
+    assert r["state"] == "approved" and r["pdf_name"].startswith("SL(") and r["pdf_name"].endswith("20261202.pdf")
+    assert r["snapshot_hash"] and '"snapshot_hash"' in r["qr_payload"]
+    assert any(f["name"] == r["pdf_name"] for f in d.children(d.children(root, folders_only=True)[0]["id"]))  # filed in the subfolder
+
+    # unchanged ERP -> stays approved; an edit (bags 10 -> 99) -> 'changed'
+    assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622")["state"] == "approved"
+    con.execute("UPDATE yarn_movements SET bags = 99 WHERE gatepass_no = '622'"); con.commit()
+    assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622")["state"] == "changed"
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)
