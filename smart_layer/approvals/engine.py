@@ -12,7 +12,7 @@ import hashlib
 import json
 from datetime import datetime
 
-STATES = ("pending", "final", "approved", "sent_back", "changed")
+STATES = ("pending", "final", "approved", "sent_back", "changed", "pending_approve", "withdrawn")
 
 
 def _now():
@@ -151,6 +151,66 @@ def new_version(con, doc_type, erp_no, erp_date, who):
                     "created_at, updated_at) VALUES (?,?,?,?, 'final', ?, ?, ?, ?, ?)",
                     (str(doc_type), str(erp_no), erp_date, v, (r["urgent"] if r else 0), who, now, now, now))
     return current(con, doc_type, erp_no)
+
+
+def start_approve(con, doc_type, erp_no, who):
+    """Owner tapped Approve: enter the undo window (state 'pending_approve'). NOTHING irreversible happens yet - no
+    Drive upload, no push, no record. finalize_due() runs the real approve after [approvals].undo_seconds; undo_approve()
+    cancels it. Only a doc currently waiting (final/sent_back/changed) can enter the window."""
+    r = current(con, doc_type, erp_no)
+    if not r or r["state"] not in ("final", "sent_back", "changed"):
+        return None
+    now = _now()
+    with con:
+        con.execute("UPDATE approvals SET state='pending_approve', decided_by=?, decided_at=?, reason=NULL, updated_at=? "
+                    "WHERE id=?", (who, now, now, r["id"]))
+    return current(con, doc_type, erp_no)
+
+
+def undo_approve(con, doc_type, erp_no):
+    """Undo within the window: a 'pending_approve' doc returns to waiting ('final'); nothing was signed or uploaded."""
+    r = current(con, doc_type, erp_no)
+    if not r or r["state"] != "pending_approve":
+        return r
+    now = _now()
+    with con:
+        con.execute("UPDATE approvals SET state='final', decided_by=NULL, decided_at=NULL, updated_at=? WHERE id=?",
+                    (now, r["id"]))
+    return current(con, doc_type, erp_no)
+
+
+def due_approvals(con, undo_seconds):
+    """The (doc_type, erp_no, decided_by) of docs whose undo window has elapsed - ready for the real approve."""
+    from datetime import timedelta
+    cutoff = (datetime.now() - timedelta(seconds=int(undo_seconds or 0))).isoformat(sep=" ", timespec="seconds")
+    cur = con.execute("SELECT doc_type, erp_no, decided_by FROM approvals WHERE state='pending_approve' "
+                      "AND decided_at IS NOT NULL AND decided_at <= ?", (cutoff,))
+    return [(r[0], r[1], r[2]) for r in cur.fetchall()]
+
+
+def withdraw(con, doc_type, erp_no, reason, who, archived_name):
+    """Withdraw an already-approved doc (reason required): mark the current signed version 'withdrawn', keep its
+    snapshot/QR and point pdf_name at the archived WITHDRAWN copy. The caller then opens a fresh version (via
+    new_version / send_back) for possible re-approval, so both versions are kept. Never deletes anything."""
+    r = current(con, doc_type, erp_no)
+    if not r or r["state"] != "approved":
+        return None
+    now = _now()
+    with con:
+        con.execute("UPDATE approvals SET state='withdrawn', reason=?, decided_by=?, decided_at=?, pdf_name=?, "
+                    "updated_at=? WHERE id=?", (reason, who, now, archived_name, now, r["id"]))
+    return current(con, doc_type, erp_no)
+
+
+def status_by_code(con, code):
+    """Resolve a QR verification code (the signed version's snapshot_hash) to its status, for the gate / status
+    lookup: the matching version's doc_type, erp_no, version, state, decided_at and reason, or None."""
+    if not str(code or "").strip():
+        return None
+    cur = con.execute("SELECT doc_type, erp_no, version, state, decided_at, reason FROM approvals "
+                      "WHERE snapshot_hash=? ORDER BY version DESC LIMIT 1", (str(code),))
+    rows = _dicts(cur)
+    return rows[0] if rows else None
 
 
 def detect_change(con, doc_type, erp_no, current_hash):

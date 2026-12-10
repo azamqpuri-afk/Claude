@@ -2286,6 +2286,9 @@ class _FakeDrive:
     def move(self, file_id, add_parent, remove_parent):
         self.files[file_id]["parent"] = add_parent
 
+    def rename(self, file_id, new_name):
+        self.files[file_id]["name"] = new_name
+
 
 def test_v0250_approvals_drive_naming_and_filing():
     # 0.25: the signed PDF files into Approved/<drive_folder> with the agreed name; a first-sign collision gets a
@@ -2435,6 +2438,60 @@ def test_v0250_approvals_push_on_final_and_reminder():
     # a role that may not send the type is refused
     with pytest.raises(flow.ApprovalError):
         flow.send_for_approval(con, cfg, m, "GP_YARN", "OGP_YARN-700", "x", "production")
+
+
+def test_v0250_approvals_undo_withdraw_and_status():
+    # 0.25 owner GO: a 10-s undo window (nothing irreversible until it elapses), withdraw-after-signing (archive +
+    # rename + reopen for re-approval, both versions kept), and a QR-code status lookup.
+    from io import BytesIO
+    from datetime import datetime, timedelta
+    from reportlab.pdfgen import canvas
+    from PIL import Image
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) "
+                "VALUES ('2026-12-05','900','OGP_YARN','A',4)")
+    con.commit()
+    pb = BytesIO(); pc = canvas.Canvas(pb, pagesize=(612, 792)); pc.drawString(72, 700, "x"); pc.showPage(); pc.save()
+    sb = BytesIO(); Image.new("RGBA", (10, 10), (0, 0, 0, 255)).save(sb, "PNG")
+    d = _FakeDrive(); root = "ROOT"; sub = d.create_folder(root, "OGP Yarn")
+    cfg = config.Config({"approvals": {"approved_folder_id": root, "file_prefix": "SL", "undo_seconds": 10},
+                         "notify": {}, "serve": {}}, ROOT)
+    hooks = dict(fetch_fn=lambda dc, b, row: (pb.getvalue(), "u"), drive_obj=d, signature=sb.getvalue())
+
+    ap.mark_final(con, "GP_YARN", "OGP_YARN-900", "2026-12-05", "acc", urgent=True)
+    # Approve -> undo window; nothing filed, no record yet
+    flow.request_approve(con, cfg, m, "GP_YARN", "OGP_YARN-900", "owner")
+    assert ap.current(con, "GP_YARN", "OGP_YARN-900")["state"] == "pending_approve" and d.children(sub) == []
+    assert flow.finalize_due(con, cfg, m, **hooks) == []                 # window not elapsed
+    flow.undo(con, "GP_YARN", "OGP_YARN-900")
+    assert ap.current(con, "GP_YARN", "OGP_YARN-900")["state"] == "final" and d.children(sub) == []
+
+    # Approve again, force the window elapsed -> the real approve runs and files the signed PDF
+    flow.request_approve(con, cfg, m, "GP_YARN", "OGP_YARN-900", "owner")
+    con.execute("UPDATE approvals SET decided_at=? WHERE state='pending_approve'",
+                ((datetime.now() - timedelta(seconds=30)).isoformat(sep=" ", timespec="seconds"),)); con.commit()
+    res = flow.finalize_due(con, cfg, m, **hooks)
+    assert res and res[0][2] is True
+    cur = ap.current(con, "GP_YARN", "OGP_YARN-900")
+    assert cur["state"] == "approved" and len(d.children(sub)) == 1
+    code = cur["snapshot_hash"]
+    assert ap.status_by_code(con, code)["state"] == "approved"
+
+    # Withdraw (reason required) -> file archived + renamed WITHDRAWN, a fresh version reopened, QR reads withdrawn
+    with pytest.raises(flow.ApprovalError):
+        flow.withdraw(con, cfg, m, "GP_YARN", "OGP_YARN-900", "", "owner", drive_obj=d)   # reason required
+    flow.withdraw(con, cfg, m, "GP_YARN", "OGP_YARN-900", "boss said hold", "owner", drive_obj=d)
+    assert d.children(sub) == []                                         # moved out of the live folder
+    arch_root = next(f["id"] for f in d.children(root, folders_only=True) if f["name"] == "Archive")
+    arch = next(f["id"] for f in d.children(arch_root, folders_only=True) if f["name"] == "OGP Yarn")
+    assert any(" - WITHDRAWN - " in f["name"] for f in d.children(arch))
+    cur2 = ap.current(con, "GP_YARN", "OGP_YARN-900")
+    assert cur2["state"] == "final" and cur2["version"] == 2            # fresh version waiting for re-approval
+    assert ap.status_by_code(con, code)["state"] == "withdrawn"         # the signed version's QR now reads withdrawn
+    assert any(k.startswith("appr-withdraw-GP_YARN-OGP_YARN-900")
+               for (k,) in con.execute("SELECT dedup_key FROM push_outbox"))   # urgent withdraw pushed the sender
 
 
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):

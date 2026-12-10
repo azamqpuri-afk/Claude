@@ -145,7 +145,7 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
         dv, err = drivemod.service(cfg)
         if dv is None:
             raise ApprovalError(f"owner Drive not available: {err}")
-    root_id = acfg.get("test_folder_id") or acfg.get("approved_folder_id") or ""   # test_folder_id overrides while set
+    root_id = _root_id(acfg)                                         # test_folder_id overrides approved_folder_id while set
     if not root_id:
         raise ApprovalError("no [approvals].approved_folder_id configured")
     folder = str(row.get("drive_folder") or "")
@@ -184,6 +184,91 @@ def board(con, cfg, mapping, role):
                     "on_demand": engine.is_on_demand(dc), "rows": live_rows,
                     "summary": engine.summary(live_rows), "backfill": backfill})
     return out
+
+
+def _root_id(acfg):
+    return acfg.get("test_folder_id") or acfg.get("approved_folder_id") or ""
+
+
+# ---- 10-second undo window -------------------------------------------------------------------
+
+def request_approve(con, cfg, mapping, doc_type, erp_no, who):
+    """Owner tapped Approve: enter the undo window (no Drive, no push, no record yet). The server schedules the real
+    approve after [approvals].undo_seconds; undo() cancels it. Returns the row (state 'pending_approve')."""
+    _doctype(mapping, doc_type)
+    r = engine.start_approve(con, doc_type, erp_no, who)
+    if not r:
+        raise ApprovalError(f"{doc_type} {erp_no}: not in a state that can be approved")
+    return r
+
+
+def undo(con, doc_type, erp_no):
+    """Tap Undo within the window: the doc returns to waiting; nothing was signed or uploaded."""
+    return engine.undo_approve(con, doc_type, erp_no)
+
+
+def finalize_due(con, cfg, mapping, **hooks):
+    """Run the real approve() for every doc whose undo window has elapsed. Returns [(doc_type, erp_no, ok, error)].
+    Used both by the server's delayed job and by a sweep on start (so a restart within the window still completes)."""
+    secs = int(cfg["approvals"].get("undo_seconds", 10) or 10)
+    out = []
+    for doc_type, erp_no, who in engine.due_approvals(con, secs):
+        try:
+            approve(con, cfg, mapping, doc_type, erp_no, who or "owner", **hooks)
+            out.append((doc_type, erp_no, True, None))
+        except Exception as exc:
+            out.append((doc_type, erp_no, False, str(exc)[:140]))
+    return out
+
+
+# ---- withdraw an approved doc ----------------------------------------------------------------
+
+def notify_withdraw(con, cfg, doc_type, erp_no, reason):
+    from .. import outbox
+    return outbox.queue(con, f"appr-withdraw-{doc_type}-{erp_no}-{_wd_seq(con, doc_type, erp_no)}",
+                        f"Withdrawn: {doc_type} {erp_no}", f"{(reason or '').strip()}", priority="high",
+                        click=_dash_url(cfg, doc_type, erp_no), tags="rotating_light")
+
+
+def _wd_seq(con, doc_type, erp_no):
+    r = engine.current(con, doc_type, erp_no)
+    return (r or {}).get("version", 0)
+
+
+def withdraw(con, cfg, mapping, doc_type, erp_no, reason, who, *, to_sender=False, drive_obj=None):
+    """Withdraw an approved doc (reason required). Moves the signed PDF to Approved/<archive>/<folder> renamed
+    WITHDRAWN, marks the signed version 'withdrawn' (keeping its snapshot/QR), then reopens a fresh version for
+    re-approval - waiting for the owner, or sent back to the sender with the reason. History keeps who/when/reason and
+    both versions; nothing is deleted. Pushes the sender for an urgent doc. Returns the new current row."""
+    if not str(reason or "").strip():
+        raise ApprovalError("a reason is required to withdraw")
+    doctype_cfg = _doctype(mapping, doc_type)
+    cur = engine.current(con, doc_type, erp_no)
+    if not cur or cur["state"] != "approved":
+        raise ApprovalError(f"{doc_type} {erp_no}: only an approved doc can be withdrawn")
+    acfg = cfg["approvals"]
+    row = find_row(con, doctype_cfg, erp_no) or {}
+    folder = str(row.get("drive_folder") or "")
+    code = str(row.get("drive_code") or f"{doc_type}-{erp_no}")
+    erp_date = str(cur["erp_date"] or row.get("erp_date") or "")[:10]
+    wname = drivemod.withdrawn_name(acfg.get("file_prefix") or "SL", cur["id"], code, erp_date)
+
+    dv = drive_obj
+    if dv is None:
+        dv, err = drivemod.service(cfg)
+        if dv is None:
+            raise ApprovalError(f"owner Drive not available: {err}")
+    if cur["pdf_name"]:
+        drivemod.withdraw_file(dv, _root_id(acfg), folder, acfg.get("archive_folder") or "Archive",
+                               cur["pdf_name"], wname)
+
+    engine.withdraw(con, doc_type, erp_no, reason, who, wname)       # mark the signed version withdrawn (kept as history)
+    engine.new_version(con, doc_type, erp_no, erp_date, who)         # reopen a clean version for re-approval
+    if to_sender:
+        engine.send_back(con, doc_type, erp_no, reason, who)
+    if row.get("urgent"):
+        notify_withdraw(con, cfg, doc_type, erp_no, reason)
+    return engine.current(con, doc_type, erp_no)
 
 
 def recheck(con, cfg, mapping, doc_type, erp_no):
