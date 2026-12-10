@@ -2403,6 +2403,40 @@ def dv_find(d, parent, name):
     return dv.find_child_folder(d, parent, name)
 
 
+def test_v0250_approvals_push_on_final_and_reminder():
+    # 0.25: marking an URGENT doc Final queues a high-priority owner push with a click to the approvals screen; a
+    # non-urgent one does not. The reminder sweep re-pushes an urgent doc still unsigned past reminder_minutes, once.
+    from datetime import datetime, timedelta
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) VALUES (?,?,?,?,?)",
+                    [("2026-12-05", "700", "OGP_YARN", "A", 1),     # outward -> urgent
+                     ("2026-12-05", "701", "IGP_YARN", "B", 2)])    # inward -> not urgent
+    con.commit()
+    cfg = config.Config({"approvals": {"reminder_minutes": 30},
+                         "notify": {"dashboard_url": "http://dbserver:8080"}, "serve": {}}, ROOT)
+
+    flow.send_for_approval(con, cfg, m, "GP_YARN", "OGP_YARN-700", "acc", "accountant")
+    flow.send_for_approval(con, cfg, m, "GP_YARN", "IGP_YARN-701", "acc", "accountant")
+    pushes = {r[0]: r[1] for r in con.execute("SELECT dedup_key, click FROM push_outbox")}
+    assert "appr-final-GP_YARN-OGP_YARN-700" in pushes                      # urgent pushed
+    assert "appr-final-GP_YARN-IGP_YARN-701" not in pushes                  # non-urgent not pushed
+    assert pushes["appr-final-GP_YARN-OGP_YARN-700"] == "http://dbserver:8080/approvals?type=GP_YARN&no=OGP_YARN-700"
+
+    assert flow.reminders(con, cfg) == 0                                    # not old enough yet
+    old = (datetime.now() - timedelta(minutes=45)).isoformat(sep=" ", timespec="seconds")
+    con.execute("UPDATE approvals SET sent_at=? WHERE doc_type='GP_YARN' AND erp_no='OGP_YARN-700'", (old,))
+    con.commit()
+    assert flow.reminders(con, cfg) == 1                                    # now re-pushed
+    assert con.execute("SELECT reminded_at FROM approvals WHERE erp_no='OGP_YARN-700'").fetchone()[0] is not None
+    assert flow.reminders(con, cfg) == 0                                    # once only (reminded_at guards)
+
+    # a role that may not send the type is refused
+    with pytest.raises(flow.ApprovalError):
+        flow.send_for_approval(con, cfg, m, "GP_YARN", "OGP_YARN-700", "x", "production")
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)

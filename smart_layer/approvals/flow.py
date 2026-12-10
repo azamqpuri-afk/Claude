@@ -13,6 +13,73 @@ class ApprovalError(Exception):
     pass
 
 
+# ---- owner push (reuse Smart Layer's existing ntfy channel via the outbox) -------------------
+
+def _dash_url(cfg, doc_type=None, erp_no=None):
+    """The approvals screen URL for the push click, opening on one doc when given. Uses the same dashboard_url the
+    other Smart Layer pushes use; None when none is configured (the push still goes, just without a click)."""
+    base = str((cfg["notify"].get("dashboard_url") if hasattr(cfg["notify"], "get") else "")
+               or (cfg["serve"].get("url") if hasattr(cfg["serve"], "get") else "") or "").rstrip("/")
+    if not base:
+        return None
+    u = base + "/approvals"
+    if doc_type and erp_no is not None:
+        from urllib.parse import quote
+        u += f"?type={quote(str(doc_type))}&no={quote(str(erp_no))}"
+    return u
+
+
+def notify_final(con, cfg, doc_type, erp_no, row):
+    """When an URGENT (outward) doc is marked Final, push the owner high-priority with a click that opens the
+    approvals screen on it. Idempotent on the doc (outbox dedup). Returns True if a push was queued."""
+    if not row or not row.get("urgent"):
+        return False
+    from .. import outbox
+    code = row.get("drive_code") or f"{doc_type} {erp_no}"
+    body = (str(row.get("summary") or "").strip() or f"{doc_type} {erp_no}") + " - tap to review and approve."
+    return outbox.queue(con, f"appr-final-{doc_type}-{erp_no}", f"Approval needed: {code}", body,
+                        priority="high", click=_dash_url(cfg, doc_type, erp_no), tags="pencil")
+
+
+def reminders(con, cfg):
+    """Sweep for URGENT docs still at 'final' longer than [approvals].reminder_minutes since they were sent, and
+    re-push once (reminded_at guards a second). Called on the live sync tick. Returns the number pushed."""
+    from datetime import datetime, timedelta
+    from .. import outbox
+    mins = int(cfg["approvals"].get("reminder_minutes", 30) or 30)
+    cutoff = (datetime.now() - timedelta(minutes=mins)).isoformat(sep=" ", timespec="seconds")
+    rows = con.execute("SELECT doc_type, erp_no, sent_at FROM approvals WHERE state='final' AND urgent=1 "
+                       "AND reminded_at IS NULL AND sent_at IS NOT NULL AND sent_at <= ?", (cutoff,)).fetchall()
+    n = 0
+    for doc_type, erp_no, sent_at in rows:
+        if outbox.queue(con, f"appr-remind-{doc_type}-{erp_no}", f"Still waiting: {doc_type} {erp_no}",
+                        f"An urgent approval sent {sent_at} is still unsigned.", priority="high",
+                        click=_dash_url(cfg, doc_type, erp_no), tags="hourglass"):
+            with con:
+                con.execute("UPDATE approvals SET reminded_at=? WHERE doc_type=? AND erp_no=? AND state='final'",
+                            (datetime.now().isoformat(sep=" ", timespec="seconds"), doc_type, erp_no))
+            n += 1
+    return n
+
+
+def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True):
+    """Sender action: mark a doc Final (ready for the owner) or Pending. Enforces the send role, carries the type's
+    urgent flag, and on a Final of an urgent doc queues the owner push. Returns the approval row."""
+    doctype_cfg = _doctype(mapping, doc_type)
+    if not engine.can_send(doctype_cfg, role):
+        raise ApprovalError(f"role {role!r} may not send {doc_type}")
+    row = find_row(con, doctype_cfg, erp_no)
+    if not row:
+        raise ApprovalError(f"{doc_type} {erp_no}: not in the current ERP listing")
+    erp_date = str(row.get("erp_date") or "")[:10]
+    urgent = bool(row.get("urgent"))
+    if final:
+        r = engine.mark_final(con, doc_type, erp_no, erp_date, who, urgent=urgent)
+        notify_final(con, cfg, doc_type, erp_no, row)
+        return r
+    return engine.mark_pending(con, doc_type, erp_no, erp_date, who, urgent=urgent)
+
+
 def snapshot_fields(row):
     """The ERP fields whose change (after signing) means the doc was edited. The WHOLE list row is hashed, summary
     included: the summary string carries the doc's quantities (bags, metres, item count ...), so a correction to the

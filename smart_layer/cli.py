@@ -210,6 +210,14 @@ def _cmd_sync(cfg, args):
                          short_history=short, track_changes=True)
         if not args.entities:                            # 0.25 Approvals: top up outward GPs for ~5-min approval latency
             store.sync_approvals_live(st, e, days, log=lambda *_: None)
+            if cfg["approvals"].get("enabled"):          # 0.25: re-push urgent docs still unsigned after reminder_minutes
+                try:
+                    from .approvals import flow as _aflow
+                    from . import outbox as _outbox
+                    if _aflow.reminders(st, cfg):
+                        _outbox.flush(st, cfg)
+                except Exception as _ex:
+                    print(f"approvals reminder skipped: {type(_ex).__name__}: {_ex}"[:120])
         _folding_tick(cfg)                               # 0.24 Folding: poll Drive + read new forms (no-op when off)
         _gate_tick(cfg)                                  # 0.24 Gate: poll Drive + read new gate slips (no-op when off)
         return _sync_exit(res)

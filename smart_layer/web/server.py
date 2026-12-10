@@ -350,6 +350,14 @@ class App:
                         res = store.sync(con, e, live_days, entities=list(store.LIVE_ENTITIES),
                                          full_history=(), fabric_history=False, log=lambda *_: None, track_changes=True)
                         store.sync_approvals_live(con, e, live_days, log=lambda *_: None)  # 0.25: new outward GPs reach the queue in ~5 min
+                        if self.cfg["approvals"].get("enabled"):      # 0.25: re-push urgent docs still unsigned past reminder_minutes
+                            try:
+                                from ..approvals import flow as _aflow
+                                from .. import outbox as _outbox
+                                if _aflow.reminders(con, self.cfg):
+                                    _outbox.flush(con, self.cfg)
+                            except Exception:
+                                pass
                     failed = res.get("_failed") or []
                     if failed:
                         err = "Some data sets did not sync: " + ", ".join(failed)
