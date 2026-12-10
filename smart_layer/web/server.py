@@ -893,11 +893,11 @@ class App:
     def weft_monthly(self):
         return self._weft_call("weft_monthly", None)
 
-    def production_verify(self, day=None):
+    def production_verify(self, day=None, d_from=None, d_to=None):
         from ..folding import verify
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
-            return verify.production_status(con, self.cfg, day)
+            return verify.production_status(con, self.cfg, day, d_from, d_to)
         finally:
             con.close()
 
@@ -1329,9 +1329,11 @@ def get_response(app, path, query, check_licence=True):
         if path == "/api/looms/prodverify":              # 0.24: each ERP production roll verified vs forms + scoreboard
             try:
                 pday = date.fromisoformat(params["date"]) if params.get("date") else None
+                pfrom = date.fromisoformat(params["from"]) if params.get("from") else None
+                pto = date.fromisoformat(params["to"]) if params.get("to") else None
             except ValueError:
-                return 400, {"error": "date must be YYYY-MM-DD"}, "application/json", {}
-            return 200, app.production_verify(pday), "application/json", {}
+                return 400, {"error": "date / from / to must be YYYY-MM-DD"}, "application/json", {}
+            return 200, app.production_verify(pday, pfrom, pto), "application/json", {}
         if path == "/api/looms/monthcheck":              # 0.24: month-end closing check per loom, ERP vs scoreboard
             month = params.get("month") or None
             fmt = params.get("fmt", "json")

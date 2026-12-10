@@ -3079,19 +3079,79 @@ async function loadMonthCheck(){
 }
 function openLedgerFor(code,from,to){ pendingLedger={code:code,from:from,to:to}; wvSetView("ledger"); }
 
-async function loadProdVerify(){
+// 0.24: ERP production check — a per-roll table (one row per ERP production roll) under the day banner.
+var pvState={date:"",from:"",to:"",range:false,sort:"loom_no",dir:1,filter:"all",data:null};
+var PV_ICON={verified:"✓",estimate:"◐",missing:"⚠",off:"❌"};
+function pvQuery(){ return pvState.range ? ("from="+encodeURIComponent(pvState.from)+"&to="+encodeURIComponent(pvState.to)) : (pvState.date?("date="+encodeURIComponent(pvState.date)):""); }
+async function loadProdVerify(){ await pvFetch(); }
+async function pvFetch(){
   var el=$("#fold-verify"); if(!el) return;
-  try{
-    var j=await (await fetch("api/looms/prodverify")).json();
-    if(!j.total){ el.innerHTML=""; return; }
-    var c=j.counts||{};
-    var bad=(j.off_looms||[]).concat(j.missing_looms||[]);
-    var chips=`<span class="tag ok">${c.verified||0} ✓</span> <span class="tag mid">${c.estimate||0} ◐ est.</span> <span class="tag mid">${c.missing||0} ⚠ missing</span> <span class="tag ${c.off?'low':''}">${c.off||0} ❌ off</span>`;
-    var badtxt=bad.length?` · <a id="pv-open" style="cursor:pointer;text-decoration:underline">looms ${bad.map(esc).join(", ")}</a>`:"";
-    el.innerHTML=`<div class="card" style="margin:0 0 12px"><div class="pad" style="padding:10px 14px">`+
-      `<b>ERP production ${esc(dshort(j.date))}</b> — ${j.total} roll(s) checked vs forms + scoreboard: ${chips}${badtxt}</div></div>`;
-    var o=$("#pv-open"); if(o) o.onclick=function(){ var first=(j.rows||[]).find(function(r){return r.status==='off'||r.status==='missing';}); if(first) openLedgerFor(String(first.loom_no), j.date, j.date); };
-  }catch(e){ el.innerHTML=""; }
+  try{ var q=pvQuery(); pvState.data=await (await fetch("api/looms/prodverify"+(q?("?"+q):""))).json(); }
+  catch(e){ el.innerHTML=""; return; }
+  if(!pvState.range && !pvState.date){ pvState.date=(pvState.data&&pvState.data.date)||""; }  // adopt the latest date the API picked
+  pvRender();
+}
+function pvRows(){
+  var rows=((pvState.data&&pvState.data.rows)||[]).slice();
+  if(pvState.filter!=="all") rows=rows.filter(function(r){ return r.status===pvState.filter; });
+  var k=pvState.sort, d=pvState.dir;
+  rows.sort(function(a,b){ var x=a[k],y=b[k];
+    if(x==null&&y==null) return 0; if(x==null) return 1; if(y==null) return -1;
+    if(typeof x==="number"&&typeof y==="number") return (x-y)*d;
+    return String(x).localeCompare(String(y))*d; });
+  return rows;
+}
+function pvRender(){
+  var el=$("#fold-verify"); if(!el) return; var j=pvState.data||{}; var c=j.counts||{};
+  if(!(j.rows&&j.rows.length) && !j.total){ el.innerHTML=""; return; }
+  var bad=(j.off_looms||[]).concat(j.missing_looms||[]);
+  var chips=`<span class="tag ok">${c.verified||0} ✓</span> <span class="tag mid">${c.estimate||0} ◐ est.</span> <span class="tag mid">${c.missing||0} ⚠ missing</span> <span class="tag ${c.off?'low':''}">${c.off||0} ❌ off</span>`;
+  var span=j.range?`${esc(dshort(j.from))} → ${esc(dshort(j.to))}`:esc(dshort(j.date));
+  var badtxt=bad.length?` · <a id="pv-open" style="cursor:pointer;text-decoration:underline">looms ${bad.map(esc).join(", ")}</a>`:"";
+  var banner=`<div class="pad" style="padding:10px 14px"><b>ERP production ${span}</b> — ${j.total||0} roll(s) checked vs forms + scoreboard: ${chips}${badtxt}</div>`;
+  // controls: single date, OR a From/To range; filter chips; exports
+  var today=(j.date||"");
+  var ctrls=`<div class="tools" style="margin:0;padding:0 14px 8px;gap:10px;flex-wrap:wrap">`+
+    `<label class="fld">Date <input type="date" id="pv-date" value="${esc(pvState.range?'':(pvState.date||today))}"></label>`+
+    `<span class="muted" style="font-size:12px">or range</span>`+
+    `<label class="fld">From <input type="date" id="pv-from" value="${esc(pvState.from)}"></label>`+
+    `<label class="fld">To <input type="date" id="pv-to" value="${esc(pvState.to)}"></label>`+
+    `<span class="spacer" style="flex:1"></span>`+
+    ["all","off","missing","estimate"].map(function(f){ var lbl={all:"All",off:"❌ off",missing:"⚠ missing",estimate:"◐ est."}[f];
+      return `<button class="btn ghost pv-filt" data-f="${f}" aria-selected="${pvState.filter===f}">${lbl}</button>`; }).join("")+
+    `<a class="btn ghost" id="pv-pdf">⤓ PDF</a><a class="btn ghost" id="pv-xlsx">⤓ Excel</a></div>`;
+  // table
+  var cols=[["loom_no","Loom"],["erp_date","ERP date"],["erp_m","ERP m"],["scoreboard_m","Scoreboard m"],["folding_m","Folding m"],["diff_m","Diff m"],["diff_pct","Diff %"],["status","Status"]];
+  var nums={erp_m:1,scoreboard_m:1,folding_m:1,diff_m:1,diff_pct:1};
+  var head=cols.map(function(cd){ var ar=pvState.sort===cd[0]?(pvState.dir>0?" ▲":" ▼"):""; return `<th class="pv-h ${nums[cd[0]]?'num':''}" data-k="${cd[0]}" style="cursor:pointer">${esc(cd[1])}${ar}</th>`; }).join("")+`<th>Reason</th>`;
+  var rows=pvRows();
+  var g=v=>v==null?'<span class="muted">–</span>':num(v);
+  var body=rows.map(function(r){
+    var cls=r.status==="off"?"ed-del":(r.status==="missing"||r.status==="estimate"?"":"");
+    return `<tr class="pv-r ${cls}" data-loom="${esc(String(r.loom_no))}" data-from="${esc(r.prev_cut_date||r.erp_date)}" data-to="${esc(r.erp_date)}" style="cursor:pointer">`+
+      `<td>${esc(r.loom)}</td><td class="muted">${esc(dshort(r.erp_date))}</td>`+
+      `<td class="num">${g(r.erp_m)}</td><td class="num">${g(r.scoreboard_m)}</td><td class="num">${g(r.folding_m)}</td>`+
+      `<td class="num">${r.diff_m==null?'<span class="muted">–</span>':((r.diff_m>0?"+":"")+num(r.diff_m))}</td>`+
+      `<td class="num">${r.diff_pct==null?'<span class="muted">–</span>':((r.diff_pct>0?"+":"")+r.diff_pct+"%")}</td>`+
+      `<td>${PV_ICON[r.status]||""} ${esc(r.status)}</td><td class="muted" style="font-size:12px">${esc(r.reason||"")}</td></tr>`;
+  }).join("");
+  var tot=rows.reduce(function(a,r){ a.e+=r.erp_m||0; a.s+=(r.scoreboard_m||0); a.f+=(r.folding_m||0); return a; },{e:0,s:0,f:0});
+  var totrow=rows.length?`<tr><td><b>TOTAL</b></td><td></td><td class="num"><b>${num(Math.round(tot.e))}</b></td><td class="num"><b>${num(Math.round(tot.s))}</b></td><td class="num"><b>${num(Math.round(tot.f))}</b></td><td></td><td></td><td></td><td></td></tr>`:"";
+  var table=rows.length?`<div class="tscroll"><table class="edtbl"><thead><tr>${head}</tr></thead><tbody>${body}${totrow}</tbody></table></div>`
+    :'<p class="cnote" style="padding:0 14px 10px">No rolls for this filter / window.</p>';
+  el.innerHTML=`<div class="card" style="margin:0 0 12px"><div class="hd"><h3>ERP production check · per roll</h3><span class="count">${rows.length} shown</span></div>`+
+    banner+ctrls+table+`<p class="muted" style="font-size:11px;margin:4px 14px 10px">Scoreboard m = the loom's monitor metres from the previous cut to this cut. Folding m = the paired forms (– when none). Diff = ERP − folding (or − scoreboard when no form); tap a row for that loom's ledger over the roll's window.</p></div>`;
+  // wire
+  var o=$("#pv-open"); if(o) o.onclick=function(){ pvState.filter="off"; pvRender(); };
+  $("#pv-date").onchange=function(){ pvState.range=false; pvState.from=""; pvState.to=""; pvState.date=this.value; pvFetch(); };
+  var applyRange=function(){ var f=$("#pv-from").value, t=$("#pv-to").value; if(f&&t){ pvState.range=true; pvState.from=f; pvState.to=t; pvFetch(); } };
+  $("#pv-from").onchange=applyRange; $("#pv-to").onchange=applyRange;
+  el.querySelectorAll(".pv-filt").forEach(function(b){ b.onclick=function(){ pvState.filter=b.dataset.f; pvRender(); }; });
+  el.querySelectorAll(".pv-h").forEach(function(h){ h.onclick=function(){ var k=h.dataset.k; if(pvState.sort===k) pvState.dir=-pvState.dir; else{ pvState.sort=k; pvState.dir=1; } pvRender(); }; });
+  var win=pvState.range?("from="+encodeURIComponent(pvState.from)+"&to="+encodeURIComponent(pvState.to)):("from="+encodeURIComponent(pvState.date||today)+"&to="+encodeURIComponent(pvState.date||today));
+  $("#pv-pdf").onclick=function(){ location.href="api/report?name=prodverify&fmt=pdf&"+win; };
+  $("#pv-xlsx").onclick=function(){ location.href="api/report?name=prodverify&fmt=xlsx&"+win; };
+  el.querySelectorAll(".pv-r").forEach(function(tr){ tr.onclick=function(){ openLedgerFor(tr.dataset.loom, tr.dataset.from, tr.dataset.to); }; });
 }
 
 async function loadWeftCheck(){

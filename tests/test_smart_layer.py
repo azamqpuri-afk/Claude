@@ -3020,6 +3020,53 @@ def test_v0240_folding_rolls_and_checks():
     assert 9 not in {r["loom"] for r in engine.rolls_view(con, cfg, date(2026, 12, 2), "owner")["rolls"]}
 
 
+def test_v0241_production_verify_per_roll_table_and_range():
+    # 0.24.1: the ERP production check is a per-roll table (loom + ERP date), each row with ERP m, scoreboard m,
+    # folding m, diff and a status + reason; a single day or a From/To range.
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
+                    [("L05", "LOOM-05"), ("L07", "LOOM-07"), ("L09", "LOOM-09")])
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-09", "5", "A", 150, 3, "Q90"), ("2026-12-09", "5", "B", 150, 3, "Q90"),   # 300, forms match -> verified
+                     ("2026-12-09", "7", "A", 120, 3, "Q60"), ("2026-12-09", "7", "B", 130, 3, "Q60"),   # 250, forms 200 -> off
+                     ("2026-12-09", "9", "A", 120, 1, "Q40"),                                            # 120, no forms -> missing
+                     ("2026-12-10", "5", "A", 150, 3, "Q90"), ("2026-12-10", "5", "B", 150, 3, "Q90")])  # next day (for the range)
+
+    def rd(h, ix, loom, cut_date, side, pieces, q="Q90"):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "written_total, forms_total_m, pieces_json, ok) VALUES (?,?,?,?,?,?,?,?,?,?,1)",
+                    (h, ix, loom, cut_date, "2:0%d PM" % ix, side, q, sum(pieces), sum(pieces),
+                     json.dumps([{"length": str(p)} for p in pieces])))
+    rd("h1", 0, 5, "2026-12-09", "P.S", [50, 50]); rd("h1", 1, 5, "2026-12-09", "TK", [60, 40]); rd("h1", 2, 5, "2026-12-09", "R.S", [100])   # 300 = ERP
+    rd("h2", 0, 7, "2026-12-09", "P.S", [70], "Q60"); rd("h2", 1, 7, "2026-12-09", "TK", [70], "Q60"); rd("h2", 2, 7, "2026-12-09", "R.S", [60], "Q60")  # 200 vs 250
+    rd("h5", 0, 5, "2026-12-10", "P.S", [100]); rd("h5", 1, 5, "2026-12-10", "TK", [100]); rd("h5", 2, 5, "2026-12-10", "R.S", [100])          # 300 = ERP
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[5, 7, 9])
+
+    d = verify.production_status(con, cfg, as_of=date(2026, 12, 9))
+    by = {r["loom_no"]: r for r in d["rows"]}
+    assert d["total"] == 3 and d["date"] == "2026-12-09" and not d["range"]
+    assert d["counts"] == {"verified": 1, "estimate": 0, "missing": 1, "off": 1}
+    assert by[5]["status"] == "verified" and by[5]["erp_m"] == 300 and by[5]["folding_m"] == 300 and by[5]["diff_m"] == 0
+    assert "scoreboard_m" in by[5]                                    # column always present (value may be None)
+    assert by[7]["status"] == "off" and by[7]["folding_m"] == 200 and by[7]["diff_m"] == 50 and "forms differ from ERP" in by[7]["reason"]
+    assert by[9]["status"] == "missing" and by[9]["folding_m"] is None and by[9]["reason"] == "no folding form"
+    assert by[9]["erp_m"] == 120
+
+    # default (no args) = the latest ERP production date (2026-12-10)
+    assert verify.production_status(con, cfg)["date"] == "2026-12-10"
+
+    # range across both days: loom 5 appears twice (one roll per ERP date)
+    dr = verify.production_status(con, cfg, d_from=date(2026, 12, 9), d_to=date(2026, 12, 10))
+    assert dr["range"] and dr["from"] == "2026-12-09" and dr["to"] == "2026-12-10"
+    assert sum(1 for r in dr["rows"] if r["loom_no"] == 5) == 2
+
+    # the downloadable report builds with the 9 columns
+    rep = verify.prodverify_report(con, cfg, date(2026, 12, 9), date(2026, 12, 9))
+    assert len(rep.columns) == 9 and rep.columns[3] == "Scoreboard m" and len(rep.rows) == 3
+
+
 def test_v0240_folding_two_cuts_one_date(monkeypatch):
     # month-end: one loom-date holds TWO cuts (the ERP has two A+B pairs by sr_no). Each form roll must pair to its
     # own ERP roll, not to the merged sum.

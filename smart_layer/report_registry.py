@@ -38,6 +38,11 @@ def _closing_stock(con, cfg, day=None):     # 0.24: physical stock count vs syst
     return stockcount.closing_report(con, cfg, day)
 
 
+def _prodverify(con, cfg, d0=None, d1=None):   # 0.24: per-roll ERP production check (single day or From/To range)
+    from .folding import verify
+    return verify.prodverify_report(con, cfg, d0, d1)
+
+
 REPORTS = {
     "stock":        (stock.stock_status,            "Store: stock status (out / low / in stock)", False),
     "zero":         (stock.new_zero,                "Store: items newly at zero", False),
@@ -66,6 +71,7 @@ REPORTS = {
     "month-check":  (_month_check,                  "Weaving: month-end closing check (ERP vs scoreboard)", False),
     "weft-check":   (_weft_check,                   "Yarn: weft-issue check (issued vs scoreboard plan)", False),
     "closing-stock": (_closing_stock,                "Closing: physical stock count vs system (fabric + yarn)", False),
+    "prodverify":   (_prodverify,                   "Weaving: ERP production check (per roll vs forms + scoreboard)", False),
     "weft-consumption": (sizing.weft_consumption,    "Yarn: weft consumption vs issued", False),
     "cost-metre":   (finance.cost_per_metre,        "Finance: cost per metre (with / without sizing)", False),
     "contracts":    (contracts.contract_progress,   "Weaving: contract progress", False),
@@ -87,12 +93,13 @@ REPORTS = {
 NAMES = list(REPORTS)
 
 # reports that take a from/to window (builder signature (con, cfg, d0, d1)); everything else takes a single as-of day.
-RANGE = {"unbalanced", "store-expense", "issue-slips", "store-returns", "loom-consumption", "weft-consumption"}
+RANGE = {"unbalanced", "store-expense", "issue-slips", "store-returns", "loom-consumption", "weft-consumption", "prodverify"}
 
 # item AR-3: the broad section each report belongs to, for grouping it on a tab (e.g. the Weaving tab's reports card).
 # Reports not listed here have section "" and appear only in the full Reports tab. Kept generic - no mill specifics.
 SECTIONS = {
     "production": "weaving", "value": "weaving", "contracts": "weaving", "month-check": "weaving", "weft-check": "weaving",
+    "prodverify": "weaving",
     "beams": "beams", "weekly-beams": "beams", "sizers": "beams", "empty-beams": "beams",
     "sizer-ledger": "sizing", "sized-closing": "sizing", "weft-consumption": "sizing",
     "gully": "sizing", "set-yield": "sizing",
