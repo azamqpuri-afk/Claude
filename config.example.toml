@@ -359,12 +359,18 @@ restart_gap_minutes = 30
 # folding start date, or no form yet — against the SCOREBOARD only. The owner's rule: ERP BELOW the scoreboard is the
 # flag, ERP above is only info. A single roll's window is noisy (the cut time within the day is unknown), so a roll is
 # flagged ❌ only when it is below by more than below_pct AND below_m, AND still below by more than combined_pct when
-# combined with the loom's next roll; until that next roll is in it holds at ◐ "wait for next roll".
+# combined with the PREVIOUS roll AND with the NEXT roll (the ERP month-end roll books ~a day ahead, so the next
+# month's first roll is short — the previous roll is what compensates it). Until the next roll is in it holds at ◐
+# "wait". Same for ℹ above: only if still above with both neighbours; otherwise ✓ "cut-time shift — compensated".
 tol_pct = 5.0        # within ± this % of the scoreboard = OK ✓
 below_pct = 15.0     # flag only if ERP is below the scoreboard by more than this % on a roll ...
 below_m = 100.0      # ... AND by more than this many metres ...
-combined_pct = 10.0  # ... AND still below by more than this % when combined with the next roll (else it compensated)
+combined_pct = 15.0  # ... AND still below by more than this % combined with EACH neighbour (else a neighbour compensated)
 above_pct = 15.0     # ERP above the scoreboard by more than this % = info ℹ only (never a flag)
+# A mill may CUT the month-end roll on the 1st of the next month but DATE it the last day of the month (so that roll
+# holds one extra day of production vs its date). Turn this on and a last-day-of-month roll's scoreboard window — and
+# the next roll's — shift to that 1st, so the month-end roll and the short first roll of the next month both read ✓.
+month_end_cut_next_day = false
 
 [monthly_check]
 # 0.24 Month-end closing check (Weaving tab + Needs attention). From the given day of each month, once the previous

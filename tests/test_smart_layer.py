@@ -3117,6 +3117,33 @@ def test_v0242_prodverify_below_scoreboard_needs_next_roll():
     assert {r["erp_date"]: r["status"] for r in d2["rows"]}["2026-11-25"] == "off"
 
 
+def test_v0242_prodverify_month_end_cut_next_day_window_shift():
+    # 0.24.2: a roll DATED the last day of the month is physically cut on the 1st; [prodcheck].month_end_cut_next_day
+    # shifts its scoreboard window (and the next roll's) by a day, so the month-end roll and the short first roll of
+    # the next month both read right. Scoreboard woven: 31-Oct 634 + 1-Nov 445 = the 31-Oct ERP roll (1079);
+    # 2–4 Nov 276+277+276 = the 4-Nov ERP roll (829).
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L36','LOOM # 36')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,1,'Q')",
+                    [("2026-10-30", "36", "A", 500), ("2026-10-31", "36", "A", 1079), ("2026-11-04", "36", "A", 829)])
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-10-31", "L36", 634), ("2026-11-01", "L36", 445),
+                     ("2026-11-02", "L36", 276), ("2026-11-03", "L36", 277), ("2026-11-04", "L36", 276)])
+    con.commit()
+
+    off = {"folding": {**config.DEFAULTS["folding"], "enabled": False}}                       # shift OFF (default)
+    d0 = {r["erp_date"]: r for r in verify.production_status(con, off, d_from=date(2026, 10, 30), d_to=date(2026, 11, 4))["rows"]}
+    assert d0["2026-10-31"]["scoreboard_m"] == 634.0 and d0["2026-11-04"]["scoreboard_m"] == 1274.0   # windows a day off
+
+    on = {"folding": {**config.DEFAULTS["folding"], "enabled": False}, "prodcheck": {"month_end_cut_next_day": True}}
+    d1 = {r["erp_date"]: r for r in verify.production_status(con, on, d_from=date(2026, 10, 30), d_to=date(2026, 11, 4))["rows"]}
+    me, first = d1["2026-10-31"], d1["2026-11-04"]
+    assert me["scoreboard_m"] == 1079.0 and me["diff_m"] == 0.0 and me["status"] == "ok"             # 31-Oct window -> 1-Nov
+    assert me["win_to"] == "2026-11-01" and "cut on the 1st" in me["reason"]
+    assert first["scoreboard_m"] == 829.0 and first["diff_m"] == 0.0 and first["status"] == "ok"      # 4-Nov window from 1-Nov
+
+
 def test_v0240_folding_two_cuts_one_date(monkeypatch):
     # month-end: one loom-date holds TWO cuts (the ERP has two A+B pairs by sr_no). Each form roll must pair to its
     # own ERP roll, not to the merged sum.

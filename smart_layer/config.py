@@ -133,8 +133,11 @@ DEFAULTS = {
         "tol_pct": 5.0,                           # within +/- this % of the scoreboard = OK
         "below_pct": 15.0,                        # flag ONLY if ERP is below the scoreboard by more than this % on a roll ...
         "below_m": 100.0,                         # ... AND by more than this many metres ...
-        "combined_pct": 10.0,                     # ... AND still below by more than this % combined with the next roll (else wait)
-        "above_pct": 15.0},                       # ERP above the scoreboard by more than this % = info only (never a flag)
+        "combined_pct": 15.0,                     # ... AND still below by more than this % combined with EACH neighbour
+                                                  # (previous and next roll - the ERP month-end roll books ~a day ahead)
+        "above_pct": 15.0,                        # ERP above the scoreboard by more than this % = info only (never a flag)
+        "month_end_cut_next_day": False},         # a roll dated the LAST day of a month is physically cut on the 1st: when
+                                                  # true, its scoreboard window (and the next roll's) shifts to that 1st
     "sensor": {                                   # loom sensor duplicate-timings (sensor-swap) check - needs loom_stops
         "tol_seconds": 2,                         # two looms "twin" if they stop AND restart within this many seconds
         "gap_minutes": 20,                        # twin stops of one pair no more than this apart are one episode

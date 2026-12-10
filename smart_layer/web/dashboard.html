@@ -3099,11 +3099,14 @@ async function pvFetch(){
   if(!pvState.range && !pvState.date){ pvState.date=(pvState.data&&pvState.data.date)||""; }  // adopt the latest date the API picked
   pvBanner(); pvRender();
 }
+function pvChips(c){ c=c||{};                 // group the raw per-status counts: ✓ = verified+ok, ◐ = estimate+wait
+  var ok=(c.verified||0)+(c.ok||0), soft=(c.estimate||0)+(c.wait||0);
+  return `<span class="tag ok">${ok} ✓</span> <span class="tag mid">${soft} ◐</span> <span class="tag mid">${c.missing||0} ⚠</span> <span class="tag ${c.off?'low':''}">${c.off||0} ❌</span>`+(c.above?` <span class="tag">${c.above} ℹ</span>`:"")+(c.nodata?` <span class="tag">${c.nodata} –</span>`:"");
+}
 function pvBanner(){                       // one-line summary on the Folding view that opens the Roll check table
-  var el=$("#fold-verify"); if(!el) return; var j=pvState.data||{}; var c=j.counts||{};
+  var el=$("#fold-verify"); if(!el) return; var j=pvState.data||{};
   if(!j.total){ el.innerHTML=""; return; }
-  var chips=`<span class="tag ok">${c.verified||0} ✓</span> <span class="tag mid">${c.estimate||0} ◐</span> <span class="tag mid">${c.missing||0} ⚠</span> <span class="tag ${c.off?'low':''}">${c.off||0} ❌</span>`+(c.above?` <span class="tag">${c.above} ℹ</span>`:"");
-  el.innerHTML=`<div class="card" style="margin:0 0 12px"><div class="pad" style="padding:10px 14px"><b>ERP production ${esc(dshort(j.date))}</b> — ${j.total} roll(s): ${chips} · <a id="pv-open2" style="cursor:pointer;text-decoration:underline">open ✅ Roll check</a></div></div>`;
+  el.innerHTML=`<div class="card" style="margin:0 0 12px"><div class="pad" style="padding:10px 14px"><b>ERP production ${esc(dshort(j.date))}</b> — ${j.total} roll(s): ${pvChips(j.counts)} · <a id="pv-open2" style="cursor:pointer;text-decoration:underline">open ✅ Roll check</a></div></div>`;
   var o=$("#pv-open2"); if(o) o.onclick=function(){ wvSetView("rollcheck"); };
 }
 function pvRows(){
@@ -3128,8 +3131,8 @@ function pvRender(){
   if(!(j.rows&&j.rows.length) && !j.total){ el.innerHTML='<p class="muted">No ERP production rolls yet.</p>'; return; }
   var span=j.range?`${esc(dshort(j.from))} → ${esc(dshort(j.to))}`:esc(dshort(j.date));
   var note=j.folding_on?"checked vs forms + scoreboard":"checked vs the scoreboard (folding off)";
-  var chips=`<span class="tag ok">${c.verified||0} ✓</span> <span class="tag mid">${c.estimate||0} ◐</span> <span class="tag mid">${c.missing||0} ⚠</span> <span class="tag ${c.off?'low':''}">${c.off||0} ❌</span>`+(c.above?` <span class="tag">${c.above} ℹ</span>`:"")+(c.nodata?` <span class="tag">${c.nodata} –</span>`:"");
-  var banner=`<div class="pad" style="padding:10px 14px"><b>ERP production ${span}</b> — ${j.total||0} roll(s) ${note}: ${chips}</div>`;
+  var carry=(j.carry_in!=null&&j.carry_in!==0)?` · carried in ${(j.carry_in>0?"+":"")}${num(j.carry_in)} m`:"";
+  var banner=`<div class="pad" style="padding:10px 14px"><b>ERP production ${span}</b> — ${j.total||0} roll(s) ${note}: ${pvChips(c)}${carry}</div>`;
   var today=(j.date||"");
   var ctrls=`<div class="tools" style="margin:0;padding:0 14px 8px;gap:10px;flex-wrap:wrap">`+
     `<label class="fld">Date <input type="date" id="pv-date" value="${esc(pvState.range?'':(pvState.date||today))}"></label>`+
@@ -3148,7 +3151,7 @@ function pvRender(){
   var sign=v=>v==null?'<span class="muted">–</span>':((v>0?"+":"")+num(v));
   var body=rows.map(function(r){
     var cls=r.status==="off"?"ed-del":"";
-    return `<tr class="pv-r ${cls}" data-loom="${esc(String(r.loom_no))}" data-from="${esc(r.prev_cut_date||r.erp_date)}" data-to="${esc(r.erp_date)}" style="cursor:pointer">`+
+    return `<tr class="pv-r ${cls}" data-loom="${esc(String(r.loom_no))}" data-from="${esc(r.win_from||r.prev_cut_date||r.erp_date)}" data-to="${esc(r.win_to||r.erp_date)}" style="cursor:pointer">`+
       `<td>${esc(r.loom)}</td><td class="muted">${esc(dshort(r.erp_date))}</td>`+
       `<td class="num">${g(r.erp_m)}</td><td class="num">${g(r.scoreboard_m)}</td><td class="num">${g(r.folding_m)}</td>`+
       `<td class="num">${sign(r.diff_m)}</td>`+
