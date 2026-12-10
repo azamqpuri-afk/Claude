@@ -1,0 +1,198 @@
+"""The 0.25 Approvals state engine.
+
+Generic: a "doc type" is just a key (GP_YARN, FAB_GP, ...); its listing SQL, Oracle Reports template, param map, send
+role, urgent flag and stamp position all live in the mill MAPPING under [approvals.doctypes.<TYPE>]. This module only
+tracks each document's approval state in Smart Layer's own store (never the ERP), hashes a canonical snapshot of the
+ERP fields so a later edit is detected, gates who may send a type, and assembles the sender / owner queues.
+
+State: pending -> final (sender marks it for approval) -> approved (owner signs) | sent_back (owner, with a reason).
+A later ERP edit of an approved doc flips it to 'changed'; the sender re-sends as a new version."""
+
+import hashlib
+import json
+from datetime import datetime
+
+STATES = ("pending", "final", "approved", "sent_back", "changed")
+
+
+def _now():
+    return datetime.now().isoformat(sep=" ", timespec="seconds")
+
+
+def _dicts(cur):
+    cols = [c[0] for c in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+# ---- canonical snapshot + hash ---------------------------------------------------------------
+
+def _round(v, nd):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return v
+    return int(f) if f == int(f) else round(f, nd)
+
+
+def canon(fields, nd=3):
+    """A stable canonical string for an ERP snapshot: keys sorted, numbers rounded to nd decimals, None -> null. Two
+    ERP states equal to nd decimals canonicalise the same, so the 'changed after signing' / 're-signed (OK)' compare
+    is reliable across re-fetches."""
+    if hasattr(fields, "keys"):
+        norm = {str(k): _round(fields[k], nd) for k in sorted(fields, key=str)}
+    else:
+        norm = fields
+    return json.dumps(norm, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def snapshot_hash(fields, nd=3):
+    return hashlib.sha256(canon(fields, nd).encode("utf-8")).hexdigest()[:12]
+
+
+# ---- doc-type gating (from the mapping registry) ---------------------------------------------
+
+def can_send(doctype_cfg, role):
+    """A login may SEND a doc type when its role matches the type's send_role (owner/full may send anything). The
+    owner approves, never sends. send_role lets the mill split types - e.g. accountant sends gate passes, the
+    production login sends only the production/shrinkage reports."""
+    sr = str((doctype_cfg or {}).get("send_role") or "").strip()
+    return role in ("full", "owner") or (sr != "" and role == sr)
+
+
+def is_urgent(doctype_cfg):
+    return bool((doctype_cfg or {}).get("urgent"))
+
+
+def is_live(acfg, doc_type):
+    """Rollout gate: [approvals].live_types lists the types switched on (gate passes first); empty = every type."""
+    live = (acfg or {}).get("live_types") or []
+    return (not live) or (doc_type in live)
+
+
+# ---- state store -----------------------------------------------------------------------------
+
+def current(con, doc_type, erp_no):
+    """The latest version row for a document, or None."""
+    cur = con.execute("SELECT * FROM approvals WHERE doc_type=? AND erp_no=? ORDER BY version DESC LIMIT 1",
+                      (str(doc_type), str(erp_no)))
+    rows = _dicts(cur)
+    return rows[0] if rows else None
+
+
+def _ensure(con, doc_type, erp_no, erp_date, urgent):
+    r = current(con, doc_type, erp_no)
+    if r:
+        return r
+    now = _now()
+    with con:
+        con.execute("INSERT INTO approvals (doc_type, erp_no, erp_date, version, state, urgent, created_at, updated_at) "
+                    "VALUES (?,?,?,1,'pending',?,?,?)",
+                    (str(doc_type), str(erp_no), erp_date, 1 if urgent else 0, now, now))
+    return current(con, doc_type, erp_no)
+
+
+def mark_final(con, doc_type, erp_no, erp_date, who, urgent=False):
+    """The sender marks a doc Final (ready for the owner). Records the send time (for the urgent reminder)."""
+    r = _ensure(con, doc_type, erp_no, erp_date, urgent)
+    now = _now()
+    with con:
+        con.execute("UPDATE approvals SET state='final', sender=?, sent_at=?, urgent=?, reason=NULL, reminded_at=NULL, "
+                    "updated_at=? WHERE id=?", (who, now, 1 if urgent else 0, now, r["id"]))
+    return current(con, doc_type, erp_no)
+
+
+def mark_pending(con, doc_type, erp_no, erp_date, who, urgent=False):
+    """The sender parks a doc as Pending (not yet for approval)."""
+    r = _ensure(con, doc_type, erp_no, erp_date, urgent)
+    with con:
+        con.execute("UPDATE approvals SET state='pending', sender=?, updated_at=? WHERE id=?", (who, _now(), r["id"]))
+    return current(con, doc_type, erp_no)
+
+
+def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, who):
+    """The owner signed: finalise this version, store the ERP snapshot (to detect a later edit) and the signed PDF ref."""
+    r = current(con, doc_type, erp_no)
+    if not r:
+        return None
+    now = _now()
+    with con:
+        con.execute("UPDATE approvals SET state='approved', finalised=1, decided_by=?, decided_at=?, snapshot_hash=?, "
+                    "snapshot_json=?, pdf_drive_id=?, pdf_name=?, qr_payload=?, reason=NULL, updated_at=? WHERE id=?",
+                    (who, now, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, now, r["id"]))
+    return current(con, doc_type, erp_no)
+
+
+def send_back(con, doc_type, erp_no, reason, who):
+    """The owner sent it back with a reason."""
+    r = current(con, doc_type, erp_no)
+    if not r:
+        return None
+    now = _now()
+    with con:
+        con.execute("UPDATE approvals SET state='sent_back', decided_by=?, decided_at=?, reason=?, updated_at=? WHERE id=?",
+                    (who, now, reason, now, r["id"]))
+    return current(con, doc_type, erp_no)
+
+
+def new_version(con, doc_type, erp_no, erp_date, who):
+    """After a correction: open a fresh version at 'final' for re-approval, keeping the old finalised row as history."""
+    r = current(con, doc_type, erp_no)
+    v = (r["version"] + 1) if r else 1
+    now = _now()
+    with con:
+        con.execute("INSERT INTO approvals (doc_type, erp_no, erp_date, version, state, urgent, sender, sent_at, "
+                    "created_at, updated_at) VALUES (?,?,?,?, 'final', ?, ?, ?, ?, ?)",
+                    (str(doc_type), str(erp_no), erp_date, v, (r["urgent"] if r else 0), who, now, now, now))
+    return current(con, doc_type, erp_no)
+
+
+def detect_change(con, doc_type, erp_no, current_hash):
+    """Compare the live ERP snapshot hash with the approved one; flip approved -> changed when they differ (the ERP
+    was edited after signing). Returns the (possibly updated) row."""
+    r = current(con, doc_type, erp_no)
+    if not r or r["state"] != "approved" or not r["snapshot_hash"] or not current_hash:
+        return r
+    if current_hash != r["snapshot_hash"]:
+        with con:
+            con.execute("UPDATE approvals SET state='changed', updated_at=? WHERE id=?", (_now(), r["id"]))
+        return current(con, doc_type, erp_no)
+    return r
+
+
+# ---- queue assembly --------------------------------------------------------------------------
+
+def queue(con, acfg, doc_type, docs, doctype_cfg=None):
+    """Merge the ERP docs of a type (each a dict with at least erp_no + erp_date, listed read-only from the sync via
+    the mapping) with their approval state. Honours [approvals].start_date (a doc dated before it is flagged pre_start
+    so a backlog is shown, not lost) and marks urgency from the type's registry."""
+    start = str((acfg or {}).get("start_date") or "")[:10] or None
+    live = is_live(acfg, doc_type)
+    urgent_default = is_urgent(doctype_cfg)
+    out = []
+    for d in docs:
+        erp_no = str(d.get("erp_no"))
+        erp_date = str(d.get("erp_date") or "")[:10]
+        r = current(con, doc_type, erp_no)
+        out.append({**d, "doc_type": doc_type, "erp_no": erp_no, "erp_date": erp_date,
+                    "state": (r["state"] if r else "pending"), "version": (r["version"] if r else 0),
+                    "urgent": bool(r["urgent"]) if r else urgent_default,
+                    "pre_start": bool(start and erp_date and erp_date < start),
+                    "signed_at": (r["decided_at"] if r else None), "pdf_name": (r["pdf_name"] if r else None),
+                    "reason": (r["reason"] if r else None), "live": live})
+    return out
+
+
+def summary(rows):
+    """Owner-screen buckets: waiting (final/sent_back), signed (approved), changed; plus still-pending."""
+    c = {"waiting": 0, "signed": 0, "changed": 0, "pending": 0}
+    for r in rows:
+        s = r.get("state")
+        if s == "approved":
+            c["signed"] += 1
+        elif s == "changed":
+            c["changed"] += 1
+        elif s in ("final", "sent_back"):
+            c["waiting"] += 1
+        else:
+            c["pending"] += 1
+    return c

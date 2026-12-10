@@ -100,6 +100,22 @@ DEFAULTS = {
     "monitor": {                                  # loom-monitor (scoreboard) efficiency
         "exclude_looms": [],                      # loom numbers to leave out of shed/mill scoreboard eff (idle/retired looms)
         "auto_exclude_idle": True},               # also drop looms with 0 production AND stopped the whole shift from the LIVE tile
+    "approvals": {                                # 0.25 Approvals: sign ERP gate-pass / doc PDFs and file them on the owner's Drive
+        "enabled": False,                         # OFF until a mill turns it on
+        "start_date": "",                         # list docs from this date; unsigned docs from before it are backfilled once
+        "reminder_minutes": 30,                   # push a reminder if an URGENT (outward) doc is still unsigned this long after Final
+        "rwservlet_base": "",                     # the ERP Oracle Reports URL, e.g. http://OWNER-PC:7001/reports/rwservlet (read-only)
+        "signature_image": "",                    # path to the owner's signature PNG (transparent background), stamped on approval
+        "drive_scope": "drive.file",              # "drive.file" (Smart Layer owns the Approved tree) or "drive" (write into an existing folder)
+        "owner_token_file": "approvals_owner.token",  # the owner's Drive OAuth refresh token, sealed to this machine (secret.py / DPAPI)
+        "approved_folder": "Approved",            # Drive folder the signed PDFs go into, per doc type
+        "archive_folder": "Archive",              # old signed PDFs move here (under Approved) when a doc is corrected and re-signed
+        "live_types": [],                         # doc types switched on now (gate passes first); empty = every configured type
+        "monthly_pack": True,                     # auto-build a per-month merged PDF per doc type
+        "snapshot_round": 3,                      # decimals numbers are rounded to when hashing the ERP snapshot (stable re-sign compare)
+        # The per-doc-type REGISTRY (list SQL, Oracle Reports .rep + param map, the role that may send it, urgent flag and
+        # the stamp position) is mill/ERP-specific and lives in the MAPPING under [approvals.doctypes.<TYPE>] - never in code.
+    },
     "monthly_check": {                            # 0.24: month-end closing check per loom, ERP month-sum vs scoreboard
         "enabled": True,                          # needs loom_monitor; turn off at a mill with no scoreboard
         "day": 4,                                 # run from this day of the month, for the PREVIOUS month (ERP complete by then)

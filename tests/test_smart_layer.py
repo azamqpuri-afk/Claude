@@ -1983,6 +1983,53 @@ def test_v0241_set_yield_names_low_beam():
     assert w["low_beam"] == "00413" and not w["running"]
 
 
+def test_v0250_approvals_engine_state_hash_and_queue():
+    # 0.25 Approvals foundation: the generic state engine (no mill specifics). Snapshot hash is stable + order-free;
+    # role gating / live-type gating; the pending->final->approved/sent_back machine; change detection; queue buckets.
+    from smart_layer.approvals import engine as ap
+    con = store.open_store(":memory:")
+
+    # canonical snapshot hash: order-independent and rounded to nd decimals
+    assert ap.snapshot_hash({"b": 1, "a": 2.0001}) == ap.snapshot_hash({"a": 2.0001, "b": 1.0})
+    assert ap.snapshot_hash({"a": 2.0001}) == ap.snapshot_hash({"a": 2.0004})        # both round to 2.000
+    assert ap.snapshot_hash({"a": 2.0}) != ap.snapshot_hash({"a": 3.0})
+
+    # who may SEND a type: role must match the type's send_role; owner/full may send anything
+    gp = {"send_role": "accountant", "urgent": False}
+    prod = {"send_role": "production"}
+    assert ap.can_send(gp, "accountant") and not ap.can_send(gp, "production")
+    assert ap.can_send(prod, "production") and ap.can_send(gp, "full")
+
+    # rollout gate
+    assert ap.is_live({"live_types": []}, "GP_YARN")
+    assert ap.is_live({"live_types": ["GP_YARN"]}, "GP_YARN") and not ap.is_live({"live_types": ["FAB_GP"]}, "GP_YARN")
+
+    # state machine: final -> approved (snapshot + pdf stored) -> change detection
+    ap.mark_final(con, "GP_YARN", "622", "2026-12-02", "acct1")
+    r = ap.current(con, "GP_YARN", "622")
+    assert r["state"] == "final" and r["sender"] == "acct1" and r["version"] == 1
+    snap = {"bags": 10, "party": "Haroon", "kg": 453.6}
+    ap.record_approval(con, "GP_YARN", "622", ap.snapshot_hash(snap), ap.canon(snap), "drvID", "GP.pdf", "qr", "owner")
+    r = ap.current(con, "GP_YARN", "622")
+    assert r["state"] == "approved" and r["finalised"] == 1 and r["pdf_drive_id"] == "drvID"
+    assert ap.detect_change(con, "GP_YARN", "622", ap.snapshot_hash(snap))["state"] == "approved"      # unchanged
+    assert ap.detect_change(con, "GP_YARN", "622", ap.snapshot_hash({**snap, "bags": 11}))["state"] == "changed"  # ERP edited
+    assert ap.new_version(con, "GP_YARN", "622", "2026-12-02", "acct1")["version"] == 2                # re-send
+
+    # owner sends back with a reason (urgent carried)
+    ap.mark_final(con, "FAB_GP", "615", "2026-11-30", "acct1", urgent=True)
+    sb = ap.send_back(con, "FAB_GP", "615", "wrong party", "owner")
+    assert sb["state"] == "sent_back" and sb["reason"] == "wrong party" and sb["urgent"] == 1
+
+    # queue: pre-start backlog flagged, buckets counted
+    docs = [{"erp_no": "622", "erp_date": "2026-12-02"}, {"erp_no": "900", "erp_date": "2026-10-01"}]
+    q = ap.queue(con, {"start_date": "2026-11-01"}, "GP_YARN", docs, gp)
+    by = {d["erp_no"]: d for d in q}
+    assert by["900"]["pre_start"] and not by["622"]["pre_start"]
+    assert by["622"]["state"] == "final" and by["622"]["version"] == 2      # the re-sent version is current
+    assert ap.summary(q)["waiting"] == 1 and ap.summary(q)["pending"] == 1
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)

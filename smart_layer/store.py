@@ -223,6 +223,15 @@ def create(con):
     con.execute("CREATE TABLE IF NOT EXISTS stock_counts "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, count_date TEXT, counter TEXT, note TEXT, status TEXT, "
                 " body_json TEXT, reason TEXT, decided_by TEXT, decided_at TEXT, created_at TEXT, updated_at TEXT)")
+    # 0.25 Approvals: one row per (doc_type, erp_no, version). state = pending|final|approved|sent_back|changed. The
+    # approved snapshot (canonical ERP field hash + json) detects a later ERP edit; the signed PDF lives on the owner's
+    # Drive (pdf_drive_id/pdf_name). Everything here is Smart Layer's own - the ERP is never written to.
+    con.execute("CREATE TABLE IF NOT EXISTS approvals "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, doc_type TEXT, erp_no TEXT, erp_date TEXT, version INTEGER DEFAULT 1, "
+                " state TEXT, urgent INTEGER DEFAULT 0, sender TEXT, sent_at TEXT, decided_by TEXT, decided_at TEXT, reason TEXT, "
+                " snapshot_hash TEXT, snapshot_json TEXT, pdf_drive_id TEXT, pdf_name TEXT, qr_payload TEXT, "
+                " finalised INTEGER DEFAULT 0, reminded_at TEXT, created_at TEXT, updated_at TEXT, "
+                " UNIQUE(doc_type, erp_no, version))")
     con.commit()
 
 
