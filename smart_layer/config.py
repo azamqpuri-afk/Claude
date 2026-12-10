@@ -110,6 +110,7 @@ DEFAULTS = {
         #                                           as transparent so a white-background scan also stamps cleanly.
         "drive_scope": "drive",                   # owner's choice: "drive" (write into his EXISTING Approved/<type> folders) or
         #                                           "drive.file" (Smart Layer owns the Approved tree). Owner uses full "drive".
+        "owner_client_secrets": "",               # the owner's Google OAuth client secrets JSON (installed-app), for the Drive upload
         "owner_token_file": "approvals_owner.token",  # the owner's Drive OAuth refresh token, sealed to this machine (secret.py / DPAPI)
         "approved_folder": "Approved",            # name of the owner's Drive root the signed PDFs file under, per doc type
         "approved_folder_id": "",                 # the owner's existing "Approved" folder Drive id (set per mill at install);

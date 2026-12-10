@@ -14,7 +14,8 @@ pypdf>=4              # 0.25 Approvals: read the ERP print's text/positions and 
 qrcode>=7            # 0.25 Approvals: the QR stamped on an approved doc
 pillow>=10           # 0.25 Approvals: the owner's signature PNG (alpha / near-white -> transparent)
 
-# 0.24 Folding module only (OCR of the paper forms). Install these on the mill PC that runs Folding:
-# google-genai>=1              # read the form photos with Gemini
-# google-api-python-client>=2  # pull the photos from the Drive folder
-# google-auth>=2               # the Drive service account
+# 0.24 Folding / 0.25 Approvals (Google libs). Install these on the mill PC that runs Folding or Approvals:
+# google-genai>=1              # read the form photos with Gemini (Folding)
+# google-api-python-client>=2  # pull the photos from Drive (Folding) + upload signed PDFs to the owner's Drive (Approvals)
+# google-auth>=2               # the Drive service account (Folding) / owner OAuth refresh (Approvals)
+# google-auth-oauthlib>=1      # 0.25 Approvals: the owner's one-time loopback Drive consent

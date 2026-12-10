@@ -37,7 +37,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest nuitka oracledb pyodbc pymysql "psycopg[binary]"
-          pip install google-genai google-api-python-client google-auth   # 0.24 Folding/Gate OCR + Drive (bundled below)
+          pip install google-genai google-api-python-client google-auth google-auth-oauthlib   # 0.24 Folding/Gate OCR + Drive; oauthlib = 0.25 owner-Drive consent (bundled below)
 
       - name: Run the test suite (a failing test stops the build)   # item B6
         run: python -m pytest tests -q
@@ -92,6 +92,7 @@ jobs:
             --include-package=pypdf --include-package=qrcode --include-package=PIL `
             --include-package=google.genai --include-package=google.oauth2 --include-package=google.auth `
             --include-package=googleapiclient --include-module=google_auth_httplib2 `
+            --include-package=google_auth_oauthlib `
             app_main.py
 
       - name: Smoke-test the compiled exe (redirected cp1252 stdout)   # item B6 / Q

@@ -2253,6 +2253,73 @@ def test_v0250_approvals_stamp_pdf_end_to_end():
     assert '"snapshot_hash":"abc123def456"' in place["qr_text"] and '"version":1' in place["qr_text"]
 
 
+class _FakeDrive:
+    # an in-memory stand-in for approvals.drive.Drive: files keyed by id, each {name, parent, folder}
+    def __init__(self):
+        self.files = {}
+        self._n = 0
+
+    def _add(self, name, parent, folder):
+        self._n += 1
+        fid = f"id{self._n}"
+        self.files[fid] = {"name": name, "parent": parent, "folder": folder}
+        return fid
+
+    def children(self, parent_id, name=None, folders_only=False):
+        out = []
+        for fid, f in self.files.items():
+            if f["parent"] != parent_id:
+                continue
+            if name is not None and f["name"] != name:
+                continue
+            if folders_only and not f["folder"]:
+                continue
+            out.append({"id": fid, "name": f["name"], "mimeType": "folder" if f["folder"] else "pdf"})
+        return out
+
+    def create_folder(self, parent_id, name):
+        return self._add(name, parent_id, True)
+
+    def upload(self, parent_id, name, data, mime="application/pdf"):
+        return self._add(name, parent_id, False)
+
+    def move(self, file_id, add_parent, remove_parent):
+        self.files[file_id]["parent"] = add_parent
+
+
+def test_v0250_approvals_drive_naming_and_filing():
+    # 0.25: the signed PDF files into Approved/<drive_folder> with the agreed name; a first-sign collision gets a
+    # '-2'; a re-sign archives the prior copy to Archive/<drive_folder> and takes the clean name. Pure + fake Drive.
+    from smart_layer.approvals import drive as dv
+    name, tail = dv.signed_name("SL", 7, "OGP-603", "2026-11-30")
+    assert name == "SL(7) - SIGNED - OGP-603-20261130.pdf" and tail == "OGP-603-20261130"
+    assert dv.unique_name(set(), name) == name
+    assert dv.unique_name({name}, name) == "SL(7) - SIGNED - OGP-603-20261130-2.pdf"
+    assert dv.unique_name({name, "SL(7) - SIGNED - OGP-603-20261130-2.pdf"}, name).endswith("-3.pdf")
+    assert dv._is_prior_version("document(9) - SIGNED - OGP-603-20261130.pdf", "OGP-603-20261130")
+    assert dv._is_prior_version("x - SIGNED - OGP-603-20261130-2.pdf", "OGP-603-20261130")
+    assert not dv._is_prior_version("x - SIGNED - OGP-604-20261130.pdf", "OGP-603-20261130")
+
+    d = _FakeDrive()
+    root = "ROOT"
+    ogp = d.create_folder(root, "OGP (Outward Fabric)")                 # the owner's existing subfolder
+    r1 = dv.file_signed_pdf(d, root, "OGP (Outward Fabric)", b"%PDF-1", name, tail)
+    assert r1["name"] == name and r1["folder_id"] == ogp and r1["archived"] == []
+    r2 = dv.file_signed_pdf(d, root, "OGP (Outward Fabric)", b"%PDF-2", name, tail)   # first-sign collision
+    assert r2["name"].endswith("-2.pdf")
+    # re-sign (new version): prior copies move to Archive/OGP..., the new one takes the clean name
+    name3, _ = dv.signed_name("SL", 12, "OGP-603", "2026-11-30")
+    r3 = dv.file_signed_pdf(d, root, "OGP (Outward Fabric)", b"%PDF-3", name3, tail, replace=True)
+    assert set(r3["archived"]) == {name, r2["name"]} and r3["name"] == name3
+    arch_root = dv.find_child_folder(d, root, "Archive")
+    arch_dir = dv.find_child_folder(d, arch_root, "OGP (Outward Fabric)")
+    assert {f["name"] for f in d.children(arch_dir)} == {name, r2["name"]}        # both old copies archived
+    assert {f["name"] for f in d.children(ogp)} == {name3}                        # only the new one remains live
+    # a missing Approved subfolder is a hard error (owner files into the EXISTING tree)
+    with pytest.raises(dv.DriveError):
+        dv.file_signed_pdf(d, root, "No Such Folder", b"%PDF", name, tail)
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)
