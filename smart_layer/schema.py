@@ -75,6 +75,10 @@ ENTITIES = (
          C("supplier_code", "TEXT", "Supplier code / account"),
          C("supplier_name", "TEXT", "Supplier name"),
          C("supplier_bill_no", "TEXT", "Supplier's own bill / invoice number"),
+         C("gp_no", "TEXT", "The store document's own gate-pass number (as the GRN print shows and is looked up by). "
+                            "It restarts each period, so it identifies a document only together with gp_date. The 0.25 "
+                            "Approvals store-GRN report takes this as P_DNO (optional; often same as doc_no)"),
+         C("gp_date", "DATE", "The gate-pass date on the store document; the Approvals store-GRN report P_DD (optional)"),
          C("entered_by", "TEXT", "ERP user who keyed it")),
         date_column="doc_date",
     ),
@@ -284,7 +288,10 @@ ENTITIES += (
         "beam_movements",
         "Every beam movement: empty beams to / from a sizer, sized beams received or sent out, beams put on / taken off looms.",
         (C("move_date", "DATE", "Date", True),
-         C("doc_no", "TEXT", "Gate pass / document number"),
+         C("doc_no", "TEXT", "Gate pass / document number as printed (the TNO / GP number), used to validate the PDF"),
+         C("trans_no", "TEXT", "The ERP's INTERNAL transaction number of the beam gate pass (WYTM.TRANS_NO for a "
+                               "sized-beam IGP, WV_GP_BEAMSM.TRANS_NO for an empty-beam GP) - distinct from the printed "
+                               "doc_no. The 0.25 Approvals beam reports take this as P_TRANS_NO (optional)"),
          C("beam_no", "TEXT", "Beam number", True),
          C("move_type", "TEXT", "One of: empty_to_sizer, empty_from_sizer, sized_received, sized_sent_out, to_loom, "
                                 "from_loom_finished, from_loom_cut, other", True),
@@ -703,6 +710,34 @@ ENTITIES += (
          C("contract_no", "TEXT", "Contract"),
          C("quality", "TEXT", "Quality / sort description")),
         date_column="prod_date",
+    ),
+)
+
+# Returnable gate passes (0.25 Approvals): goods sent out on a returnable basis and later brought back. A separate
+# OUT / IN register from the store GRN. Optional: a mill maps it only when it keeps returnables and runs them through
+# the Approvals module. The pass number repeats across OUT and IN and restarts, so it is NOT a key on its own.
+ENTITIES += (
+    Entity(
+        "returnable_passes",
+        "Returnable gate passes: items sent out on a returnable basis ('out') and brought back ('in'). One row per "
+        "pass. Optional - mapped only when the mill keeps a returnable register and approves it in Smart Layer.",
+        (C("ret_no", "TEXT", "Returnable pass number as printed. It restarts and is reused across OUT and IN, so it "
+                             "identifies a pass only together with ret_type and ret_date - never key on it alone", True),
+         C("ret_date", "DATE", "Date on the returnable pass", True),
+         C("ret_type", "TEXT", "'out' = sent out returnable, 'in' = brought back", True),
+         C("trans_no", "TEXT", "The ERP's INTERNAL transaction number - unique per pass; the stable approvals key"),
+         C("party_code", "TEXT", "Party account the pass is for"),
+         C("party_name", "TEXT", "Party name"),
+         C("gp_no", "TEXT", "Linked gate-pass number, if the pass references one"),
+         C("gp_date", "DATE", "Linked gate-pass date, if any"),
+         C("ge_no", "TEXT", "Gate-entry number, if recorded"),
+         C("vehicle", "TEXT", "Vehicle number"),
+         C("driver", "TEXT", "Driver"),
+         C("taken_by", "TEXT", "Who took the goods out / brought them back"),
+         C("entered_by", "TEXT", "ERP user who keyed it"),
+         C("entered_at", "DATETIME", "When it was keyed into the ERP")),
+        date_column="ret_date",
+        key=("ret_type", "ret_no", "ret_date"),
     ),
 )
 

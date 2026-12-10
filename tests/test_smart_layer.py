@@ -2093,6 +2093,59 @@ def test_v0250_approvals_report_fetch_whitelisted_and_validated():
         rp.fetch_for_doctype(dc, "http://x", {"erp_no": "622", "P_TT": "IGP_YARN"}, _get=lambda u, t: pdf)
 
 
+def test_v0250_approvals_dost_registry_remaining_five_types():
+    # 0.25 Phase A: the other five gate-pass types author correctly against the REAL Dost registry. Returnables are
+    # keyed by the unique internal trans_no (ret_no repeats across OUT/IN); beam GPs collapse the per-beam fan-out to
+    # one doc per trans_no and validate on the printed tno; the store GRN collapses item lines to gp_no + gp_date;
+    # P_RET_DATE / P_DD come out DD-MON-YY; urgency = anything leaving the mill.
+    from smart_layer.approvals import engine as ap, reports as rp
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    reg = m.approvals
+    assert {"GP_YARN", "FAB_GP", "RETURNABLE_OUTWARD", "RETURNABLE_INWARD",
+            "IGP_SIZED_BEAMS", "OGP_EMPTY_BEAMS", "IGP_STORE_NEW"} <= set(reg)
+
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO returnable_passes (ret_no, ret_date, ret_type, trans_no, party_name) VALUES (?,?,?,?,?)",
+                    [("212", "2026-12-03", "out", "417", "Qadri"),      # same ret_no 212 as OUT and IN
+                     ("212", "2026-10-29", "in", "300", "Qadri"),
+                     ("213", "2026-12-05", "out", "434", "Haroon")])
+    con.executemany("INSERT INTO beam_movements (move_date, doc_no, trans_no, beam_no, move_type, party_name) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-02", "284", "500", "B1", "sized_received", "Rafi"),   # 3 beams, one sized IGP
+                     ("2026-12-02", "284", "500", "B2", "sized_received", "Rafi"),
+                     ("2026-12-02", "284", "500", "B3", "sized_received", "Rafi"),
+                     ("2026-12-02", "265", "270", "E1", "empty_to_sizer", "Rafi"),   # 2 beams, one empty OGP
+                     ("2026-12-02", "265", "270", "E2", "empty_to_sizer", "Rafi"),
+                     ("2026-12-05", "999", "777", "X1", "to_loom", "-")])            # loom move -> excluded
+    con.executemany("INSERT INTO store_receipts (doc_no, doc_date, gp_no, gp_date, item_code, supplier_name) VALUES (?,?,?,?,?,?)",
+                    [("785", "2026-11-26", "47", "2026-11-26", "I1", "ABC"),         # 2 lines, one GRN
+                     ("785", "2026-11-26", "47", "2026-11-26", "I2", "ABC"),
+                     ("795", "2026-12-05", "8", "2026-12-05", "I3", "XYZ")])
+    con.commit()
+
+    ro = {r["erp_no"]: r for r in ap.run_list(con, reg["RETURNABLE_OUTWARD"])}
+    assert set(ro) == {"417", "434"}                                   # OUT only, keyed by trans_no
+    assert ro["417"]["P_RET_NO"] == "212" and ro["417"]["P_RET_DATE"] == "03-DEC-26"
+    assert ro["417"]["urgent"] == 1 and ro["417"]["expect"] == "212"
+    ri = {r["erp_no"]: r for r in ap.run_list(con, reg["RETURNABLE_INWARD"])}
+    assert set(ri) == {"300"} and ri["300"]["P_RET_DATE"] == "29-OCT-26" and ri["300"]["urgent"] == 0
+
+    sb = ap.run_list(con, reg["IGP_SIZED_BEAMS"])
+    assert len(sb) == 1 and sb[0]["erp_no"] == "500"                   # 3 beams collapse to one gate pass
+    assert sb[0]["P_TRANS_NO"] == "500" and sb[0]["expect"] == "284" and sb[0]["urgent"] == 0
+    eb = ap.run_list(con, reg["OGP_EMPTY_BEAMS"])
+    assert len(eb) == 1 and eb[0]["erp_no"] == "270" and eb[0]["expect"] == "265" and eb[0]["urgent"] == 1
+
+    gr = {r["erp_no"]: r for r in ap.run_list(con, reg["IGP_STORE_NEW"])}
+    assert set(gr) == {"47-20261126", "8-20261205"}                    # 2 lines of GP 47 collapse to one doc
+    assert gr["47-20261126"]["P_DNO"] == "47" and gr["47-20261126"]["P_DD"] == "26-NOV-26"
+    assert gr["47-20261126"]["expect"] == "47" and gr["47-20261126"]["urgent"] == 0
+
+    pdf = b"%PDF-1.4 ... 8 ..."
+    _, u = rp.fetch_for_doctype(reg["IGP_STORE_NEW"], "http://x", gr["8-20261205"],
+                                _get=lambda a, b: pdf, _text=lambda b: "GP No 8 ...")
+    assert "P_DNO=8" in u and "P_DD=05-DEC-26" in u and "P_UC=01" in u and "P_YC" not in u
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)

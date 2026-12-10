@@ -258,6 +258,7 @@ CURSOR_ENTITIES = ("erp_change_events", "erp_change_values")
 
 LIVE_ENTITIES = ("loom_production", "loom_monitor", "loom_monitor_live", "loom_stops", "gate_passes", "stock_balances",
                  "fold_production",                            # 0.24 Folding: current production for roll reconciliation
+                 "returnable_passes",                          # 0.25 Approvals: new returnable GPs reach the queue in 5 min (window-safe, no opening rows)
                  "store_issues", "store_receipts", "store_returns", "yarn_stock", "fabric_stock",
                  "erp_change_events", "erp_change_values", "erp_doc_headers",   # edits appear within 5 min and drive the edit pushes
                  "purchase_indents", "purchase_orders",        # indents/POs refresh through the day

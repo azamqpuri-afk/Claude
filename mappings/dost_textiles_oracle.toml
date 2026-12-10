@@ -38,10 +38,14 @@ FROM (SELECT DISTINCT d.ic, d.uc FROM dostex.ddt d
 GROUP BY x.ic
 """
 
+# gp_no / gp_date are DMN.GP_NO / DMN.GP_DATE (the store GRN's own gate-pass number + date) - what the IGP_STORE_NEW
+# print shows and is looked up by (0.25 approvals P_DNO / P_DD). They are NOT DMN.DNO (the internal doc serial); the
+# owner's report is driven by GP_NO + GP_DATE, which restart each period (so approvals key on gp_no + gp_date).
 [entities.store_receipts]
 sql = """
 SELECT r.dno AS doc_no, TRUNC(r.dd) AS doc_date, m.feedd AS entered_at, r.ic AS item_code, r.qty AS qty,
-       r.rate AS rate, r.total_amt AS amount, m.ac AS supplier_code, r.an AS supplier_name, m.bno AS supplier_bill_no
+       r.rate AS rate, r.total_amt AS amount, m.ac AS supplier_code, r.an AS supplier_name, m.bno AS supplier_bill_no,
+       TO_CHAR(m.gp_no) AS gp_no, TRUNC(m.gp_date) AS gp_date
 FROM dostex.store_receipt_v r JOIN dostex.dmn m ON m.trans_no = r.trans_no
 WHERE r.dd >= :since
 """
@@ -65,6 +69,22 @@ SELECT m.dno AS doc_no, TRUNC(m.dd) AS doc_date, m.feedd AS entered_at, d.ic AS 
 FROM dostex.dmn m JOIN dostex.ddt d ON d.trans_no = m.trans_no AND d.uc = m.uc
      LEFT JOIN dostex.cc cc ON cc.cc = d.cc
 WHERE m.dt = 'RET' AND m.dd >= :since
+"""
+
+# Returnable gate passes (0.25 Approvals): DOSTEX.RETURNM is the returnable header (RET_TYPE 'OUT' = sent out on a
+# returnable basis, 'IN' = brought back). RET_NO repeats across OUT/IN and restarts, so the stable approvals key is
+# TRANS_NO. Party name via ACH on ACCOUNT_CODE. Item lines (RETURND) are not needed for header approval.
+# NOT YET RUN on live - the column names below are from the ERP Assistant's read-only inspection; run `check` to
+# confirm them (RET_NO, RET_DATE, RET_TYPE, ACCOUNT_CODE, TRANS_NO, GP_NO, GP_DATE, GE_NO, VEHICLE, DRIVER, TAKEN_BY).
+[entities.returnable_passes]
+sql = """
+SELECT TO_CHAR(m.ret_no) AS ret_no, TRUNC(m.ret_date) AS ret_date,
+       CASE UPPER(m.ret_type) WHEN 'OUT' THEN 'out' ELSE 'in' END AS ret_type,
+       TO_CHAR(m.trans_no) AS trans_no, m.account_code AS party_code, a.an AS party_name,
+       TO_CHAR(m.gp_no) AS gp_no, TRUNC(m.gp_date) AS gp_date, TO_CHAR(m.ge_no) AS ge_no,
+       m.vehicle AS vehicle, m.driver AS driver, m.taken_by AS taken_by, m.usern AS entered_by, m.feedd AS entered_at
+FROM dostex.returnm m LEFT JOIN dostex.ach a ON a.ac = m.account_code
+WHERE m.ret_date >= :since
 """
 
 [entities.parties]
@@ -318,7 +338,7 @@ GROUP BY v.an HAVING SUM(v.beams) <> 0
 # Fabric woven per beam = production booked against it (WPRDTD PRODUCTION rows reference the beam's REF_TNO / REF_SR).
 [entities.beam_movements]
 sql = """
-SELECT TRUNC(m.td) AS move_date, TO_CHAR(NVL(m.gp_no, m.tno)) AS doc_no, bm.bcode AS beam_no,
+SELECT TRUNC(m.td) AS move_date, TO_CHAR(m.tno) AS doc_no, TO_CHAR(m.trans_no) AS trans_no, bm.bcode AS beam_no,
        CASE m.tt WHEN 'IGP_SIZED_BEAMS' THEN 'sized_received' WHEN 'OPN_SIZED_BEAMS' THEN 'sized_received'
                  WHEN 'OGP_SIZED_BEAMS' THEN 'sized_sent_out' ELSE 'other' END AS move_type,
        a.an AS party_name, TO_CHAR(b.setno) AS set_no, TO_CHAR(c.cont_no) AS contract_no, NULL AS loom_code,
@@ -329,7 +349,7 @@ LEFT JOIN dostex.contm c ON c.cont_id = d.cont_id LEFT JOIN dostex.beams bm ON b
 LEFT JOIN dostex.ach a ON a.ac = NVL(m.ac1, m.ac2)
 WHERE m.td >= :since AND b.beam_id IS NOT NULL
 UNION ALL
-SELECT TRUNC(m.td), TO_CHAR(m.tno), bm.bcode,
+SELECT TRUNC(m.td), TO_CHAR(m.tno), TO_CHAR(m.trans_no), bm.bcode,
        CASE m.tt WHEN 'OGP_EMPTY_BEAMS' THEN 'empty_to_sizer' WHEN 'IGP_EMPTY_BEAMS' THEN 'empty_from_sizer' ELSE 'other' END,
        a.an, NULL, TO_CHAR(c.cont_no), NULL, NULL, NULL, NULL
 FROM dostex.wv_gp_beamsd d JOIN dostex.wv_gp_beamsm m ON m.trans_no = d.trans_no
@@ -337,7 +357,7 @@ LEFT JOIN dostex.beams bm ON bm.beam_id = d.beam_id LEFT JOIN dostex.contm c ON 
 LEFT JOIN dostex.ach a ON a.ac = m.ac1
 WHERE m.td >= :since
 UNION ALL
-SELECT TRUNC(m.td), TO_CHAR(m.tno), bm.bcode,
+SELECT TRUNC(m.td), TO_CHAR(m.tno), NULL, bm.bcode,
        CASE WHEN m.tt = 'BEAMS_TO_LOOM' THEN 'to_loom' WHEN d.bstatus = 'COMPLETE' THEN 'from_loom_finished' ELSE 'from_loom_cut' END,
        NULL, TO_CHAR(sb.setno), TO_CHAR(c.cont_no), TO_CHAR(d.lcode), sb.blength,
        CASE WHEN m.tt = 'BEAMS_FROM_LOOM' THEN pr.m END,
@@ -753,4 +773,104 @@ SELECT trans_no AS erp_no, trans_no AS expect, dispatch_date AS erp_date, party_
        (COALESCE(quality, '') || ' ' || CAST(CAST(ROUND(meters) AS INTEGER) AS TEXT) || ' m') AS summary
 FROM fabric_dispatches
 WHERE trans_no IS NOT NULL
+"""
+
+# Returnable gate passes. P_RET_NO = the printed pass number, P_RET_DATE = DD-MON-YY of the pass date (the Reports
+# server wants a Date-shaped param). erp_no = the unique internal trans_no (ret_no repeats across OUT/IN and restarts);
+# expect = the printed ret_no. OUT leaves the mill, so urgent; IN does not. Two reports, one per direction.
+[approvals.doctypes.RETURNABLE_OUTWARD]
+report = "D:\\DOST_TEX\\STORE\\REPORTS\\RETURNABLE_OUTWARD.rep"
+params = ["P_RET_NO", "P_RET_DATE"]
+const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
+send_role = "accountant"
+stamp = { page = 0, page_w = 612, page_h = 396, x = 400, y = 24, box_w = 120, box_h = 28, label = "Approved By" }
+list_sql = """
+SELECT trans_no AS erp_no, ret_no AS expect, ret_date AS erp_date, party_name AS party,
+       ret_no AS P_RET_NO,
+       strftime('%d', ret_date) || '-' || CASE strftime('%m', ret_date)
+         WHEN '01' THEN 'JAN' WHEN '02' THEN 'FEB' WHEN '03' THEN 'MAR' WHEN '04' THEN 'APR'
+         WHEN '05' THEN 'MAY' WHEN '06' THEN 'JUN' WHEN '07' THEN 'JUL' WHEN '08' THEN 'AUG'
+         WHEN '09' THEN 'SEP' WHEN '10' THEN 'OCT' WHEN '11' THEN 'NOV' WHEN '12' THEN 'DEC' END
+         || '-' || substr(strftime('%Y', ret_date), 3, 2) AS P_RET_DATE,
+       1 AS urgent,
+       (COALESCE(party_name, '') || ' returnable out') AS summary
+FROM returnable_passes
+WHERE ret_type = 'out' AND trans_no IS NOT NULL
+"""
+
+[approvals.doctypes.RETURNABLE_INWARD]
+report = "D:\\DOST_TEX\\STORE\\REPORTS\\RETURNABLE_INWARD.rep"
+params = ["P_RET_NO", "P_RET_DATE"]
+const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
+send_role = "accountant"
+stamp = { page = 0, page_w = 612, page_h = 396, x = 400, y = 24, box_w = 120, box_h = 28, label = "Approved By" }
+list_sql = """
+SELECT trans_no AS erp_no, ret_no AS expect, ret_date AS erp_date, party_name AS party,
+       ret_no AS P_RET_NO,
+       strftime('%d', ret_date) || '-' || CASE strftime('%m', ret_date)
+         WHEN '01' THEN 'JAN' WHEN '02' THEN 'FEB' WHEN '03' THEN 'MAR' WHEN '04' THEN 'APR'
+         WHEN '05' THEN 'MAY' WHEN '06' THEN 'JUN' WHEN '07' THEN 'JUL' WHEN '08' THEN 'AUG'
+         WHEN '09' THEN 'SEP' WHEN '10' THEN 'OCT' WHEN '11' THEN 'NOV' WHEN '12' THEN 'DEC' END
+         || '-' || substr(strftime('%Y', ret_date), 3, 2) AS P_RET_DATE,
+       0 AS urgent,
+       (COALESCE(party_name, '') || ' returnable in') AS summary
+FROM returnable_passes
+WHERE ret_type = 'in' AND trans_no IS NOT NULL
+"""
+
+# Sized-beam IGP and empty-beam OGP. The report P_TRANS_NO is the ERP's INTERNAL trans_no (beam_movements.trans_no);
+# the PDF prints the TNO (beam_movements.doc_no), so validate on that. beam_movements fans out to one row per beam,
+# so GROUP BY trans_no to get one row per gate pass. IGP sized beams come in (not urgent); empty beams go out (urgent).
+[approvals.doctypes.IGP_SIZED_BEAMS]
+report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\IGP_SIZED_BEAMS.rep"
+params = ["P_TRANS_NO"]
+const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
+send_role = "accountant"
+stamp = { page = 0, page_w = 792, page_h = 612, x = 20, y = 210, box_w = 120, box_h = 40, label = "Approved By" }
+list_sql = """
+SELECT trans_no AS erp_no, MIN(doc_no) AS expect, MIN(move_date) AS erp_date, MIN(party_name) AS party,
+       trans_no AS P_TRANS_NO, 0 AS urgent,
+       ('Sized beams x ' || CAST(COUNT(*) AS TEXT)) AS summary
+FROM beam_movements
+WHERE move_type = 'sized_received' AND trans_no IS NOT NULL
+GROUP BY trans_no
+"""
+
+[approvals.doctypes.OGP_EMPTY_BEAMS]
+report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\OGP_EMPTY_BEAMS.rep"
+params = ["P_TRANS_NO"]
+const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
+send_role = "accountant"
+stamp = { page = 0, page_w = 612, page_h = 792, x = 47, y = 390, box_w = 120, box_h = 40, label = "Approved By" }
+list_sql = """
+SELECT trans_no AS erp_no, MIN(doc_no) AS expect, MIN(move_date) AS erp_date, MIN(party_name) AS party,
+       trans_no AS P_TRANS_NO, 1 AS urgent,
+       ('Empty beams x ' || CAST(COUNT(*) AS TEXT)) AS summary
+FROM beam_movements
+WHERE move_type = 'empty_to_sizer' AND trans_no IS NOT NULL
+GROUP BY trans_no
+"""
+
+# Store GRN (new-item IGP). The report is driven by the store document's GP_NO + GP_DATE (store_receipts.gp_no /
+# gp_date), NOT the internal doc serial. GP_NO restarts each period, so the approval key is gp_no + gp_date. P_DD is
+# DD-MON-YY. No P_YC for this report. store_receipts is per item line, so GROUP BY the document. Inward, not urgent.
+[approvals.doctypes.IGP_STORE_NEW]
+report = "D:\\DOST_TEX\\GATE\\REPORTS\\IGP_STORE_NEW.rep"
+params = ["P_DNO", "P_DD"]
+const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01" }
+send_role = "accountant"
+stamp = { page = 0, page_w = 576, page_h = 792, x = 315, y = 264, box_w = 120, box_h = 40, label = "Approved By" }
+list_sql = """
+SELECT gp_no || '-' || strftime('%Y%m%d', gp_date) AS erp_no, gp_no AS expect, gp_date AS erp_date,
+       MIN(supplier_name) AS party, gp_no AS P_DNO,
+       strftime('%d', gp_date) || '-' || CASE strftime('%m', gp_date)
+         WHEN '01' THEN 'JAN' WHEN '02' THEN 'FEB' WHEN '03' THEN 'MAR' WHEN '04' THEN 'APR'
+         WHEN '05' THEN 'MAY' WHEN '06' THEN 'JUN' WHEN '07' THEN 'JUL' WHEN '08' THEN 'AUG'
+         WHEN '09' THEN 'SEP' WHEN '10' THEN 'OCT' WHEN '11' THEN 'NOV' WHEN '12' THEN 'DEC' END
+         || '-' || substr(strftime('%Y', gp_date), 3, 2) AS P_DD,
+       0 AS urgent,
+       ('Store GRN ' || gp_no || ' - ' || CAST(COUNT(*) AS TEXT) || ' items') AS summary
+FROM store_receipts
+WHERE gp_no IS NOT NULL AND gp_date IS NOT NULL
+GROUP BY gp_no, gp_date
 """
