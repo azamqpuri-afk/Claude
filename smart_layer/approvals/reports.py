@@ -1,0 +1,78 @@
+"""Fetch a document's EXACT ERP print as a PDF, from the ERP's own Oracle Reports server (rwservlet). READ-ONLY:
+running a report executes its SELECT only, and we only ever call the whitelisted .rep templates named in the mill's
+approvals registry - never an arbitrary report or any URL that could write.
+
+URL shape (the owner PC's WebLogic, e.g. http://localhost:7001/reports/rwservlet):
+    <base>?dt&report=<...\\X.rep>&desformat=PDF&destype=CACHE&paramform=NO&<params...>&<const params...>
+'dt' is a cgicmd.dat key, so there are NO credentials in the URL. The per-type report path, the ordered param names
+and the constant params (P_LOGO/P_UC/P_YC) all come from the mapping registry; the param VALUES come from the synced
+doc row. Each fetched PDF is validated (PDF header, and the doc number appears in the text) before it can be signed."""
+
+import urllib.parse
+import urllib.request
+
+_FIXED = [("desformat", "PDF"), ("destype", "CACHE"), ("paramform", "NO")]
+
+
+class ReportError(Exception):
+    pass
+
+
+def build_url(base, report, params=None, const_params=None):
+    """Assemble the rwservlet URL. Values are passed literally (they are mill-registry constants and synced doc
+    numbers/dates, never free user text), matching the verified working URLs; only spaces are escaped."""
+    def enc(v):
+        return str(v).replace(" ", "%20")
+    q = ["dt", "report=" + enc(report)] + [f"{k}={v}" for k, v in _FIXED]
+    for k, v in (params or {}).items():
+        q.append(f"{enc(k)}={enc(v)}")
+    for k, v in (const_params or {}).items():
+        q.append(f"{enc(k)}={enc(v)}")
+    return base.rstrip("?") + "?" + "&".join(q)
+
+
+def _http_get(url, timeout):
+    req = urllib.request.Request(url, headers={"User-Agent": "SmartLayer-Approvals"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:   # noqa: S310 - internal LAN report server only
+        return r.read()
+
+
+def _extract_text(pdf_bytes):
+    try:
+        import io
+        from pypdf import PdfReader
+        return "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(pdf_bytes)).pages)
+    except Exception:
+        return ""
+
+
+def fetch_pdf(base, report, params=None, const_params=None, expect_text=None, timeout=30, _get=None, _text=None):
+    """GET the report PDF and validate it. Returns (pdf_bytes, url). Raises ReportError on a non-PDF or when
+    expect_text (the doc number) is not found in the text, so a wrong/blank print never reaches the owner."""
+    if not base:
+        raise ReportError("no rwservlet base URL configured")
+    url = build_url(base, report, params, const_params)
+    data = (_get or _http_get)(url, timeout)
+    if not data or data[:5] != b"%PDF-":
+        raise ReportError("the report server did not return a PDF")
+    if expect_text is not None and str(expect_text).strip():
+        txt = (_text or _extract_text)(data)
+        if str(expect_text) not in txt:
+            raise ReportError(f"the PDF does not contain the document number {expect_text!r}")
+    return data, url
+
+
+def fetch_for_doctype(doctype_cfg, base, row, timeout=30, _get=None, _text=None):
+    """Fetch the PDF for one listed doc using its type's registry: report path + ordered param names (pulled from the
+    row's same-named columns) + constant params. expect_text defaults to the row's erp_no."""
+    dc = doctype_cfg or {}
+    report = dc.get("report")
+    if not report:
+        raise ReportError("doc type has no report template in the mapping")
+    names = dc.get("params") or []
+    params = {n: row[n] for n in names if n in row}
+    missing = [n for n in names if n not in row or row.get(n) in (None, "")]
+    if missing:
+        raise ReportError("missing report params from the doc row: " + ", ".join(missing))
+    return fetch_pdf(base, report, params, dc.get("const_params"), expect_text=row.get("erp_no"),
+                     timeout=timeout, _get=_get, _text=_text)

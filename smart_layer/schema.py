@@ -209,6 +209,8 @@ ENTITIES = (
          C("entered_at", "DATETIME", "When it was keyed into the ERP"),
          C("doc_no", "TEXT", "Document / voucher number"),
          C("gatepass_no", "TEXT", "Gate pass / IGP number the mill looks things up by (optional; else same as doc_no)"),
+         C("tt", "TEXT", "Raw ERP transaction type (e.g. WYTM.TT: IGP_YARN / OGP_YARN / TO_SIZING ...); the mapped "
+                         "move_type above is derived from it. Used as the approvals report P_TT (optional)"),
          C("move_type", "TEXT", "One of: " + ", ".join(
              ("party_receipt", "party_return", "sale", "to_sizer", "from_sizer", "sized_beams_received",
               "to_looms", "from_looms", "opening", "other")), True),
@@ -232,6 +234,8 @@ ENTITIES = (
         "fabric_dispatches",
         "Fabric delivered to parties (direction 'out') and fabric returned by them (direction 'in').",
         (C("doc_no", "TEXT", "Gate pass / invoice number", True),
+         C("trans_id", "TEXT", "The ERP's internal transaction id for the fabric gate pass (e.g. FAB_GP_V trans id); "
+                               "the approvals report takes this as P_TRANS_ID, not the printed GP number (optional)"),
          C("dispatch_date", "DATE", "Date", True),
          C("contract_no", "TEXT", "Contract", True),
          C("quality", "TEXT", "Sub-quality of the cloth on this gate pass (a contract can run more than one)"),

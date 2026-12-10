@@ -46,6 +46,9 @@ class Mapping:
         self.notes = meta.get("notes", "")
         self.version = str(meta.get("version", "")).strip()          # the mapping's own revision (item S)
         self.app_version = str(meta.get("app_version", "")).strip()  # the Smart Layer release it was built/verified for
+        # 0.25 Approvals: the per-doc-type registry (list SQL, Oracle Reports .rep + params, send role, urgent, stamp)
+        # is mill/ERP-specific, so it lives here in the mapping, not in code. {} when the mill has not set it up.
+        self.approvals = data.get("approvals", {}).get("doctypes", {}) if isinstance(data.get("approvals"), dict) else {}
         self.entities = {}
         self.source = {}                             # entity -> source name ("erp" = the main ERP connection)
         for name, spec in data.get("entities", {}).items():

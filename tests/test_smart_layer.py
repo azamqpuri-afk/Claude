@@ -2030,6 +2030,33 @@ def test_v0250_approvals_engine_state_hash_and_queue():
     assert ap.summary(q)["waiting"] == 1 and ap.summary(q)["pending"] == 1
 
 
+def test_v0250_approvals_report_fetch_whitelisted_and_validated():
+    # 0.25: fetch the exact ERP print from rwservlet (read-only), only via the registry's report + params, and
+    # validate the returned PDF (header + the doc number is present) so a wrong/blank print never reaches the owner.
+    from smart_layer.approvals import reports as rp
+    url = rp.build_url("http://localhost:7001/reports/rwservlet", "D:\\DOST_TEX\\WEAVING\\REPORTS\\GP_YARN.rep",
+                       {"P_TT": "IGP_YARN", "P_TNO": "622", "P_TD": "02122026"}, {"P_UC": "01"})
+    assert url.startswith("http://localhost:7001/reports/rwservlet?dt&report=")
+    assert "desformat=PDF" in url and "destype=CACHE" in url and "paramform=NO" in url
+    assert "P_TT=IGP_YARN" in url and "P_TNO=622" in url and "P_UC=01" in url
+
+    pdf = b"%PDF-1.4 fake ... 622 GP ..."
+    data, _ = rp.fetch_pdf("http://x", "R.rep", {"P_TNO": "622"}, expect_text="622",
+                           _get=lambda u, t: pdf, _text=lambda b: "615 GP No ... 622 ...")
+    assert data == pdf
+    with pytest.raises(rp.ReportError):                                   # not a PDF
+        rp.fetch_pdf("http://x", "R.rep", {}, _get=lambda u, t: b"<html>not pdf</html>")
+    with pytest.raises(rp.ReportError):                                   # doc number absent -> reject
+        rp.fetch_pdf("http://x", "R.rep", {"P_TNO": "999"}, expect_text="999",
+                     _get=lambda u, t: pdf, _text=lambda b: "nothing")
+    dc = {"report": "R.rep", "params": ["P_TT", "P_TNO"], "const_params": {"P_UC": "01"}}
+    row = {"erp_no": "622", "P_TT": "IGP_YARN", "P_TNO": "622"}
+    d2, u2 = rp.fetch_for_doctype(dc, "http://x", row, _get=lambda u, t: pdf, _text=lambda b: "x 622 x")
+    assert d2 == pdf and "P_TT=IGP_YARN" in u2
+    with pytest.raises(rp.ReportError):                                   # a required param missing from the row
+        rp.fetch_for_doctype(dc, "http://x", {"erp_no": "622", "P_TT": "IGP_YARN"}, _get=lambda u, t: pdf)
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)

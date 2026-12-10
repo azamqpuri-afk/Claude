@@ -183,6 +183,7 @@ LEFT JOIN dostex.yarn wy ON wy.ycode = c.warp_yarn_code LEFT JOIN dostex.yarn fy
 sql = """
 SELECT TRUNC(m.td) AS move_date, m.feedd AS entered_at, TO_CHAR(NVL(m.gp_no, m.tno)) AS doc_no,
        TO_CHAR(m.tno) AS gatepass_no,   -- WYTM.TNO is the mill's IGP/OGP number (gp_no is the party's own challan no)
+       m.tt AS tt,                      -- 0.25 approvals: the raw WYTM.TT, used as the GP_YARN report P_TT (P_TNO = gatepass_no)
        CASE m.tt WHEN 'IGP_YARN' THEN 'party_receipt'
                  WHEN 'OGP_YARN' THEN CASE WHEN REGEXP_LIKE(m.tdesc, '@ *[0-9]') THEN 'sale' ELSE 'party_return' END
                  WHEN 'TO_SIZING' THEN 'to_sizer' WHEN 'FROM_SIZING' THEN 'from_sizer'
@@ -225,7 +226,8 @@ GROUP BY s.setno, TRUNC(m.td), a.an
 # Fabric gate passes (FAB_GP_V): GPOUT = to the party, GPIN = returned. Fresh = A + A2, rejected = B + C + CP.
 [entities.fabric_dispatches]
 sql = """
-SELECT TO_CHAR(NVL(v.gp_no, v.trans_no)) AS doc_no, TRUNC(v.trans_date) AS dispatch_date, TO_CHAR(c.cont_no) AS contract_no,
+SELECT TO_CHAR(NVL(v.gp_no, v.trans_no)) AS doc_no, TO_CHAR(MAX(v.trans_no)) AS trans_id,   -- trans_id = FAB_GP report P_TRANS_ID
+       TRUNC(v.trans_date) AS dispatch_date, TO_CHAR(c.cont_no) AS contract_no,
        s.quality AS quality, v.ac AS party_code, v.deliver_to AS deliver_to,
        CASE v.trans_type WHEN 'GPOUT' THEN 'out' ELSE 'in' END AS direction,
        SUM(NVL(v.a,0) + NVL(v.a2,0)) AS fresh_m, SUM(NVL(v.b,0) + NVL(v.c,0) + NVL(v.cp,0)) AS rejected_m,
