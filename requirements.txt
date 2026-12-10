@@ -8,8 +8,11 @@ pytest>=8              # tests
 # psycopg[binary]>=3   # PostgreSQL
 # pyodbc>=5            # SQL Server
 # pymysql>=1.1         # MySQL / MariaDB
-reportlab>=4          # PDF reports
+reportlab>=4          # PDF reports; also the 0.25 Approvals signature/QR overlay
 openpyxl>=3.1         # Excel export (with live formulas)
+pypdf>=4              # 0.25 Approvals: read the ERP print's text/positions and merge the signature overlay
+qrcode>=7            # 0.25 Approvals: the QR stamped on an approved doc
+pillow>=10           # 0.25 Approvals: the owner's signature PNG (alpha / near-white -> transparent)
 
 # 0.24 Folding module only (OCR of the paper forms). Install these on the mill PC that runs Folding:
 # google-genai>=1              # read the form photos with Gemini

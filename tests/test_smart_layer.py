@@ -2184,6 +2184,53 @@ def test_v0250_approvals_live_topup_short_window_preserves_history(tmp_path):
     con.close()
 
 
+def test_v0250_approvals_sign_placement_logic():
+    # 0.25: the stamp lands on the configured box when it's clear; if text sits on it, it moves just ABOVE the
+    # type's label; with no label it nudges up one box height. Pure logic, no PDF libraries needed.
+    from smart_layer.approvals import sign as sg
+    stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 47, "y": 390, "box_w": 120, "box_h": 40, "label": "Approved By"}
+    box, how = sg.choose_placement(stamp, [("Total", 300, 100)], 612, 792)
+    assert how == "configured" and box == (47.0, 390.0, 120.0, 40.0)
+    box2, how2 = sg.choose_placement(stamp, [("Qty", 60, 400), ("Approved By", 50, 60)], 612, 792)
+    assert how2 == "above_label" and box2[0] == 50.0 and box2[1] == 64.0      # 60 + 4pt gap, sits above the label
+    box3, how3 = sg.choose_placement({**stamp, "label": ""}, [("X", 60, 400)], 612, 792)
+    assert how3 == "nudged" and box3[1] == 390.0 + 40.0 + 4.0
+    assert sg.box_clear([("x", 10, 10)], (0, 0, 5, 5)) is True
+    assert sg.box_clear([("x", 3, 3)], (0, 0, 5, 5)) is False
+    assert sg.find_label([("Approved By", 100, 50)], "Approved By") == (100, 50)
+
+
+def test_v0250_approvals_stamp_pdf_end_to_end():
+    # 0.25: a real stamp - the signature (near-white made transparent) + a QR of the approval payload overlaid on
+    # the ERP print, page count preserved, ERP content untouched (overlay only).
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    from PIL import Image
+    from pypdf import PdfReader
+    from smart_layer.approvals import sign as sg
+
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792))
+    c.drawString(72, 700, "ERP GATE PASS 622"); c.showPage()
+    c.drawString(72, 700, "page 2"); c.showPage(); c.save()
+    src = buf.getvalue()
+
+    im = Image.new("RGB", (60, 20), (255, 255, 255))             # black stroke on a white background
+    for x in range(5, 55):
+        im.putpixel((x, 10), (0, 0, 0))
+    sb = BytesIO(); im.save(sb, "PNG"); sig = sb.getvalue()
+
+    assert sg.prepare_signature(sig).getpixel((0, 0))[3] == 0    # near-white -> transparent
+    payload = sg.build_qr_payload("GP_YARN", "IGP_YARN-622", "2026-12-02", 1, "abc123def456",
+                                  approved_at="2026-12-10T09:00:00")
+    stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 47, "y": 390, "box_w": 120, "box_h": 40, "label": "Approved By"}
+    signed, place = sg.stamp_pdf(src, sig, payload, stamp, positions=[])      # empty positions -> configured box
+    assert signed[:5] == b"%PDF-"
+    assert len(PdfReader(BytesIO(signed)).pages) == 2                         # page count preserved
+    assert place["how"] == "configured" and place["page"] == 0
+    assert '"snapshot_hash":"abc123def456"' in place["qr_text"] and '"version":1' in place["qr_text"]
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)
