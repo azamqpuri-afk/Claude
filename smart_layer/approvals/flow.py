@@ -79,6 +79,9 @@ def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True
     erp_date = str(row.get("erp_date") or "")[:10]
     urgent = bool(row.get("urgent"))
     if final:
+        cur = engine.current(con, doc_type, erp_no)
+        if cur and cur["state"] in ("approved", "pending_approve"):
+            raise ApprovalError(f"{doc_type} {erp_no} is already approved - withdraw it first to re-send")
         r = engine.mark_final(con, doc_type, erp_no, erp_date, who, urgent=urgent)
         notify_final(con, cfg, doc_type, erp_no, row)
         return r

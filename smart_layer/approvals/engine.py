@@ -99,8 +99,12 @@ def _ensure(con, doc_type, erp_no, erp_date, urgent):
 
 
 def mark_final(con, doc_type, erp_no, erp_date, who, urgent=False):
-    """The sender marks a doc Final (ready for the owner). Records the send time (for the urgent reminder)."""
+    """The sender marks a doc Final (ready for the owner). Records the send time (for the urgent reminder). Refuses a
+    doc already signed or mid-approval: an approved doc must be withdrawn (or flip to 'changed' on an ERP edit) before
+    it can be re-sent, so the sender can never re-queue something already signed. Returns the row unchanged on refusal."""
     r = _ensure(con, doc_type, erp_no, erp_date, urgent)
+    if r["state"] in ("approved", "pending_approve"):
+        return r
     now = _now()
     with con:
         con.execute("UPDATE approvals SET state='final', sender=?, sent_at=?, urgent=?, reason=NULL, reminded_at=NULL, "
@@ -233,6 +237,7 @@ def queue(con, acfg, doc_type, docs, doctype_cfg=None):
     the mapping) with their approval state. Honours [approvals].start_date (a doc dated before it is flagged pre_start
     so a backlog is shown, not lost) and marks urgency from the type's registry."""
     start = str((acfg or {}).get("start_date") or "")[:10] or None
+    backfill_from = str((acfg or {}).get("backfill_from") or "")[:10] or None
     live = is_live(acfg, doc_type)
     urgent_default = is_urgent(doctype_cfg)
     out = []
@@ -240,6 +245,10 @@ def queue(con, acfg, doc_type, docs, doctype_cfg=None):
         erp_no = str(d.get("erp_no"))
         erp_date = str(d.get("erp_date") or "")[:10]
         r = current(con, doc_type, erp_no)
+        # ignore the deep history: a doc dated before backfill_from that no one has acted on is dropped entirely
+        # (so the whole ERP back-catalogue is never pulled into the queue). One already acted on is kept.
+        if backfill_from and erp_date and erp_date < backfill_from and not r:
+            continue
         out.append({**d, "doc_type": doc_type, "erp_no": erp_no, "erp_date": erp_date,
                     "state": (r["state"] if r else "pending"), "version": (r["version"] if r else 0),
                     "urgent": bool(r["urgent"]) if r else urgent_default,

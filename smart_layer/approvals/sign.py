@@ -40,28 +40,36 @@ def qr_text(payload):
 
 # ---- placement logic (pure; unit-tested without the heavy libs) ------------------------------
 
-def box_clear(positions, box, pad=2.0):
-    """True when no text glyph falls inside the stamp box. `positions` is a list of (text, x, y) in page points
-    (origin bottom-left); `box` is (x, y, w, h). A small pad guards against text whose baseline sits just outside."""
+def box_clear(positions, box, pad=1.0):
+    """True when no glyph rectangle overlaps the stamp box. `positions` is a list of (text, l, b, r, t) glyph boxes in
+    page points (origin bottom-left); `box` is (x, y, w, h). Rectangle intersection, so a wide footer line only blocks
+    the box if it actually overlaps it (not merely because the line's origin is far to the left)."""
     x, y, w, h = box
     x0, y0, x1, y1 = x - pad, y - pad, x + w + pad, y + h + pad
-    for t, px, py in positions:
-        if t and t.strip() and x0 <= px <= x1 and y0 <= py <= y1:
+    for item in positions:
+        if not str(item[0]).strip():                       # a space glyph is blank area, not ink - ignore it
+            continue
+        l, b, r, t = float(item[1]), float(item[2]), float(item[3]), float(item[4])
+        if l < x1 and r > x0 and b < y1 and t > y0:
             return False
     return True
 
 
 def find_label(positions, label):
-    """The (x, y) of a label's text on the page (case-insensitive, trimmed, startswith), or None. Used to anchor the
-    stamp just above the type's 'Approved By' line when the configured box is not clear."""
-    if not label:
+    """The (x, top) of a label's text on the page - its left edge and the TOP of its glyphs - matched on the
+    concatenated glyphs (case-insensitive), or None. choose_placement puts the stamp box just ABOVE this top, so the
+    stamp never lands on the label itself."""
+    want = str(label or "").strip()
+    if not want:
         return None
-    want = str(label).strip().lower()
-    for t, px, py in positions:
-        s = str(t or "").strip().lower()
-        if s and (s.startswith(want) or want.startswith(s)) and len(s) >= 3:
-            return (px, py)
-    return None
+    raw = "".join(str(p[0]) for p in positions)
+    idx = raw.lower().find(want.lower())
+    if idx < 0:
+        return None
+    chars = positions[idx:idx + len(want)]
+    if not chars:
+        return None
+    return (min(float(c[1]) for c in chars), max(float(c[4]) for c in chars))
 
 
 def choose_placement(stamp, positions, page_w, page_h):
@@ -117,21 +125,34 @@ def _qr_image(text):
 # ---- page text positions (pypdf) -------------------------------------------------------------
 
 def page_text_positions(pdf_bytes, page_index=0):
-    """Every text glyph's (text, x, y) on a page, in PDF points (origin bottom-left), via pypdf's text visitor.
-    Used for the blank-box check and to locate the label. Best-effort: returns [] if extraction fails."""
+    """Every character's (text, l, b, r, t) glyph box on a page, in PDF points (origin bottom-left), via pypdfium2 -
+    self-contained per-glyph boxes, so the blank-box check and label lookup are accurate (pypdf's text visitor returns
+    a whole footer line as one item at its left origin, which mis-placed the stamp). Best-effort: returns [] when
+    pypdfium2 is not present, in which case choose_placement trusts the configured (measured) box."""
     try:
-        from pypdf import PdfReader
-        page = PdfReader(io.BytesIO(pdf_bytes)).pages[page_index]
-        pos = []
-
-        def visit(text, cm, tm, font_dict, font_size):
-            if text and text.strip():
-                pos.append((text, float(tm[4]), float(tm[5])))
-
-        page.extract_text(visitor_text=visit)
-        return pos
+        import pypdfium2 as pdfium
     except Exception:
         return []
+    pdf = None
+    try:
+        pdf = pdfium.PdfDocument(pdf_bytes)
+        tp = pdf[page_index].get_textpage()
+        out = []
+        for i in range(tp.count_chars()):
+            ch = tp.get_text_range(i, 1)
+            if not ch or ch in ("\r", "\n"):
+                continue                                   # keep spaces (the label text needs them); drop line breaks
+            l, b, r, t = tp.get_charbox(i)
+            out.append((ch, float(l), float(b), float(r), float(t)))
+        return out
+    except Exception:
+        return []
+    finally:
+        try:
+            if pdf is not None:
+                pdf.close()
+        except Exception:
+            pass
 
 
 def _page_size(pdf_bytes, page_index, fallback_w, fallback_h):
@@ -170,12 +191,13 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
     text = qr_text(payload)
     qr = _qr_image(text)
 
-    # QR is a square anchored to the box's right edge; the signature fills the width to its left, both inset a little.
+    # QR is a square at the box's right edge (capped ~32pt so it stays scannable but small); the signature takes about
+    # 65% of the box width to its left, so it prints large rather than tiny next to the QR.
     inset = 2.0
-    qs = max(14.0, min(bh - 2 * inset, bw * 0.42))
+    qs = max(14.0, min(bh - 2 * inset, 32.0))
     qx = bx + bw - qs - inset
     qy = by + (bh - qs) / 2.0
-    sw_avail = max(10.0, (qx - inset) - (bx + inset))
+    sw_avail = max(10.0, min(bw * 0.65, (qx - inset) - (bx + inset)))
     sh_avail = max(8.0, bh - 2 * inset)
     # scale the signature into its area, preserving aspect
     iw, ih = sig.size

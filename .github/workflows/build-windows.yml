@@ -90,7 +90,7 @@ jobs:
             --include-data-files=smart_layer/web/static/chart.min.js=smart_layer/web/static/chart.min.js `
             --include-package=oracledb --include-package=pyodbc --include-package=pymysql --include-package=psycopg `
             --include-package=reportlab --include-package=anthropic --include-package=openpyxl `
-            --include-package=pypdf --include-package=qrcode --include-package=PIL `
+            --include-package=pypdf --include-package=qrcode --include-package=PIL --include-package=pypdfium2 `
             --include-package=google.genai --include-package=google.oauth2 --include-package=google.auth `
             --include-package=googleapiclient --include-module=google_auth_httplib2 `
             --include-package=google_auth_oauthlib `

@@ -536,9 +536,9 @@ def test_v0211_dashboard_inline_scripts_are_valid_js():
 def test_v0250_approvals_verify_html_minimal():
     # 0.25: the public QR status page shows only the status + minimal identity, and handles not-found / rate-limit.
     from smart_layer.web.server import _verify_html
-    ok = _verify_html({"doc_type": "GP_YARN", "erp_no": "IGP_YARN-622", "version": 1,
+    ok = _verify_html({"doc_type": "GP_YARN", "erp_no": "IGP_YARN-622-20261202", "version": 1,
                         "status": "WITHDRAWN", "when": "2026-12-10 09:00:00"}).decode("utf-8")
-    assert "WITHDRAWN" in ok and "IGP_YARN-622" in ok
+    assert "WITHDRAWN" in ok and "IGP_YARN-622-20261202" in ok
     assert "amount" not in ok.lower() and "party" not in ok.lower()      # no finance / party leak
     assert "Not found" in _verify_html(None).decode("utf-8")
     assert "Too many" in _verify_html(None, too_many=True).decode("utf-8")
@@ -2123,6 +2123,8 @@ def test_v0250_approvals_dost_registry_remaining_five_types():
     assert {"GP_YARN", "FAB_GP", "RETURNABLE_OUTWARD", "RETURNABLE_INWARD", "IGP_SIZED_BEAMS",
             "OGP_EMPTY_BEAMS", "IGP_STORE_NEW", "INSPECTION_SRN"} <= set(reg)
     assert ap.is_on_demand(reg["IGP_STORE_NEW"]) and not ap.is_on_demand(reg["INSPECTION_SRN"])
+    assert reg["GP_YARN"].get("category") == "production" and reg["FAB_GP"].get("category") == "production"
+    assert reg["INSPECTION_SRN"].get("category", "accounts") == "accounts"
 
     con = store.open_store(":memory:")
     con.executemany("INSERT INTO returnable_passes (ret_no, ret_date, ret_type, trans_no, party_name) VALUES (?,?,?,?,?)",
@@ -2180,10 +2182,12 @@ def test_v0250_approvals_dost_registry_remaining_five_types():
     assert "P_TNO=9001" in u2 and "P_UC=01" in u2 and "P_YC" not in u2
 
     # GP_YARN folder/code vary by tt; FAB_GP by direction
-    gy = {r["erp_no"]: r for r in ap.run_list(con, reg["GP_YARN"])}
-    assert gy["IGP_YARN-622"]["drive_folder"] == "Yarn Received (Yarn From Party)" and gy["IGP_YARN-622"]["drive_code"] == "YRC-622"
-    assert gy["OGP_YARN-16"]["drive_folder"] == "OGP Yarn" and gy["OGP_YARN-16"]["drive_code"] == "OGPY-16"
-    fg = ap.run_list(con, reg["FAB_GP"])[0]
+    gy = {r["erp_no"]: r for r in ap.run_list(con, reg["GP_YARN"])}        # one row per doc, key = tt-tno-yyyymmdd
+    assert gy["IGP_YARN-622-20261202"]["drive_folder"] == "Yarn Received (Yarn From Party)"
+    assert gy["IGP_YARN-622-20261202"]["drive_code"] == "YRC-622" and gy["IGP_YARN-622-20261202"]["expect"] == "622"
+    assert gy["OGP_YARN-16-20261202"]["drive_folder"] == "OGP Yarn" and gy["OGP_YARN-16-20261202"]["drive_code"] == "OGPY-16"
+    fg = ap.run_list(con, reg["FAB_GP"])[0]                                # keyed by internal trans_id, printed trans_no kept
+    assert fg["erp_no"] == "673" and fg["expect"] == "615"
     assert fg["drive_folder"] == "OGP (Outward Fabric)" and fg["drive_code"] == "OGP-615"
 
 
@@ -2229,16 +2233,37 @@ def test_v0250_approvals_sign_placement_logic():
     # 0.25: the stamp lands on the configured box when it's clear; if text sits on it, it moves just ABOVE the
     # type's label; with no label it nudges up one box height. Pure logic, no PDF libraries needed.
     from smart_layer.approvals import sign as sg
+
+    def chars(text, x, y, cw=7, ch=10):                                      # char-level glyph boxes (text, l, b, r, t)
+        return [(c, x + i * cw, y, x + i * cw + cw, y + ch) for i, c in enumerate(text)]
+
     stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 47, "y": 390, "box_w": 120, "box_h": 40, "label": "Approved By"}
-    box, how = sg.choose_placement(stamp, [("Total", 300, 100)], 612, 792)
+    box, how = sg.choose_placement(stamp, chars("Total", 300, 100), 612, 792)
     assert how == "configured" and box == (47.0, 390.0, 120.0, 40.0)
-    box2, how2 = sg.choose_placement(stamp, [("Qty", 60, 400), ("Approved By", 50, 60)], 612, 792)
-    assert how2 == "above_label" and box2[0] == 50.0 and box2[1] == 64.0      # 60 + 4pt gap, sits above the label
-    box3, how3 = sg.choose_placement({**stamp, "label": ""}, [("X", 60, 400)], 612, 792)
+    # a glyph sits on the configured box -> move just ABOVE the label's top (70) + 4pt gap
+    box2, how2 = sg.choose_placement(stamp, [("Q", 60, 400, 70, 410)] + chars("Approved By", 50, 60), 612, 792)
+    assert how2 == "above_label" and box2[0] == 50.0 and box2[1] == 74.0
+    box3, how3 = sg.choose_placement({**stamp, "label": ""}, [("X", 60, 400, 70, 410)], 612, 792)
     assert how3 == "nudged" and box3[1] == 390.0 + 40.0 + 4.0
-    assert sg.box_clear([("x", 10, 10)], (0, 0, 5, 5)) is True
-    assert sg.box_clear([("x", 3, 3)], (0, 0, 5, 5)) is False
-    assert sg.find_label([("Approved By", 100, 50)], "Approved By") == (100, 50)
+    assert sg.box_clear([("x", 10, 10, 12, 12)], (0, 0, 5, 5)) is True        # no overlap
+    assert sg.box_clear([("x", 3, 3, 5, 5)], (0, 0, 5, 5)) is False           # overlaps
+    assert sg.find_label(chars("Approved By", 100, 50), "Approved By") == (100, 60)   # (left, top)
+
+
+def test_v0250_approvals_glyph_boxes_blank_check():
+    # 0.25: the stamp blank-check reads accurate per-glyph boxes (pypdfium2), so a box above the "Approved By" label
+    # is clear and one over it is not - the bug where a whole footer line read as one left-origin item is gone.
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    from smart_layer.approvals import sign as sg
+    b = BytesIO(); c = canvas.Canvas(b, pagesize=(300, 200)); c.drawString(50, 100, "Approved By"); c.showPage(); c.save()
+    pos = sg.page_text_positions(b.getvalue(), 0)
+    if not pos:
+        pytest.skip("pypdfium2 not installed")
+    lbl = sg.find_label(pos, "Approved By")
+    assert lbl is not None and abs(lbl[0] - 50) < 3                       # left edge of the label
+    assert sg.box_clear(pos, (lbl[0], lbl[1] + 6, 120, 30)) is True       # box above the label -> clear
+    assert sg.box_clear(pos, (40, 95, 120, 20)) is False                  # box over the label -> not clear
 
 
 def test_v0250_approvals_stamp_pdf_end_to_end():
@@ -2262,7 +2287,7 @@ def test_v0250_approvals_stamp_pdf_end_to_end():
     sb = BytesIO(); im.save(sb, "PNG"); sig = sb.getvalue()
 
     assert sg.prepare_signature(sig).getpixel((0, 0))[3] == 0    # near-white -> transparent
-    payload = sg.build_qr_payload("GP_YARN", "IGP_YARN-622", "2026-12-02", 1, "abc123def456",
+    payload = sg.build_qr_payload("GP_YARN", "IGP_YARN-622-20261202", "2026-12-02", 1, "abc123def456",
                                   approved_at="2026-12-10T09:00:00")
     stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 47, "y": 390, "box_w": 120, "box_h": 40, "label": "Approved By"}
     signed, place = sg.stamp_pdf(src, sig, payload, stamp, positions=[])      # empty positions -> configured box
@@ -2368,17 +2393,17 @@ def test_v0250_approvals_approve_path_and_change_detection():
     d = _FakeDrive(); root = "ROOT"; d.create_folder(root, "Yarn Received (Yarn From Party)")
     cfg = config.Config({"approvals": {"approved_folder_id": root, "file_prefix": "SL", "snapshot_round": 3}}, ROOT)
 
-    ap.mark_final(con, "GP_YARN", "IGP_YARN-622", "2026-12-02", "accountant", urgent=False)
-    r = flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-622", "owner",
+    ap.mark_final(con, "GP_YARN", "IGP_YARN-622-20261202", "2026-12-02", "accountant", urgent=False)
+    r = flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-622-20261202", "owner",
                      fetch_fn=lambda dc, base, row: (erp_pdf, "http://x"), drive_obj=d, signature=sig)
     assert r["state"] == "approved" and r["pdf_name"].startswith("SL(") and r["pdf_name"].endswith("20261202.pdf")
     assert r["snapshot_hash"] and '"snapshot_hash"' in r["qr_payload"]
     assert any(f["name"] == r["pdf_name"] for f in d.children(d.children(root, folders_only=True)[0]["id"]))  # filed in the subfolder
 
     # unchanged ERP -> stays approved; an edit (bags 10 -> 99) -> 'changed'
-    assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622")["state"] == "approved"
+    assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622-20261202")["state"] == "approved"
     con.execute("UPDATE yarn_movements SET bags = 99 WHERE gatepass_no = '622'"); con.commit()
-    assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622")["state"] == "changed"
+    assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622-20261202")["state"] == "changed"
 
 
 def test_v0250_approvals_board_roles_and_backfill():
@@ -2393,13 +2418,19 @@ def test_v0250_approvals_board_roles_and_backfill():
     cfg = config.Config({"approvals": {"start_date": "2026-12-01", "live_types": ["GP_YARN"]}}, ROOT)
 
     b = {x["doc_type"]: x for x in flow.board(con, cfg, m, "accountant")}
-    assert set(b) == {"GP_YARN"}                                     # only the one live type; accountant may send it
+    assert set(b) == {"GP_YARN"}                                            # only the one live type; accountant may send it
     gp = b["GP_YARN"]
-    assert {r["erp_no"] for r in gp["rows"]} == {"IGP_YARN-700"}     # the pre-start doc is out of the live queue
-    assert {r["erp_no"] for r in gp["backfill"]} == {"IGP_YARN-500"} # ... and surfaced as backfill
+    assert {r["erp_no"] for r in gp["rows"]} == {"IGP_YARN-700-20261205"}   # the pre-start doc is out of the live queue
+    assert {r["erp_no"] for r in gp["backfill"]} == {"IGP_YARN-500-20261101"}   # ... and surfaced as backfill
     assert gp["summary"]["pending"] == 1
     assert flow.board(con, cfg, m, "production") == []               # GP_YARN send_role=accountant, so production sees nothing
     assert {x["doc_type"] for x in flow.board(con, cfg, m, "owner")} == {"GP_YARN"}   # owner sees every live type
+
+    # backfill_from ignores the deep history: the 01-Nov doc drops out entirely once backfill starts 15-Nov
+    cfg2 = config.Config({"approvals": {"start_date": "2026-12-01", "backfill_from": "2026-11-15",
+                                        "live_types": ["GP_YARN"]}}, ROOT)
+    gp2 = {x["doc_type"]: x for x in flow.board(con, cfg2, m, "accountant")}["GP_YARN"]
+    assert gp2["backfill"] == [] and {r["erp_no"] for r in gp2["rows"]} == {"IGP_YARN-700-20261205"}
 
 
 def test_v0250_approvals_test_folder_override():
@@ -2419,8 +2450,8 @@ def test_v0250_approvals_test_folder_override():
     real = d.create_folder("REAL", "Yarn Received (Yarn From Party)")
     d.create_folder("TEST", "Yarn Received (Yarn From Party)")
     cfg = config.Config({"approvals": {"approved_folder_id": "REAL", "test_folder_id": "TEST", "file_prefix": "SL"}}, ROOT)
-    ap.mark_final(con, "GP_YARN", "IGP_YARN-623", "2026-12-02", "accountant")
-    flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-623", "owner",
+    ap.mark_final(con, "GP_YARN", "IGP_YARN-623-20261202", "2026-12-02", "accountant")
+    flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-623-20261202", "owner",
                  fetch_fn=lambda dc, b, row: (pbuf.getvalue(), "u"), drive_obj=d, signature=sbuf.getvalue())
     test_dir = dv_find(d, "TEST", "Yarn Received (Yarn From Party)")
     assert len(d.children(test_dir)) == 1 and len(d.children(real)) == 0   # filed into TEST, real tree untouched
@@ -2445,24 +2476,24 @@ def test_v0250_approvals_push_on_final_and_reminder():
     cfg = config.Config({"approvals": {"reminder_minutes": 30},
                          "notify": {"dashboard_url": "http://dbserver:8080"}, "serve": {}}, ROOT)
 
-    flow.send_for_approval(con, cfg, m, "GP_YARN", "OGP_YARN-700", "acc", "accountant")
-    flow.send_for_approval(con, cfg, m, "GP_YARN", "IGP_YARN-701", "acc", "accountant")
+    flow.send_for_approval(con, cfg, m, "GP_YARN", "OGP_YARN-700-20261205", "acc", "accountant")
+    flow.send_for_approval(con, cfg, m, "GP_YARN", "IGP_YARN-701-20261205", "acc", "accountant")
     pushes = {r[0]: r[1] for r in con.execute("SELECT dedup_key, click FROM push_outbox")}
-    assert "appr-final-GP_YARN-OGP_YARN-700" in pushes                      # urgent pushed
-    assert "appr-final-GP_YARN-IGP_YARN-701" not in pushes                  # non-urgent not pushed
-    assert pushes["appr-final-GP_YARN-OGP_YARN-700"] == "http://dbserver:8080/approvals?type=GP_YARN&no=OGP_YARN-700"
+    assert "appr-final-GP_YARN-OGP_YARN-700-20261205" in pushes                      # urgent pushed
+    assert "appr-final-GP_YARN-IGP_YARN-701-20261205" not in pushes                  # non-urgent not pushed
+    assert pushes["appr-final-GP_YARN-OGP_YARN-700-20261205"] == "http://dbserver:8080/approvals?type=GP_YARN&no=OGP_YARN-700-20261205"
 
     assert flow.reminders(con, cfg) == 0                                    # not old enough yet
     old = (datetime.now() - timedelta(minutes=45)).isoformat(sep=" ", timespec="seconds")
-    con.execute("UPDATE approvals SET sent_at=? WHERE doc_type='GP_YARN' AND erp_no='OGP_YARN-700'", (old,))
+    con.execute("UPDATE approvals SET sent_at=? WHERE doc_type='GP_YARN' AND erp_no='OGP_YARN-700-20261205'", (old,))
     con.commit()
     assert flow.reminders(con, cfg) == 1                                    # now re-pushed
-    assert con.execute("SELECT reminded_at FROM approvals WHERE erp_no='OGP_YARN-700'").fetchone()[0] is not None
+    assert con.execute("SELECT reminded_at FROM approvals WHERE erp_no='OGP_YARN-700-20261205'").fetchone()[0] is not None
     assert flow.reminders(con, cfg) == 0                                    # once only (reminded_at guards)
 
     # a role that may not send the type is refused
     with pytest.raises(flow.ApprovalError):
-        flow.send_for_approval(con, cfg, m, "GP_YARN", "OGP_YARN-700", "x", "production")
+        flow.send_for_approval(con, cfg, m, "GP_YARN", "OGP_YARN-700-20261205", "x", "production")
 
 
 def test_v0250_approvals_undo_withdraw_and_status():
@@ -2485,38 +2516,38 @@ def test_v0250_approvals_undo_withdraw_and_status():
                          "notify": {}, "serve": {}}, ROOT)
     hooks = dict(fetch_fn=lambda dc, b, row: (pb.getvalue(), "u"), drive_obj=d, signature=sb.getvalue())
 
-    ap.mark_final(con, "GP_YARN", "OGP_YARN-900", "2026-12-05", "acc", urgent=True)
+    ap.mark_final(con, "GP_YARN", "OGP_YARN-900-20261205", "2026-12-05", "acc", urgent=True)
     # Approve -> undo window; nothing filed, no record yet
-    flow.request_approve(con, cfg, m, "GP_YARN", "OGP_YARN-900", "owner")
-    assert ap.current(con, "GP_YARN", "OGP_YARN-900")["state"] == "pending_approve" and d.children(sub) == []
+    flow.request_approve(con, cfg, m, "GP_YARN", "OGP_YARN-900-20261205", "owner")
+    assert ap.current(con, "GP_YARN", "OGP_YARN-900-20261205")["state"] == "pending_approve" and d.children(sub) == []
     assert flow.finalize_due(con, cfg, m, **hooks) == []                 # window not elapsed
-    flow.undo(con, "GP_YARN", "OGP_YARN-900")
-    assert ap.current(con, "GP_YARN", "OGP_YARN-900")["state"] == "final" and d.children(sub) == []
+    flow.undo(con, "GP_YARN", "OGP_YARN-900-20261205")
+    assert ap.current(con, "GP_YARN", "OGP_YARN-900-20261205")["state"] == "final" and d.children(sub) == []
 
     # Approve again, force the window elapsed -> the real approve runs and files the signed PDF
-    flow.request_approve(con, cfg, m, "GP_YARN", "OGP_YARN-900", "owner")
+    flow.request_approve(con, cfg, m, "GP_YARN", "OGP_YARN-900-20261205", "owner")
     con.execute("UPDATE approvals SET decided_at=? WHERE state='pending_approve'",
                 ((datetime.now() - timedelta(seconds=30)).isoformat(sep=" ", timespec="seconds"),)); con.commit()
     res = flow.finalize_due(con, cfg, m, **hooks)
     assert res and res[0][2] is True
-    cur = ap.current(con, "GP_YARN", "OGP_YARN-900")
+    cur = ap.current(con, "GP_YARN", "OGP_YARN-900-20261205")
     assert cur["state"] == "approved" and len(d.children(sub)) == 1
     code = cur["snapshot_hash"]
     assert ap.status_by_code(con, code)["state"] == "approved"
 
     # Withdraw (reason required) -> file archived + renamed WITHDRAWN, a fresh version reopened, QR reads withdrawn
     with pytest.raises(flow.ApprovalError):
-        flow.withdraw(con, cfg, m, "GP_YARN", "OGP_YARN-900", "", "owner", drive_obj=d)   # reason required
-    flow.withdraw(con, cfg, m, "GP_YARN", "OGP_YARN-900", "boss said hold", "owner", drive_obj=d)
+        flow.withdraw(con, cfg, m, "GP_YARN", "OGP_YARN-900-20261205", "", "owner", drive_obj=d)   # reason required
+    flow.withdraw(con, cfg, m, "GP_YARN", "OGP_YARN-900-20261205", "boss said hold", "owner", drive_obj=d)
     assert d.children(sub) == []                                         # moved out of the live folder
     arch_root = next(f["id"] for f in d.children(root, folders_only=True) if f["name"] == "Archive")
     arch = next(f["id"] for f in d.children(arch_root, folders_only=True) if f["name"] == "OGP Yarn")
     wfile = next(f for f in d.children(arch) if " - WITHDRAWN - " in f["name"])
     assert d.files[wfile["id"]]["data"][:5] == b"%PDF-"                 # archived copy restamped with the WITHDRAWN mark
-    cur2 = ap.current(con, "GP_YARN", "OGP_YARN-900")
+    cur2 = ap.current(con, "GP_YARN", "OGP_YARN-900-20261205")
     assert cur2["state"] == "final" and cur2["version"] == 2            # fresh version waiting for re-approval
     assert ap.status_by_code(con, code)["state"] == "withdrawn"         # the signed version's QR now reads withdrawn
-    assert any(k.startswith("appr-withdraw-GP_YARN-OGP_YARN-900")
+    assert any(k.startswith("appr-withdraw-GP_YARN-OGP_YARN-900-20261205")
                for (k,) in con.execute("SELECT dedup_key FROM push_outbox"))   # urgent withdraw pushed the sender
 
 

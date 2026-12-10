@@ -102,7 +102,9 @@ DEFAULTS = {
         "auto_exclude_idle": True},               # also drop looms with 0 production AND stopped the whole shift from the LIVE tile
     "approvals": {                                # 0.25 Approvals: sign ERP gate-pass / doc PDFs and file them on the owner's Drive
         "enabled": False,                         # OFF until a mill turns it on
-        "start_date": "",                         # list docs from this date; unsigned docs from before it are backfilled once
+        "start_date": "",                         # go-live date: docs on/after this are the live queue
+        "backfill_from": "",                      # backfill only unsigned docs dated from here up to start_date; anything
+        #                                           older is ignored (so the whole ERP history is not dragged in)
         "reminder_minutes": 30,                   # push a reminder if an URGENT (outward) doc is still unsigned this long after Final
         "undo_seconds": 10,                       # grace window after Approve before anything irreversible runs (Drive/push); owner can Undo
         "rwservlet_base": "",                     # the ERP Oracle Reports URL, e.g. http://OWNER-PC:7001/reports/rwservlet (read-only)

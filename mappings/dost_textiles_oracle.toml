@@ -11,7 +11,7 @@
 
 [mapping]
 name = "Dost Textiles ERP (Oracle, DOSTEX)"
-version = "1.2.0"            # this mapping's own revision (item S: bump when the mill's SQL changes)
+version = "1.3.0"            # this mapping's own revision (item S: bump when the mill's SQL changes)
 app_version = "0.25.0"      # the Smart Layer release this mapping was built/verified for
 
 # DOSTEX.I is keyed on (ic, uc); like the existing stock scripts, items are taken per item code (ic)
@@ -752,39 +752,49 @@ WHERE TT = 'PRODUCTION' AND TD >= :since
 # on_demand = true marks a type the sender creates by hand (not auto-queued) - the Store-Sale / Outward-Rejected pass.
 # ========================================================================================================
 
+# GP_YARN: ONE row per document. yarn_movements is per yarn LINE and TNO restarts across years, so the approval key
+# is tt + tno + the doc date (unique across years); the lines are aggregated into one summary. expect / drive_code /
+# P_TNO keep the printed tno. category = production (the owner's Production screen).
 [approvals.doctypes.GP_YARN]
 report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\GP_YARN.rep"
 params = ["P_TT", "P_TNO", "P_TD"]
 const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
 send_role = "accountant"
-stamp = { page = 0, page_w = 612, page_h = 792, x = 47, y = 390, box_w = 120, box_h = 40, label = "Approved By" }
+category = "production"
+stamp = { page = 0, page_w = 612, page_h = 792, x = 233, y = 389, box_w = 130, box_h = 40, label = "Approved By" }
 list_sql = """
-SELECT tt || '-' || gatepass_no AS erp_no, gatepass_no AS expect, move_date AS erp_date, party_name AS party,
+SELECT tt || '-' || gatepass_no || '-' || strftime('%Y%m%d', move_date) AS erp_no,
+       gatepass_no AS expect, move_date AS erp_date, MAX(party_name) AS party,
        tt AS P_TT, gatepass_no AS P_TNO, strftime('%d%m%Y', move_date) AS P_TD,
        CASE WHEN tt IN ('OGP_YARN', 'TO_SIZING') THEN 1 ELSE 0 END AS urgent,
        CASE tt WHEN 'IGP_YARN' THEN 'Yarn Received (Yarn From Party)' WHEN 'OGP_YARN' THEN 'OGP Yarn'
                WHEN 'TO_SIZING' THEN 'Yarn To Sizing' WHEN 'FROM_SIZING' THEN 'Yarn From Sizing' END AS drive_folder,
        (CASE tt WHEN 'IGP_YARN' THEN 'YRC' WHEN 'OGP_YARN' THEN 'OGPY' WHEN 'TO_SIZING' THEN 'YTS'
                 WHEN 'FROM_SIZING' THEN 'YFS' END || '-' || gatepass_no) AS drive_code,
-       (COALESCE(yarn_name, '') || ' ' || COALESCE(CAST(bags AS TEXT), '') || ' bags') AS summary
+       (COALESCE(MAX(yarn_name), '') || ' ' || COALESCE(CAST(SUM(bags) AS TEXT), '0') || ' bags') AS summary
 FROM yarn_movements
 WHERE tt IN ('IGP_YARN', 'OGP_YARN', 'TO_SIZING', 'FROM_SIZING') AND gatepass_no IS NOT NULL
+GROUP BY tt, gatepass_no, move_date
 """
 
+# FAB_GP: ONE row per document, keyed by the internal TRANS_ID (fabric_dispatches is per quality/contract line). The
+# printed TRANS_NO is kept for display / drive_code / PDF validation. category = production.
 [approvals.doctypes.FAB_GP]
 report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\FAB_GP.rep"
 params = ["P_TRANS_ID"]
 send_role = "accountant"
-stamp = { page = 0, page_w = 612, page_h = 396, x = 400, y = 33, box_w = 120, box_h = 28, label = "Approved By" }
+category = "production"
+stamp = { page = 0, page_w = 612, page_h = 396, x = 445, y = 44, box_w = 130, box_h = 38, label = "Approved By" }
 list_sql = """
-SELECT trans_no AS erp_no, trans_no AS expect, dispatch_date AS erp_date, party_code AS party,
+SELECT trans_id AS erp_no, MAX(trans_no) AS expect, MAX(dispatch_date) AS erp_date, MAX(party_code) AS party,
        trans_id AS P_TRANS_ID,
-       CASE WHEN direction = 'out' THEN 1 ELSE 0 END AS urgent,
-       CASE WHEN direction = 'out' THEN 'OGP (Outward Fabric)' ELSE 'IGP (Inward Fabric - incl. Sale Return)' END AS drive_folder,
-       (CASE WHEN direction = 'out' THEN 'OGP' ELSE 'FISR' END || '-' || trans_no) AS drive_code,
-       (COALESCE(quality, '') || ' ' || CAST(CAST(ROUND(meters) AS INTEGER) AS TEXT) || ' m') AS summary
+       MAX(CASE WHEN direction = 'out' THEN 1 ELSE 0 END) AS urgent,
+       CASE WHEN MAX(direction) = 'out' THEN 'OGP (Outward Fabric)' ELSE 'IGP (Inward Fabric - incl. Sale Return)' END AS drive_folder,
+       (CASE WHEN MAX(direction) = 'out' THEN 'OGP' ELSE 'FISR' END || '-' || MAX(trans_no)) AS drive_code,
+       (COALESCE(MAX(quality), '') || ' ' || CAST(CAST(ROUND(SUM(meters)) AS INTEGER) AS TEXT) || ' m') AS summary
 FROM fabric_dispatches
-WHERE trans_no IS NOT NULL
+WHERE trans_no IS NOT NULL AND trans_id IS NOT NULL
+GROUP BY trans_id
 """
 
 # Returnable gate passes. P_RET_NO = the printed pass number, P_RET_DATE = DD-MON-YY of the pass date (the Reports
@@ -795,7 +805,7 @@ report = "D:\\DOST_TEX\\STORE\\REPORTS\\RETURNABLE_OUTWARD.rep"
 params = ["P_RET_NO", "P_RET_DATE"]
 const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
 send_role = "accountant"
-stamp = { page = 0, page_w = 612, page_h = 396, x = 400, y = 24, box_w = 120, box_h = 28, label = "Approved By" }
+stamp = { page = 0, page_w = 612, page_h = 396, x = 215, y = 29, box_w = 130, box_h = 28, label = "Approved By" }
 list_sql = """
 SELECT trans_no AS erp_no, ret_no AS expect, ret_date AS erp_date, party_name AS party,
        ret_no AS P_RET_NO,
@@ -816,7 +826,7 @@ report = "D:\\DOST_TEX\\STORE\\REPORTS\\RETURNABLE_INWARD.rep"
 params = ["P_RET_NO", "P_RET_DATE"]
 const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
 send_role = "accountant"
-stamp = { page = 0, page_w = 612, page_h = 396, x = 400, y = 24, box_w = 120, box_h = 28, label = "Approved By" }
+stamp = { page = 0, page_w = 612, page_h = 396, x = 215, y = 29, box_w = 130, box_h = 28, label = "Approved By" }
 list_sql = """
 SELECT trans_no AS erp_no, ret_no AS expect, ret_date AS erp_date, party_name AS party,
        ret_no AS P_RET_NO,
@@ -840,7 +850,8 @@ report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\IGP_SIZED_BEAMS.rep"
 params = ["P_TRANS_NO"]
 const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
 send_role = "accountant"
-stamp = { page = 0, page_w = 792, page_h = 612, x = 20, y = 210, box_w = 120, box_h = 40, label = "Approved By" }
+category = "production"
+stamp = { page = 0, page_w = 792, page_h = 612, x = 206, y = 209, box_w = 130, box_h = 44, label = "Approved By" }
 list_sql = """
 SELECT trans_no AS erp_no, MIN(doc_no) AS expect, MIN(move_date) AS erp_date, MIN(party_name) AS party,
        trans_no AS P_TRANS_NO, 0 AS urgent,
@@ -856,7 +867,8 @@ report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\OGP_EMPTY_BEAMS.rep"
 params = ["P_TRANS_NO"]
 const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
 send_role = "accountant"
-stamp = { page = 0, page_w = 612, page_h = 792, x = 47, y = 390, box_w = 120, box_h = 40, label = "Approved By" }
+category = "production"
+stamp = { page = 0, page_w = 612, page_h = 792, x = 233, y = 389, box_w = 130, box_h = 40, label = "Approved By" }
 list_sql = """
 SELECT trans_no AS erp_no, MIN(doc_no) AS expect, MIN(move_date) AS erp_date, MIN(party_name) AS party,
        trans_no AS P_TRANS_NO, 1 AS urgent,
@@ -877,7 +889,7 @@ params = ["P_DNO", "P_DD"]
 const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01" }
 send_role = "accountant"
 on_demand = true
-stamp = { page = 0, page_w = 576, page_h = 792, x = 315, y = 264, box_w = 120, box_h = 40, label = "Approved By" }
+stamp = { page = 0, page_w = 576, page_h = 792, x = 275, y = 272, box_w = 130, box_h = 38, label = "Approved By" }
 list_sql = """
 SELECT gp_no || '-' || strftime('%Y%m%d', gp_date) AS erp_no, gp_no || 'GP No' AS expect, gp_date AS erp_date,
        MIN(supplier_name) AS party, gp_no AS P_DNO,
@@ -902,7 +914,7 @@ report = "D:\\DOST_TEX\\STORE\\REPORTS\\INSPECTION_SRN.rep"
 params = ["P_TNO"]
 const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01" }
 send_role = "accountant"
-stamp = { page = 0, page_w = 576, page_h = 792, x = 445, y = 82, box_w = 120, box_h = 40, label = "Approved By" }
+stamp = { page = 0, page_w = 576, page_h = 792, x = 438, y = 100, box_w = 130, box_h = 38, label = "Approved By" }
 list_sql = """
 SELECT trans_no AS erp_no, MIN(doc_no) || 'GRN No' AS expect, MIN(doc_date) AS erp_date, MIN(supplier_name) AS party,
        trans_no AS P_TNO, 0 AS urgent,

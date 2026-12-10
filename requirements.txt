@@ -13,6 +13,7 @@ openpyxl>=3.1         # Excel export (with live formulas)
 pypdf>=4              # 0.25 Approvals: read the ERP print's text/positions and merge the signature overlay
 qrcode>=7            # 0.25 Approvals: the QR stamped on an approved doc
 pillow>=10           # 0.25 Approvals: the owner's signature PNG (alpha / near-white -> transparent)
+pypdfium2>=4         # 0.25 Approvals: accurate glyph boxes for the stamp blank-area check (degrades to the configured box if absent)
 
 # 0.24 Folding / 0.25 Approvals (Google libs). Install these on the mill PC that runs Folding or Approvals:
 # google-genai>=1              # read the form photos with Gemini (Folding)
