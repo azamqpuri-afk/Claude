@@ -78,7 +78,7 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
         dv, err = drivemod.service(cfg)
         if dv is None:
             raise ApprovalError(f"owner Drive not available: {err}")
-    root_id = acfg.get("approved_folder_id") or ""
+    root_id = acfg.get("test_folder_id") or acfg.get("approved_folder_id") or ""   # test_folder_id overrides while set
     if not root_id:
         raise ApprovalError("no [approvals].approved_folder_id configured")
     folder = str(row.get("drive_folder") or "")
@@ -91,6 +91,32 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
     # 4. record the snapshot + Drive ref, finalise this version
     return engine.record_approval(con, doc_type, erp_no, snap_hash, snap_json,
                                   res["file_id"], res["name"], sign.qr_text(payload), who)
+
+
+def board(con, cfg, mapping, role):
+    """The screen data for a login. For each LIVE doc type the role may see (sender = a type whose send_role matches;
+    owner/full = every live type), returns {doc_type, category, send_role, urgent, on_demand, rows, summary,
+    backfill}. rows = the merged ERP listing + approval state (engine.queue); summary buckets them (waiting / signed /
+    changed / pending); backfill = unsigned docs dated before [approvals].start_date (the pre-start backlog, shown
+    once so it is not lost). An on_demand type (Store-Sale) is returned too, flagged, so the sender UI offers it per
+    source doc rather than filling the queue."""
+    acfg = cfg["approvals"]
+    reg = getattr(mapping, "approvals", {}) or {}
+    owner = role in ("full", "owner")
+    out = []
+    for doc_type, dc in reg.items():
+        if not engine.is_live(acfg, doc_type):
+            continue
+        if not (owner or engine.can_send(dc, role)):
+            continue
+        rows = engine.queue(con, acfg, doc_type, engine.run_list(con, dc), dc)
+        live_rows = [r for r in rows if not r.get("pre_start")]
+        backfill = [r for r in rows if r.get("pre_start") and r.get("state") == "pending"]
+        out.append({"doc_type": doc_type, "category": str(dc.get("category") or "accounts"),
+                    "send_role": dc.get("send_role"), "urgent": engine.is_urgent(dc),
+                    "on_demand": engine.is_on_demand(dc), "rows": live_rows,
+                    "summary": engine.summary(live_rows), "backfill": backfill})
+    return out
 
 
 def recheck(con, cfg, mapping, doc_type, erp_no):

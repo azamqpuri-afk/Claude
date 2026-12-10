@@ -115,6 +115,8 @@ DEFAULTS = {
         "approved_folder": "Approved",            # name of the owner's Drive root the signed PDFs file under, per doc type
         "approved_folder_id": "",                 # the owner's existing "Approved" folder Drive id (set per mill at install);
         #                                           each type's own subfolder is found BY NAME under it (drive_folder in the mapping)
+        "test_folder_id": "",                     # SAFETY: while set, signed PDFs file here instead of approved_folder_id, so a
+        #                                           build can be validated end-to-end before the owner's real folders are touched
         "archive_folder": "Archive",              # replaced copies move to "Archive/<same subfolder name>" under Approved
         "file_prefix": "SL",                      # signed-file name prefix: "<prefix>(<approval id>) - SIGNED - <code>-<yyyymmdd>.pdf"
         "live_types": [],                         # doc types switched on now (gate passes first); empty = every configured type

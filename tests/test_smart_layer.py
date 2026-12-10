@@ -2353,6 +2353,56 @@ def test_v0250_approvals_approve_path_and_change_detection():
     assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622")["state"] == "changed"
 
 
+def test_v0250_approvals_board_roles_and_backfill():
+    # 0.25: the screen data - a sender sees only types its role may send, the owner sees every live type; docs before
+    # start_date are kept out of the live queue but surfaced once as backfill.
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) VALUES (?,?,?,?,?)",
+                    [("2026-12-05", "700", "IGP_YARN", "A", 1), ("2026-11-01", "500", "IGP_YARN", "B", 2)])
+    con.commit()
+    cfg = config.Config({"approvals": {"start_date": "2026-12-01", "live_types": ["GP_YARN"]}}, ROOT)
+
+    b = {x["doc_type"]: x for x in flow.board(con, cfg, m, "accountant")}
+    assert set(b) == {"GP_YARN"}                                     # only the one live type; accountant may send it
+    gp = b["GP_YARN"]
+    assert {r["erp_no"] for r in gp["rows"]} == {"IGP_YARN-700"}     # the pre-start doc is out of the live queue
+    assert {r["erp_no"] for r in gp["backfill"]} == {"IGP_YARN-500"} # ... and surfaced as backfill
+    assert gp["summary"]["pending"] == 1
+    assert flow.board(con, cfg, m, "production") == []               # GP_YARN send_role=accountant, so production sees nothing
+    assert {x["doc_type"] for x in flow.board(con, cfg, m, "owner")} == {"GP_YARN"}   # owner sees every live type
+
+
+def test_v0250_approvals_test_folder_override():
+    # 0.25 safety: while [approvals].test_folder_id is set, signed PDFs file there, leaving the owner's real tree alone.
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    from PIL import Image
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) "
+                "VALUES ('2026-12-02','623','IGP_YARN','H',3)")
+    con.commit()
+    pbuf = BytesIO(); pc = canvas.Canvas(pbuf, pagesize=(612, 792)); pc.drawString(72, 700, "x"); pc.showPage(); pc.save()
+    sbuf = BytesIO(); Image.new("RGBA", (10, 10), (0, 0, 0, 255)).save(sbuf, "PNG")
+    d = _FakeDrive()
+    real = d.create_folder("REAL", "Yarn Received (Yarn From Party)")
+    d.create_folder("TEST", "Yarn Received (Yarn From Party)")
+    cfg = config.Config({"approvals": {"approved_folder_id": "REAL", "test_folder_id": "TEST", "file_prefix": "SL"}}, ROOT)
+    ap.mark_final(con, "GP_YARN", "IGP_YARN-623", "2026-12-02", "accountant")
+    flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-623", "owner",
+                 fetch_fn=lambda dc, b, row: (pbuf.getvalue(), "u"), drive_obj=d, signature=sbuf.getvalue())
+    test_dir = dv_find(d, "TEST", "Yarn Received (Yarn From Party)")
+    assert len(d.children(test_dir)) == 1 and len(d.children(real)) == 0   # filed into TEST, real tree untouched
+
+
+def dv_find(d, parent, name):
+    from smart_layer.approvals import drive as dv
+    return dv.find_child_folder(d, parent, name)
+
+
 def test_v015_closing_sheet_three_modes_and_export(env, tmp_path):
     cfg, con = env
     lst = _cl.contract_list(con)
