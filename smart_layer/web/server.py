@@ -15,6 +15,7 @@ The Claude API key stays on the server; browsers never see it.
 import base64
 import hmac
 import json
+import re
 import threading
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +28,35 @@ from . import data
 PAGE = Path(__file__).with_name("dashboard.html")
 FLOOR_PAGE = Path(__file__).with_name("floor.html")      # item AU: the always-on factory-floor display page
 FOLDING_PAGE = Path(__file__).with_name("folding.html")  # 0.24: the production "Roll differences" screen
+APPROVALS_PAGE = Path(__file__).with_name("approvals.html")  # 0.25: sender + owner approval screens (mobile)
 MAX_SESSIONS = 50
+
+
+def _verify_html(data, too_many=False):
+    """The public QR status page: minimal, self-contained, mobile. No amounts, no party, nothing beyond the status."""
+    import html
+    if too_many:
+        inner = "<h1>Please wait</h1><p>Too many checks just now. Try again in a moment.</p>"
+    elif not data:
+        inner = "<h1>Not found</h1><p>This code does not match a signed document.</p>"
+    else:
+        colour = {"APPROVED": "#1a7f37", "WITHDRAWN": "#b42318", "CHANGED AFTER SIGNING": "#b54708"}.get(data["status"], "#333")
+        rows = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(str(v))}</td></tr>" for k, v in (
+            ("Document", data["doc_type"]), ("ERP no", data["erp_no"]), ("Version", data["version"]),
+            ("When", data["when"] or "-")))
+        inner = (f'<div class="badge" style="background:{colour}">{html.escape(data["status"])}</div>'
+                 f'<table>{rows}</table>')
+    return (("<!doctype html><html lang=en><head><meta charset=utf-8>"
+             "<meta name=viewport content='width=device-width,initial-scale=1'>"
+             "<title>Document status</title><style>"
+             "body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f5f6f8;color:#1a1a1a}"
+             ".card{max-width:460px;margin:8vh auto;background:#fff;border-radius:14px;padding:24px;"
+             "box-shadow:0 2px 16px rgba(0,0,0,.08)}.badge{display:inline-block;color:#fff;font-weight:700;"
+             "padding:8px 16px;border-radius:999px;font-size:18px;letter-spacing:.5px}"
+             "table{width:100%;border-collapse:collapse;margin-top:18px}td{padding:8px 4px;border-bottom:1px solid #eee}"
+             "td:first-child{color:#667;width:40%}h1{font-size:20px}.foot{color:#99a;font-size:12px;margin-top:18px}"
+             "</style></head><body><div class=card>") + inner +
+            "<p class=foot>Document approval status - verified by Smart Layer.</p></div></body></html>").encode("utf-8")
 
 ENTITY_LABELS = {
     "items": "Store items", "stock_balances": "Stock balances", "store_receipts": "Store receipts (GRN)",
@@ -60,6 +89,157 @@ class App:
         self.lock = threading.Lock()
         self._syncing = False
         self._sync_info = {"running": False, "kind": None, "finished_at": None, "error": None}
+        self._amap = None                                   # 0.25 Approvals: cached doctype-registry mapping
+        self._verify_hits = {}                              # 0.25 Approvals: per-IP rate limit for the public /verify page
+
+    # ---- 0.25 Approvals ------------------------------------------------------------------------
+    def _mapping(self):
+        if self._amap is None:
+            from .. import erp as _erp
+            self._amap = _erp.Mapping(self.cfg.path(self.cfg["erp"]["mapping"]))
+        return self._amap
+
+    def _astore(self):
+        return store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+
+    def approvals_board(self, role):
+        from ..approvals import flow
+        con = self._astore()
+        try:
+            return {"ok": True, "role": role, "board": flow.board(con, self.cfg, self._mapping(), role)}
+        finally:
+            con.close()
+
+    def approvals_send(self, doc_type, erp_no, who, role, final=True):
+        from ..approvals import flow
+        from .. import outbox
+        con = self._astore()
+        try:
+            r = flow.send_for_approval(con, self.cfg, self._mapping(), doc_type, erp_no, who, role, final=bool(final))
+            outbox.flush(con, self.cfg)
+            return {"ok": True, "state": r["state"]}
+        except flow.ApprovalError as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            con.close()
+
+    def approvals_approve(self, doc_type, erp_no, who):
+        """Enter the undo window now; the real approve runs after undo_seconds via a server-side delayed job."""
+        from ..approvals import flow
+        con = self._astore()
+        try:
+            flow.request_approve(con, self.cfg, self._mapping(), doc_type, erp_no, who)
+        except flow.ApprovalError as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            con.close()
+        secs = int(self.cfg["approvals"].get("undo_seconds", 10) or 10)
+        threading.Timer(secs + 0.5, self._approvals_finalize).start()
+        return {"ok": True, "state": "pending_approve", "undo_seconds": secs}
+
+    def _approvals_finalize(self):
+        """Run the real approve for every undo window that has elapsed (the delayed job, and a restart backstop)."""
+        from ..approvals import flow
+        from .. import outbox
+        con = self._astore()
+        try:
+            res = flow.finalize_due(con, self.cfg, self._mapping())
+            if res:
+                outbox.flush(con, self.cfg)
+            for dt, no, ok, err in res or []:
+                if not ok:
+                    print(f"[approvals] finalize {dt} {no} FAILED: {err}"[:200], flush=True)
+        except Exception as e:
+            print(f"[approvals] finalize error {type(e).__name__}: {e}"[:200], flush=True)
+        finally:
+            con.close()
+
+    def approvals_undo(self, doc_type, erp_no):
+        from ..approvals import flow
+        con = self._astore()
+        try:
+            r = flow.undo(con, doc_type, erp_no)
+            return {"ok": True, "state": (r or {}).get("state")}
+        finally:
+            con.close()
+
+    def approvals_withdraw(self, doc_type, erp_no, reason, who, to_sender=False):
+        from ..approvals import flow
+        from .. import outbox
+        con = self._astore()
+        try:
+            r = flow.withdraw(con, self.cfg, self._mapping(), doc_type, erp_no, reason, who, to_sender=bool(to_sender))
+            outbox.flush(con, self.cfg)
+            return {"ok": True, "state": r["state"]}
+        except flow.ApprovalError as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            con.close()
+
+    def approvals_sendback(self, doc_type, erp_no, reason, who):
+        from ..approvals import engine
+        if not str(reason or "").strip():
+            return {"ok": False, "error": "a reason is required to send back"}
+        con = self._astore()
+        try:
+            r = engine.send_back(con, doc_type, erp_no, str(reason)[:500], who)
+            return {"ok": bool(r), "state": (r or {}).get("state")}
+        finally:
+            con.close()
+
+    def approvals_pdf(self, doc_type, erp_no):
+        """The exact ERP print for the owner-screen preview (read-only). Bytes, or None if unknown/unavailable."""
+        from ..approvals import flow, reports
+        con = self._astore()
+        try:
+            dc = self._mapping().approvals.get(doc_type)
+            if not dc:
+                return None
+            row = flow.find_row(con, dc, erp_no)
+            if not row:
+                return None
+            data, _ = reports.fetch_for_doctype(dc, self.cfg["approvals"].get("rwservlet_base") or "", row)
+            return data
+        except Exception as e:
+            print(f"[approvals] pdf fetch failed: {type(e).__name__}: {e}"[:200], flush=True)
+            return None
+        finally:
+            con.close()
+
+    def approvals_verify(self, code):
+        """Public status for a QR code (snapshot_hash). Minimal fields only - no amounts, no party, nothing else."""
+        from ..approvals import engine
+        con = self._astore()
+        try:
+            r = engine.status_by_code(con, code)
+            if not r:
+                return None
+            label = {"approved": "APPROVED", "withdrawn": "WITHDRAWN",
+                     "changed": "CHANGED AFTER SIGNING"}.get(r["state"], str(r["state"]).upper())
+            return {"doc_type": r["doc_type"], "erp_no": r["erp_no"], "version": r["version"],
+                    "status": label, "when": r["decided_at"]}
+        finally:
+            con.close()
+
+    def verify_allow(self, ip, limit=30, window=60):
+        """Rate-limit the public /verify page: at most `limit` hits per `window` seconds per client IP."""
+        import time
+        now = time.time()
+        with self.lock:
+            hits = [t for t in self._verify_hits.get(ip, []) if t > now - window]
+            if len(hits) >= limit:
+                self._verify_hits[ip] = hits
+                return False
+            hits.append(now)
+            self._verify_hits[ip] = hits
+            if len(self._verify_hits) > 4096:               # keep the map bounded
+                self._verify_hits = {k: v for k, v in self._verify_hits.items() if v and v[-1] > now - window}
+            return True
+
+    def approvals_sweep(self):
+        """On server start: complete any undo window left open by a restart."""
+        if self.cfg["approvals"].get("enabled"):
+            threading.Timer(2.0, self._approvals_finalize).start()
 
     def kick_first_sync(self):
         """After a licence is installed from the dashboard, pull the first data in the background if the store is
@@ -1118,6 +1298,8 @@ def get_response(app, path, query, check_licence=True):
         return 200, app.floor_data(), "application/json", {}
     if path == "/folding":                               # 0.24: the production folder's "Roll differences" page
         return 200, FOLDING_PAGE.read_bytes(), "text/html; charset=utf-8", {}
+    if path == "/approvals":                             # 0.25: the sender / owner approval screens (mobile)
+        return 200, APPROVALS_PAGE.read_bytes(), "text/html; charset=utf-8", {}
     if path in ("/api/folding/rolls", "/api/folding/review", "/api/folding/differences", "/api/folding/pieces",
                 "/api/folding/summary", "/api/folding/piece-log"):   # 0.24 Folding (licence checked below for the owner views)
         p = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
@@ -1526,6 +1708,9 @@ def handler(app):
             self.end_headers()
 
         def do_GET(self):
+            p0 = self.path.partition("?")[0]
+            if p0 == "/verify" or p0.startswith("/verify/"):            # 0.25: the ONE page reachable with no login
+                return self._verify(p0[len("/verify/"):] if p0.startswith("/verify/") else "")
             role = self._role()
             if role is None:
                 return self._deny()
@@ -1534,7 +1719,23 @@ def handler(app):
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
             if role == "production" and path not in self._PRODUCTION_PATHS:   # 0.24: the folder reaches only his screen
                 return self._emit(403, {"error": "folding screen only"}, "application/json; charset=utf-8", {})
+            if path == "/api/approvals/board":                          # 0.25: role-aware sender / owner board
+                return self._emit(200, app.approvals_board(role), "application/json; charset=utf-8", {})
+            if path == "/api/approvals/pdf":                            # 0.25: the exact ERP print, inline, for preview
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                data = app.approvals_pdf(prm.get("type", ""), prm.get("no", ""))
+                if data is None:
+                    return self._emit(404, {"error": "preview unavailable"}, "application/json; charset=utf-8", {})
+                return self._emit(200, data, "application/pdf", {"Content-Disposition": "inline"})
             self._emit(*get_response(app, path, query))
+
+        def _verify(self, code):
+            code = _unquote(code).strip()[:64]
+            ip = self.client_address[0] if self.client_address else "?"
+            if not app.verify_allow(ip):
+                return self._emit(429, _verify_html(None, too_many=True), "text/html; charset=utf-8", {"Retry-After": "30"})
+            data = app.approvals_verify(code) if re.fullmatch(r"[0-9a-fA-F]{6,64}", code or "") else None
+            return self._emit(200 if data else 404, _verify_html(data), "text/html; charset=utf-8", {})
 
         def _emit(self, code, body, ctype, headers):
             """Send a (code, body, ctype, headers) tuple from get_response: body is bytes or a JSON-able object."""
@@ -1605,8 +1806,36 @@ def handler(app):
             if role == "production" and self.path != "/api/folding/action":   # 0.24: the folder posts only his actions
                 return self._send(403, {"error": "folding screen only"})
             _STOCK_WRITE = ("/api/stock-count/create", "/api/stock-count/save", "/api/stock-count/submit")
-            if role == "accountant" and self.path not in _STOCK_WRITE:   # 0.24: the accountant only writes stock counts
-                return self._send(403, {"error": "stock count only"})
+            _APPR_SENDER = ("/api/approvals/send",)                       # 0.25: the sender (accountant) may post this
+            _APPR_OWNER = ("/api/approvals/approve", "/api/approvals/undo", "/api/approvals/withdraw",
+                           "/api/approvals/sendback")                     # 0.25: owner-only actions
+            if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER:
+                return self._send(403, {"error": "stock count / approvals send only"})
+            if self.path in _APPR_SENDER + _APPR_OWNER:                   # 0.25 Approvals actions
+                from .. import licence
+                if not licence.status(app.cfg).allowed:
+                    return self._send(403, {"error": "Licence: " + licence.status(app.cfg).message})
+                try:
+                    n = min(int(self.headers.get("Content-Length", 0)), 20000)
+                    b = json.loads(self.rfile.read(n) or b"{}")
+                    dt = str(b.get("type", ""))[:40]
+                    no = str(b.get("no", ""))[:120]
+                    who = str(b.get("who", "")).strip()[:60]
+                    if self.path == "/api/approvals/send":
+                        return self._send(200, app.approvals_send(dt, no, who, role, final=b.get("final", True)))
+                    if role not in ("full", "owner"):                     # approve / undo / withdraw / send-back are the owner's
+                        return self._send(403, {"error": "only the owner can decide"})
+                    if self.path == "/api/approvals/approve":
+                        return self._send(200, app.approvals_approve(dt, no, who))
+                    if self.path == "/api/approvals/undo":
+                        return self._send(200, app.approvals_undo(dt, no))
+                    if self.path == "/api/approvals/withdraw":
+                        return self._send(200, app.approvals_withdraw(dt, no, str(b.get("reason", ""))[:500], who,
+                                                                      to_sender=bool(b.get("to_sender"))))
+                    if self.path == "/api/approvals/sendback":
+                        return self._send(200, app.approvals_sendback(dt, no, str(b.get("reason", ""))[:500], who))
+                except Exception as e:
+                    return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path in _STOCK_WRITE + ("/api/stock-count/decide",):   # 0.24: stock-count voucher lifecycle
                 from .. import licence
                 if not licence.status(app.cfg).allowed:
@@ -1826,6 +2055,7 @@ def serve(cfg):
     if host not in ("127.0.0.1", "localhost") and not app.password:
         raise SystemExit("Set [serve] password before opening the dashboard to the network (host is not 127.0.0.1).")
     threading.Thread(target=_stale_watchdog, args=(cfg,), daemon=True).start()
+    app.approvals_sweep()                                # 0.25: finish any undo window left open by a restart
     httpd = ThreadingHTTPServer((host, port), handler(app))
     print(f"Dashboard on http://{'localhost' if host in ('0.0.0.0', '127.0.0.1') else host}:{port}  (Ctrl+C to stop)")
     try:

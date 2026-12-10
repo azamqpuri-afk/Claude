@@ -86,6 +86,7 @@ jobs:
             --include-data-files=smart_layer/web/dashboard.html=smart_layer/web/dashboard.html `
             --include-data-files=smart_layer/web/floor.html=smart_layer/web/floor.html `
             --include-data-files=smart_layer/web/folding.html=smart_layer/web/folding.html `
+            --include-data-files=smart_layer/web/approvals.html=smart_layer/web/approvals.html `
             --include-data-files=smart_layer/web/static/chart.min.js=smart_layer/web/static/chart.min.js `
             --include-package=oracledb --include-package=pyodbc --include-package=pymysql --include-package=psycopg `
             --include-package=reportlab --include-package=anthropic --include-package=openpyxl `

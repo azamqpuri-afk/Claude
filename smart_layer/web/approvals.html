@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Approvals</title>
+<style>
+  :root{--bg:#f5f6f8;--card:#fff;--ink:#1a1a1a;--mut:#667;--line:#e7e9ee;--accent:#1a56db;
+        --wait:#b54708;--ok:#1a7f37;--bad:#b42318;--chg:#8338ec}
+  @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15171c;--card:#1e2128;--ink:#eef;
+        --mut:#9aa;--line:#2b2f38}}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;background:var(--bg);color:var(--ink)}
+  header{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--line);padding:12px 16px;
+         display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0;flex:1}
+  input,button,select{font:inherit}
+  input.who{border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:var(--bg);color:var(--ink);max-width:150px}
+  .tabs{display:flex;gap:8px;padding:10px 16px 0}
+  .tabs button{border:0;background:transparent;color:var(--mut);padding:8px 12px;border-radius:8px;font-weight:600}
+  .tabs button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 6px rgba(0,0,0,.08)}
+  main{padding:12px 16px 40px;max-width:720px;margin:0 auto}
+  .type{margin:14px 0}
+  .type h2{font-size:14px;color:var(--mut);margin:0 0 6px;text-transform:uppercase;letter-spacing:.5px}
+  .doc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:8px 0}
+  .doc .top{display:flex;gap:8px;align-items:center}
+  .doc .no{font-weight:700}
+  .doc .sum{color:var(--mut);font-size:13px;margin:4px 0 8px}
+  .pill{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;color:#fff}
+  .pill.wait{background:var(--wait)}.pill.ok{background:var(--ok)}.pill.bad{background:var(--bad)}
+  .pill.chg{background:var(--chg)}.pill.pend{background:#8a94a6}.pill.urg{background:var(--bad)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+  button.act{border:0;border-radius:9px;padding:9px 14px;font-weight:600;color:#fff;background:var(--accent)}
+  button.act.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  button.act.warn{background:var(--bad)}button.act.ok{background:var(--ok)}
+  .preview{width:100%;height:60vh;border:1px solid var(--line);border-radius:10px;margin-top:8px;background:#fff}
+  .empty{color:var(--mut);padding:18px 0}
+  .msg{padding:8px 12px;border-radius:8px;margin:8px 0;font-size:13px}
+  .msg.err{background:#fde8e8;color:#9b1c1c}.msg.good{background:#e8f5ec;color:#116329}
+  dialog{border:0;border-radius:14px;padding:18px;max-width:92vw;width:460px;color:var(--ink);background:var(--card)}
+  dialog textarea{width:100%;min-height:70px;border:1px solid var(--line);border-radius:8px;padding:8px;
+         background:var(--bg);color:var(--ink)}
+  label.cb{display:flex;gap:8px;align-items:center;margin-top:8px;color:var(--mut);font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Approvals</h1>
+  <span id="roleTag" class="pill pend">...</span>
+  <input id="who" class="who" placeholder="your name">
+  <button id="refresh" class="act ghost">Refresh</button>
+</header>
+<div id="tabs" class="tabs" hidden></div>
+<main id="main"><div class="empty">Loading...</div></main>
+
+<dialog id="reasonDlg">
+  <h3 id="reasonTitle">Reason</h3>
+  <textarea id="reasonText" placeholder="Type the reason (required)"></textarea>
+  <label class="cb" id="toSenderWrap"><input type="checkbox" id="toSender"> also send back to the sender</label>
+  <div class="row" style="justify-content:flex-end;margin-top:12px">
+    <button class="act ghost" id="reasonCancel">Cancel</button>
+    <button class="act warn" id="reasonOk">Confirm</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+var BOARD = null, ROLE = null, TAB = null, OWNER = false;
+var el = function(id){ return document.getElementById(id); };
+var who = function(){ return (el("who").value || "").trim(); };
+
+function esc(s){ return String(s == null ? "" : s).replace(/[&<>"]/g, function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]; }); }
+
+function msg(text, kind){
+  var m = document.createElement("div");
+  m.className = "msg " + (kind || "good");
+  m.textContent = text;
+  el("main").prepend(m);
+  setTimeout(function(){ m.remove(); }, 4000);
+}
+
+function api(path, body){
+  var opt = { method: body ? "POST" : "GET", headers: {} };
+  if (body){ opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  return fetch(path, opt).then(function(r){ return r.json(); });
+}
+
+function post(path, body){
+  body.who = who();
+  return api(path, body).then(function(res){
+    if (res && res.ok === false){ msg(res.error || "Action failed", "err"); }
+    load();
+    return res;
+  });
+}
+
+function stateLabel(s){
+  return { pending:["pend","Pending"], final:["wait","Waiting"], sent_back:["bad","Sent back"],
+           approved:["ok","Signed"], changed:["chg","Changed"], withdrawn:["bad","Withdrawn"],
+           pending_approve:["pend","Approving..."] }[s] || ["pend", s]; }
+
+function pill(s){ var p = stateLabel(s); return '<span class="pill ' + p[0] + '">' + esc(p[1]) + '</span>'; }
+
+function docCard(t, d){
+  var h = '<div class="doc" data-type="' + esc(t.doc_type) + '" data-no="' + esc(d.erp_no) + '">';
+  h += '<div class="top"><span class="no">' + esc(d.drive_code || d.erp_no) + '</span>';
+  if (d.urgent){ h += ' <span class="pill urg">URGENT</span>'; }
+  h += ' ' + pill(d.state) + '</div>';
+  h += '<div class="sum">' + esc(d.summary || "") + (d.erp_date ? "  -  " + esc(d.erp_date) : "") + '</div>';
+  if (d.reason){ h += '<div class="sum">Reason: ' + esc(d.reason) + '</div>'; }
+  h += '<div class="row">' + buttons(t, d) + '</div></div>';
+  return h;
+}
+
+function buttons(t, d){
+  var b = "";
+  if (OWNER){
+    if (d.state === "final" || d.state === "sent_back" || d.state === "changed"){
+      b += '<button class="act ok" data-do="preview">Open &amp; review</button>';
+    } else if (d.state === "approved"){
+      b += '<button class="act warn" data-do="withdraw">Withdraw</button>';
+      if (d.pdf_name){ b += ' <span class="sum">' + esc(d.pdf_name) + '</span>'; }
+    }
+  } else {
+    if (d.state === "pending" || d.state === "sent_back"){
+      b += '<button class="act" data-do="final">' + (t.on_demand ? "Send Outward-Rejected" : "Mark Final") + '</button>';
+    } else if (d.state === "final"){
+      b += '<button class="act ghost" data-do="pending">Unmark</button>';
+    }
+  }
+  return b;
+}
+
+function section(title, docs, t){
+  if (!docs.length){ return ""; }
+  var h = '<div class="type"><h2>' + esc(title) + '</h2>';
+  docs.forEach(function(d){ h += docCard(t, d); });
+  return h + '</div>';
+}
+
+function render(){
+  var main = el("main");
+  main.innerHTML = "";
+  var list = (BOARD || []).filter(function(t){ return OWNER ? (t.category || "accounts") === TAB : true; });
+  if (!list.length){ main.innerHTML = '<div class="empty">Nothing here yet.</div>'; return; }
+  list.forEach(function(t){
+    var rows = t.rows || [], back = t.backfill || [];
+    var html = "";
+    if (OWNER){
+      html += section("Waiting", rows.filter(function(d){ return d.state === "final" || d.state === "sent_back"; }), t);
+      html += section("Changed after signing", rows.filter(function(d){ return d.state === "changed"; }), t);
+      html += section("Signed", rows.filter(function(d){ return d.state === "approved"; }), t);
+    } else {
+      var head = t.doc_type + (t.urgent ? "  (urgent)" : "");
+      html += section(head, rows.filter(function(d){ return d.state !== "approved"; }), t);
+      html += section(t.doc_type + " - backlog before start", back, t);
+    }
+    if (html){ main.insertAdjacentHTML("beforeend", '<div>' + html + '</div>'); }
+  });
+}
+
+function openPreview(card, type, no){
+  var old = card.querySelector(".preview"); if (old){ old.remove(); }
+  var frame = document.createElement("iframe");
+  frame.className = "preview";
+  frame.src = "/api/approvals/pdf?type=" + encodeURIComponent(type) + "&no=" + encodeURIComponent(no);
+  card.appendChild(frame);
+  var row = document.createElement("div"); row.className = "row";
+  row.innerHTML = '<button class="act ok" data-do="approve">Approve</button>' +
+                  '<button class="act ghost" data-do="sendback">Send back</button>';
+  card.appendChild(row);
+}
+
+function approveWithUndo(card, type, no){
+  post("/api/approvals/approve", { type: type, no: no }).then(function(res){
+    if (!res || res.ok === false){ return; }
+    var secs = res.undo_seconds || 10;
+    var bar = document.createElement("div"); bar.className = "msg good";
+    card.prepend(bar);
+    var left = secs;
+    var undo = document.createElement("button"); undo.className = "act ghost"; undo.textContent = "Undo";
+    undo.onclick = function(){ clearInterval(iv); post("/api/approvals/undo", { type: type, no: no }); };
+    function tick(){ bar.textContent = "Approved - signing in " + left + "s  "; bar.appendChild(undo);
+                     if (left <= 0){ clearInterval(iv); setTimeout(load, 1200); } left -= 1; }
+    var iv = setInterval(tick, 1000); tick();
+  });
+}
+
+function askReason(title, withSender){
+  return new Promise(function(resolve){
+    el("reasonTitle").textContent = title;
+    el("reasonText").value = "";
+    el("toSenderWrap").style.display = withSender ? "flex" : "none";
+    el("toSender").checked = false;
+    var dlg = el("reasonDlg");
+    el("reasonOk").onclick = function(){
+      var r = el("reasonText").value.trim();
+      if (!r){ el("reasonText").focus(); return; }
+      dlg.close(); resolve({ reason: r, toSender: el("toSender").checked });
+    };
+    el("reasonCancel").onclick = function(){ dlg.close(); resolve(null); };
+    dlg.showModal();
+  });
+}
+
+el("main").addEventListener("click", function(ev){
+  var btn = ev.target.closest("button[data-do]"); if (!btn){ return; }
+  var card = ev.target.closest(".doc"); if (!card){ return; }
+  var type = card.getAttribute("data-type"), no = card.getAttribute("data-no"), act = btn.getAttribute("data-do");
+  if (act === "final"){ post("/api/approvals/send", { type: type, no: no, final: true }); }
+  else if (act === "pending"){ post("/api/approvals/send", { type: type, no: no, final: false }); }
+  else if (act === "preview"){ openPreview(card, type, no); }
+  else if (act === "approve"){ approveWithUndo(card, type, no); }
+  else if (act === "sendback"){ askReason("Send back", false).then(function(a){
+      if (a){ post("/api/approvals/sendback", { type: type, no: no, reason: a.reason }); } }); }
+  else if (act === "withdraw"){ askReason("Withdraw approval", true).then(function(a){
+      if (a){ post("/api/approvals/withdraw", { type: type, no: no, reason: a.reason, to_sender: a.toSender }); } }); }
+});
+
+function buildTabs(){
+  var cats = {}; (BOARD || []).forEach(function(t){ cats[t.category || "accounts"] = true; });
+  var names = Object.keys(cats);
+  if (!OWNER || names.length < 2){ el("tabs").hidden = true; TAB = names[0] || "accounts"; return; }
+  el("tabs").hidden = false;
+  el("tabs").innerHTML = names.map(function(c){
+    return '<button data-tab="' + esc(c) + '"' + (c === TAB ? ' class="on"' : "") + '>' +
+           esc(c.charAt(0).toUpperCase() + c.slice(1)) + '</button>'; }).join("");
+  if (names.indexOf(TAB) < 0){ TAB = names[0]; }
+}
+
+el("tabs").addEventListener("click", function(ev){
+  var b = ev.target.closest("button[data-tab]"); if (!b){ return; }
+  TAB = b.getAttribute("data-tab"); buildTabs(); render();
+});
+
+function load(){
+  return api("/api/approvals/board").then(function(res){
+    if (!res || res.ok === false){ el("main").innerHTML = '<div class="empty">Could not load.</div>'; return; }
+    ROLE = res.role; OWNER = (ROLE === "full" || ROLE === "owner");
+    el("roleTag").textContent = OWNER ? "Owner" : "Sender";
+    BOARD = res.board || [];
+    if (!TAB){ TAB = "accounts"; }
+    buildTabs(); render();
+  });
+}
+
+(function init(){
+  var saved = null; try { saved = localStorage.getItem("sl_appr_who"); } catch (e) {}
+  if (saved){ el("who").value = saved; }
+  el("who").addEventListener("change", function(){ try { localStorage.setItem("sl_appr_who", who()); } catch (e) {} });
+  el("refresh").addEventListener("click", load);
+  load();
+})();
+</script>
+</body>
+</html>

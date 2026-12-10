@@ -518,18 +518,37 @@ def test_v0211_dashboard_inline_scripts_are_valid_js():
         import pytest
         pytest.skip("node not available to syntax-check the dashboard script")
     import smart_layer.web as webpkg
-    html = (pathlib.Path(webpkg.__file__).parent / "dashboard.html").read_text(encoding="utf-8")
-    blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S | re.I)
-    assert blocks, "no inline <script> blocks found in dashboard.html"
-    for i, b in enumerate(blocks):
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
-            f.write(b)
-            path = f.name
-        try:
-            r = subprocess.run([node, "--check", path], capture_output=True, text=True)
-        finally:
-            os.unlink(path)
-        assert r.returncode == 0, f"dashboard inline <script> block {i} has a JS syntax error:\n{r.stderr.strip()[:500]}"
+    for page in ("dashboard.html", "approvals.html"):            # 0.25: also guard the approvals screen
+        html = (pathlib.Path(webpkg.__file__).parent / page).read_text(encoding="utf-8")
+        blocks = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S | re.I)
+        assert blocks, f"no inline <script> blocks found in {page}"
+        for i, b in enumerate(blocks):
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+                f.write(b)
+                path = f.name
+            try:
+                r = subprocess.run([node, "--check", path], capture_output=True, text=True)
+            finally:
+                os.unlink(path)
+            assert r.returncode == 0, f"{page} inline <script> block {i} has a JS syntax error:\n{r.stderr.strip()[:500]}"
+
+
+def test_v0250_approvals_verify_html_minimal():
+    # 0.25: the public QR status page shows only the status + minimal identity, and handles not-found / rate-limit.
+    from smart_layer.web.server import _verify_html
+    ok = _verify_html({"doc_type": "GP_YARN", "erp_no": "IGP_YARN-622", "version": 1,
+                        "status": "WITHDRAWN", "when": "2026-12-10 09:00:00"}).decode("utf-8")
+    assert "WITHDRAWN" in ok and "IGP_YARN-622" in ok
+    assert "amount" not in ok.lower() and "party" not in ok.lower()      # no finance / party leak
+    assert "Not found" in _verify_html(None).decode("utf-8")
+    assert "Too many" in _verify_html(None, too_many=True).decode("utf-8")
+
+
+def test_v0250_approvals_page_route_served():
+    # 0.25: the /approvals page is served as HTML (the route needs no app state for the page itself)
+    from smart_layer.web.server import get_response
+    code, body, ctype, _ = get_response(None, "/approvals", "")
+    assert code == 200 and ctype.startswith("text/html") and b"Approvals" in body
 
 
 def test_vAE_ui_style_persists(env):
