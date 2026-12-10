@@ -3131,7 +3131,7 @@ function pvRender(){
   if(!(j.rows&&j.rows.length) && !j.total){ el.innerHTML='<p class="muted">No ERP production rolls yet.</p>'; return; }
   var span=j.range?`${esc(dshort(j.from))} → ${esc(dshort(j.to))}`:esc(dshort(j.date));
   var note=j.folding_on?"checked vs forms + scoreboard":"checked vs the scoreboard (folding off)";
-  var carry=(j.carry_in!=null&&j.carry_in!==0)?` · carried in ${(j.carry_in>0?"+":"")}${num(j.carry_in)} m`:"";
+  var carry=(j.carried_in_m!=null&&j.carried_in_m!==0)?` · carried in ${(j.carried_in_m>0?"+":"")}${num(j.carried_in_m)} m`:"";
   var banner=`<div class="pad" style="padding:10px 14px"><b>ERP production ${span}</b> — ${j.total||0} roll(s) ${note}: ${pvChips(c)}${carry}</div>`;
   var today=(j.date||"");
   var ctrls=`<div class="tools" style="margin:0;padding:0 14px 8px;gap:10px;flex-wrap:wrap">`+

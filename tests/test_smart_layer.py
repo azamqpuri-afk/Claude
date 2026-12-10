@@ -3088,6 +3088,7 @@ def test_v0242_prodverify_scoreboard_path_when_folding_off():
     assert by["2026-11-23"]["status"] == "nodata" and by["2026-11-23"]["scoreboard_m"] is None   # first roll, no window
     assert by["2026-11-28"]["scoreboard_m"] == 1000.0                 # 23 -> 28 window metres
     assert by["2026-11-30"]["running_diff_m"] is not None             # cumulative ERP - scoreboard
+    assert d["carried_in_m"] == 0                                     # range starts at the first roll -> nothing carried in
 
 
 def test_v0242_prodverify_below_scoreboard_needs_next_roll():
@@ -3115,6 +3116,10 @@ def test_v0242_prodverify_below_scoreboard_needs_next_roll():
     setup(120, 100)   # pair 25+26 = 220 ERP vs 600 scb -> still far below -> off
     d2 = verify.production_status(con, cfg, d_from=date(2026, 11, 25), d_to=date(2026, 11, 26))
     assert {r["erp_date"]: r["status"] for r in d2["rows"]}["2026-11-25"] == "off"
+
+    # carry-in is ONLY the immediately previous roll (25-Nov: 100 - 300 = -200), not all history
+    d3 = verify.production_status(con, cfg, d_from=date(2026, 11, 26), d_to=date(2026, 11, 26))
+    assert d3["carried_in_m"] == -200.0
 
 
 def test_v0242_prodverify_month_end_cut_next_day_window_shift():

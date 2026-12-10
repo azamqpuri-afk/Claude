@@ -99,8 +99,6 @@ def _scb_status(cur, prev, nxt, pc):
         prev_ok = (pcp is not None) and not (pcp > pc["above_pct"])
         next_ok = (ncp is not None) and not (ncp > pc["above_pct"])
         if prev_ok or next_ok:
-            if _month_end(cur.get("ds")) and next_ok:
-                return "ok", "month-end roll (books ahead) — compensated next month"
             which = "previous" if prev_ok else "next"
             return "ok", f"cut-time shift — the {which} roll compensates"
         return "above", f"ERP {pct:.0f}% above scoreboard"
@@ -183,10 +181,13 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             seq.append({"ds": ds, "prev": prev, "win_from": win_from, "win_to": win_to,
                         "erp_m": round(merged[loom][ds]["erp_m"], 1),
                         "scb": (round(scb, 1) if scb is not None else None)})
-        # running diff carries in from the rolls BEFORE the range, so a mid-stream start does not open at a false figure
-        carry = sum((s["erp_m"] - s["scb"]) for s in seq if s["scb"] is not None and lo_s and s["ds"] < lo_s)
+        # running diff carries in ONLY the immediately previous roll's diff (not all history - old scoreboard gaps
+        # would open a range at thousands); gap windows (no scoreboard) carry nothing
+        prevs = [s for s in seq if lo_s and s["ds"] < lo_s]
+        prev_roll = prevs[-1] if prevs else None
+        carry = (prev_roll["erp_m"] - prev_roll["scb"]) if (prev_roll and prev_roll["scb"] is not None) else 0.0
         carry_total += carry
-        run, seen = carry, any(s["scb"] is not None and lo_s and s["ds"] < lo_s for s in seq)
+        run, seen = carry, bool(prev_roll and prev_roll["scb"] is not None)
         for i, s in enumerate(seq):
             ds, erp_m = s["ds"], s["erp_m"]
             if (lo_s and ds < lo_s) or (hi_s and ds > hi_s):
@@ -218,7 +219,7 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
                          "scoreboard_m": s["scb"], "folding_m": folding_m, "diff_m": diff_m, "diff_pct": diff_pct,
                          "running_diff_m": (round(run, 1) if seen else None), "status": status, "reason": reason})
     rows.sort(key=lambda r: (r["loom_no"], r["erp_date"]))
-    return {"date": hi_s or date.today().isoformat(), "from": lo_s, "to": hi_s, "carry_in": round(carry_total, 1),
+    return {"date": hi_s or date.today().isoformat(), "from": lo_s, "to": hi_s, "carried_in_m": round(carry_total, 1),
             "range": bool(lo_s and hi_s and lo_s != hi_s), "folding_on": folding_on, "rows": rows, "counts": counts,
             "off_looms": sorted({r["loom_no"] for r in rows if r["status"] == "off"}),
             "missing_looms": sorted({r["loom_no"] for r in rows if r["status"] == "missing"}),
@@ -247,7 +248,7 @@ def prodverify_report(con, cfg, d0=None, d1=None):
              _ICON.get(r["status"], r["status"]), r["reason"]] for r in d["rows"]]
     span = d["from"] if (not d.get("range")) else f'{d["from"]} to {d["to"]}'
     tally = ", ".join(f"{n} {ic}" for n, ic in _disp(d["counts"]) if n)
-    carry = d.get("carry_in") or 0
+    carry = d.get("carried_in_m") or 0
     summary = [f"ERP production check — {span or d['date']}" + ("" if d["folding_on"] else " (folding off: ERP vs scoreboard)") + ".",
                f"{d['total']} roll(s): {tally}." + (f"  Carried in: {carry:+,.0f} m (ERP − scoreboard before the range)." if carry else ""),
                "Diff is ERP minus folding (or the scoreboard when there is no form); negative = ERP below the real count. "
