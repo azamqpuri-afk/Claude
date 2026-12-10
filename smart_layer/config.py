@@ -128,6 +128,13 @@ DEFAULTS = {
         "accountant_users": [],                   # basic-auth logins that may create / submit counts (role = accountant)
         "bag_kg": 45.36,                          # a bag's weight, for converting bags + loose cones to kg
         "cones_per_bag": {}},                     # fallback cones-per-bag per yarn count for bags+loose cones -> kg
+    "prodcheck": {                                # 0.24.2 ERP production check: ERP-vs-scoreboard thresholds (used when
+                                                  # folding is off, the roll is before [folding].start_date, or no form yet)
+        "tol_pct": 5.0,                           # within +/- this % of the scoreboard = OK
+        "below_pct": 15.0,                        # flag ONLY if ERP is below the scoreboard by more than this % on a roll ...
+        "below_m": 100.0,                         # ... AND by more than this many metres ...
+        "combined_pct": 10.0,                     # ... AND still below by more than this % combined with the next roll (else wait)
+        "above_pct": 15.0},                       # ERP above the scoreboard by more than this % = info only (never a flag)
     "sensor": {                                   # loom sensor duplicate-timings (sensor-swap) check - needs loom_stops
         "tol_seconds": 2,                         # two looms "twin" if they stop AND restart within this many seconds
         "gap_minutes": 20,                        # twin stops of one pair no more than this apart are one episode

@@ -10,9 +10,8 @@ from datetime import date, timedelta
 
 
 def run(a):
-    g = a.cfg.get("folding") if hasattr(a.cfg, "get") else a.cfg["folding"]
-    if not g or not g.get("enabled"):
-        return
+    # runs whenever there is ERP production to check - with folding ON it uses the forms, otherwise ERP vs the
+    # scoreboard (the owner's ERP-below-scoreboard rule). No scoreboard data -> rolls read "–" and nothing is flagged.
     if not a.q("SELECT 1 FROM fold_production LIMIT 1"):
         return
     # the most recent production day on/before the audit date (production is entered a day or two behind)
@@ -27,8 +26,10 @@ def run(a):
     a.summary.append(summary_line(d))                     # the morning / daily report line
     for r in d["rows"]:
         if r["status"] == "off":
+            fm, scb = r.get("folding_m"), r.get("scoreboard_m")
+            ref = (f"forms {fm:g} m" if fm is not None else
+                   (f"scoreboard {scb:g} m" if scb is not None else "forms/scoreboard"))
             a.add("ACTION", "Looms", f"prodverify-{d['date']}-{r['loom_no']}",
-                  f"ERP production {date.fromisoformat(d['date']):%d-%b} {r['loom']}: forms "
-                  f"{('%g' % r['forms_m']) if r['forms_m'] is not None else '—'} m vs ERP {r['erp_m']:g} m — does not verify",
+                  f"ERP production {date.fromisoformat(d['date']):%d-%b} {r['loom']}: {ref} vs ERP {r['erp_m']:g} m — does not verify",
                   "the folding forms or the scoreboard do not back this ERP roll; open the loom ledger for the day",
                   meta={"loom": r["loom_no"], "date": d["date"], "ledger": True})

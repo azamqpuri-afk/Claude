@@ -3046,8 +3046,8 @@ def test_v0241_production_verify_per_roll_table_and_range():
 
     d = verify.production_status(con, cfg, as_of=date(2026, 12, 9))
     by = {r["loom_no"]: r for r in d["rows"]}
-    assert d["total"] == 3 and d["date"] == "2026-12-09" and not d["range"]
-    assert d["counts"] == {"verified": 1, "estimate": 0, "missing": 1, "off": 1}
+    assert d["total"] == 3 and d["date"] == "2026-12-09" and not d["range"] and d["folding_on"]
+    assert d["counts"]["verified"] == 1 and d["counts"]["estimate"] == 0 and d["counts"]["missing"] == 1 and d["counts"]["off"] == 1
     assert by[5]["status"] == "verified" and by[5]["erp_m"] == 300 and by[5]["folding_m"] == 300 and by[5]["diff_m"] == 0
     assert "scoreboard_m" in by[5]                                    # column always present (value may be None)
     assert by[7]["status"] == "off" and by[7]["folding_m"] == 200 and by[7]["diff_m"] == 50 and "forms differ from ERP" in by[7]["reason"]
@@ -3062,9 +3062,59 @@ def test_v0241_production_verify_per_roll_table_and_range():
     assert dr["range"] and dr["from"] == "2026-12-09" and dr["to"] == "2026-12-10"
     assert sum(1 for r in dr["rows"] if r["loom_no"] == 5) == 2
 
-    # the downloadable report builds with the 9 columns
+    # the downloadable report builds (Loom … Scoreboard m … Run diff m … Status, Reason)
     rep = verify.prodverify_report(con, cfg, date(2026, 12, 9), date(2026, 12, 9))
-    assert len(rep.columns) == 9 and rep.columns[3] == "Scoreboard m" and len(rep.rows) == 3
+    assert len(rep.columns) == 10 and rep.columns[3] == "Scoreboard m" and rep.columns[7] == "Run diff m" and len(rep.rows) == 3
+
+
+def test_v0242_prodverify_scoreboard_path_when_folding_off():
+    # 0.24.2: with folding OFF the status comes from ERP vs the SCOREBOARD only (no "missing"). Two entries on one
+    # loom-date merge into ONE roll; the first roll (no previous cut) has no scoreboard window (–).
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L01','LOOM-01')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no) VALUES (?,?,?,?,1,'Q',?)",
+                    [("2026-11-23", "1", "A", 500, 1), ("2026-11-28", "1", "A", 998, 2),
+                     ("2026-11-30", "1", "A", 632, 9), ("2026-11-30", "1", "B", 190, 85)])   # 30-Nov: two entries -> merge 822
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-11-25", "L01", 500), ("2026-11-28", "L01", 500),    # 23->28 window = 1000.7-ish
+                     ("2026-11-29", "L01", 400), ("2026-11-30", "L01", 405)])   # 28->30 window = 805
+    con.commit()
+    cfg = {"folding": {**config.DEFAULTS["folding"], "enabled": False}}
+    d = verify.production_status(con, cfg, d_from=date(2026, 11, 23), d_to=date(2026, 11, 30))
+    by = {r["erp_date"]: r for r in d["rows"]}
+    assert not any(r["status"] == "missing" for r in d["rows"])       # folding off -> never "missing"
+    assert by["2026-11-30"]["erp_m"] == 822 and sum(1 for r in d["rows"] if r["erp_date"] == "2026-11-30") == 1   # merged
+    assert by["2026-11-23"]["status"] == "nodata" and by["2026-11-23"]["scoreboard_m"] is None   # first roll, no window
+    assert by["2026-11-28"]["scoreboard_m"] == 1000.0                 # 23 -> 28 window metres
+    assert by["2026-11-30"]["running_diff_m"] is not None             # cumulative ERP - scoreboard
+
+
+def test_v0242_prodverify_below_scoreboard_needs_next_roll():
+    # 0.24.2 noise rule: a single roll far below the scoreboard holds at ◐ "wait" until the next roll; it is ❌ off
+    # only if the pair is still below by > combined_pct. Thresholds from [prodcheck].
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L03','LOOM-03')")
+
+    def setup(third_erp, third_mon):
+        con.execute("DELETE FROM fold_production"); con.execute("DELETE FROM loom_monitor")
+        con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,1,'Q')",
+                        [("2026-11-24", "3", "A", 300), ("2026-11-25", "3", "A", 100), ("2026-11-26", "3", "A", third_erp)])
+        con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                        [("2026-11-24", "L03", 300), ("2026-11-25", "L03", 300), ("2026-11-26", "L03", third_mon)])
+        con.commit()
+    cfg = {"folding": {**config.DEFAULTS["folding"], "enabled": False}}
+
+    # 25-Nov roll: ERP 100 vs scoreboard 300 (-67%, >100 m). With a next roll (26-Nov) that compensates -> ok.
+    setup(500, 100)   # 26-Nov: ERP 500 vs scb 100; pair 25+26 = 600 ERP vs 400 scb -> ERP above -> not still-below -> 25-Nov "ok"
+    d = verify.production_status(con, cfg, d_from=date(2026, 11, 25), d_to=date(2026, 11, 26))
+    assert {r["erp_date"]: r["status"] for r in d["rows"]}["2026-11-25"] == "ok"
+
+    # same 25-Nov roll but the 26-Nov roll stays low -> the pair is still below -> ❌ off
+    setup(120, 100)   # pair 25+26 = 220 ERP vs 600 scb -> still far below -> off
+    d2 = verify.production_status(con, cfg, d_from=date(2026, 11, 25), d_to=date(2026, 11, 26))
+    assert {r["erp_date"]: r["status"] for r in d2["rows"]}["2026-11-25"] == "off"
 
 
 def test_v0240_folding_two_cuts_one_date(monkeypatch):
@@ -3626,7 +3676,7 @@ def test_v0240_production_verify():
     d = verify.production_status(con, cfg, date(2026, 12, 5))
     st = {r["loom_no"]: r["status"] for r in d["rows"]}
     assert st[4] == "verified" and st[5] == "off" and st[7] == "missing" and st[8] == "estimate"
-    assert d["counts"] == {"verified": 1, "estimate": 1, "missing": 1, "off": 1}
+    assert {k: d["counts"][k] for k in ("verified", "estimate", "missing", "off")} == {"verified": 1, "estimate": 1, "missing": 1, "off": 1}
     assert d["off_looms"] == [5] and d["missing_looms"] == [7]
     assert "❌" in verify.summary_line(d) and "loom 5" in verify.summary_line(d)
 
