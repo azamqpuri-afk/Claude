@@ -3122,6 +3122,75 @@ def test_v0242_prodverify_below_scoreboard_needs_next_roll():
     assert d3["carried_in_m"] == -200.0
 
 
+def test_v0242_folding_drive_scans_date_subfolders(monkeypatch):
+    # 0.24.2: the webhook saves photos in date subfolders (drive_folder/YYYY-MM-DD/...). poll() must scan the
+    # subfolders, start the first run at [folding].start_date (not all history), and cap with daily_read_limit.
+    import re as _re
+    from smart_layer.folding import drive
+
+    class _Exec:
+        def __init__(self, v): self._v = v
+        def execute(self): return self._v
+
+    class _Files:
+        def __init__(self, nodes, blobs): self.nodes, self.blobs = nodes, blobs
+        def list(self, q=None, orderBy=None, pageSize=None, pageToken=None, fields=None):
+            pid = _re.search(r"'([^']+)' in parents", q).group(1)
+            want_folder = "vnd.google-apps.folder" in q
+            want_image = "contains 'image/'" in q
+            mtb = _re.search(r"modifiedTime > '([^']+)'", q)
+            mtb = mtb.group(1) if mtb else None
+            out = []
+            for n in self.nodes:
+                if n["parent"] != pid:
+                    continue
+                isf = n["mimeType"] == "application/vnd.google-apps.folder"
+                if want_folder and not isf:
+                    continue
+                if want_image and not n["mimeType"].startswith("image/"):
+                    continue
+                if mtb and not (n["modifiedTime"] > mtb):
+                    continue
+                out.append({k: n[k] for k in ("id", "name", "mimeType", "modifiedTime", "createdTime")})
+            return _Exec({"files": out})
+        def get_media(self, fileId=None): return _Exec(self.blobs.get(fileId, b""))
+
+    class _Svc:
+        def __init__(self, nodes, blobs): self._f = _Files(nodes, blobs)
+        def files(self): return self._f
+
+    def node(nid, name, mime, mt, parent):
+        return {"id": nid, "name": name, "mimeType": mime, "modifiedTime": mt, "createdTime": mt, "parent": parent}
+    FOLD = "application/vnd.google-apps.folder"
+    nodes = [
+        node("f0", "2026-11-01", FOLD, "2026-11-01T10:00:00Z", "ROOT"),   # before start_date -> skipped
+        node("f1", "2026-12-08", FOLD, "2026-12-08T10:00:00Z", "ROOT"),
+        node("f2", "2026-12-09", FOLD, "2026-12-09T10:00:00Z", "ROOT"),
+        node("fa", "Archive", FOLD, "2026-10-01T10:00:00Z", "ROOT"),      # untouched since start_date -> skipped
+        node("z", "old.jpg", "image/jpeg", "2026-11-01T11:00:00Z", "f0"),
+        node("a", "a.jpg", "image/jpeg", "2026-12-08T11:00:00Z", "f1"),
+        node("b", "b.jpg", "image/jpeg", "2026-12-09T11:00:00Z", "f2"),
+        node("c", "c.jpg", "image/jpeg", "2026-12-09T12:00:00Z", "f2"),
+        node("r", "root.jpg", "image/jpeg", "2026-12-09T09:00:00Z", "ROOT"),   # an image at the root is still read
+        node("q", "arch.jpg", "image/jpeg", "2026-10-01T11:00:00Z", "fa"),
+    ]
+    blobs = {k: ("img-" + k).encode() for k in ("z", "a", "b", "c", "r", "q")}
+    monkeypatch.setattr(drive, "_service", lambda cfg: (_Svc(nodes, blobs), None))
+
+    con = store.open_store(":memory:")
+    cfg = {"folding": {"enabled": True, "drive_folder": "ROOT", "credentials_file": "x",
+                       "start_date": "2026-12-08", "daily_read_limit": 0}}
+    out = drive.poll(con, cfg, download=True)
+    got = sorted(p["drive_id"] for p in out["new"])
+    assert out["ok"] and got == ["a", "b", "c", "r"]        # subfolder + root images on/after start_date; old/archive skipped
+    assert drive.poll(con, cfg, download=True)["new"] == []  # hash de-dup + cursor -> nothing new on the second poll
+
+    # daily_read_limit caps the batch (fresh store)
+    con2 = store.open_store(":memory:")
+    cfg2 = {"folding": {**cfg["folding"], "daily_read_limit": 2}}
+    assert len(drive.poll(con2, cfg2, download=True)["new"]) == 2
+
+
 def test_v0242_prodverify_month_end_cut_next_day_window_shift():
     # 0.24.2: a roll DATED the last day of the month is physically cut on the 1st; [prodcheck].month_end_cut_next_day
     # shifts its scoreboard window (and the next roll's) by a day, so the month-end roll and the short first roll of

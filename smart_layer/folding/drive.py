@@ -7,9 +7,23 @@ them; when they are missing or unconfigured, poll() returns a clear reason and n
 """
 
 import hashlib
+import re
 from datetime import datetime
 
 MIME_OK = ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")      # a date-named subfolder, e.g. "2026-12-09" (optionally with a suffix)
+
+
+def _list_all(svc, q, order="modifiedTime"):
+    """Every file matching q (paginated), with id/name/mimeType/modifiedTime/createdTime."""
+    out, page = [], None
+    while True:
+        resp = svc.files().list(q=q, orderBy=order, pageSize=200, pageToken=page,
+                                fields="nextPageToken, files(id, name, mimeType, modifiedTime, createdTime)").execute()
+        out.extend(resp.get("files", []))
+        page = resp.get("nextPageToken")
+        if not page:
+            return out
 
 
 def _service(cfg):
@@ -45,38 +59,68 @@ def _set_cursor(con, value):
 
 def poll(con, cfg, download=True):
     """Return the NEW form photos in the Drive folder since the last poll: a list of dicts with hash, drive_id,
-    filename, captured_at, mime and (when download) bytes. Records each in folding_photos so it is read once."""
+    filename, captured_at, mime and (when download) bytes. Records each in folding_photos so it is read once.
+
+    The owner's webhook saves photos in DATE SUBFOLDERS (drive_folder/YYYY-MM-DD/...), so this scans the drive_folder
+    itself AND its subfolders - but only subfolders on/after the floor (the cursor, else [folding].start_date), so the
+    first run does NOT walk all history. daily_read_limit caps the batch. Hash de-dup blocks a re-read."""
     svc, err = _service(cfg)
     if svc is None:
         return {"ok": False, "error": err, "new": []}
-    folder = cfg["folding"]["drive_folder"]
+    g = cfg["folding"]
+    folder = g["drive_folder"]
     since = _cursor(con)
-    q = f"'{folder}' in parents and trashed = false and mimeType contains 'image/'"
-    if since:
-        q += f" and modifiedTime > '{since}'"
+    floor = since or (str(g.get("start_date") or "")[:10] or None)   # first run starts at start_date, not all history
+    floor10 = str(floor)[:10] if floor else None
+    try:
+        cap = int(g.get("daily_read_limit", 0) or 0)                 # 0 = no cap; else read at most this many per poll
+    except (TypeError, ValueError):
+        cap = 0
     new, newest = [], since
     try:
-        page = None
-        while True:
-            resp = svc.files().list(q=q, orderBy="modifiedTime",
-                                    fields="nextPageToken, files(id, name, mimeType, modifiedTime, createdTime)",
-                                    pageSize=100, pageToken=page).execute()
-            for f in resp.get("files", []):
-                newest = max(newest or "", f["modifiedTime"])
-                data = _download(svc, f["id"]) if download else b""
-                h = hashlib.sha256(data).hexdigest() if data else f["id"]
-                if con.execute("SELECT 1 FROM folding_photos WHERE hash = ?", (h,)).fetchone():
+        # the folders to scan: the drive_folder, plus its date subfolders on/after the floor (photos live in subfolders)
+        folders = [folder]
+        for sf in _list_all(svc, f"'{folder}' in parents and trashed = false "
+                                 "and mimeType = 'application/vnd.google-apps.folder'", order="name"):
+            name10 = str(sf.get("name") or "")[:10]
+            if floor:
+                if _DATE_RE.match(name10):
+                    if name10 < floor10:                             # a dated subfolder before the floor date: skip
+                        continue
+                elif (sf.get("modifiedTime") or "") < floor:         # an un-dated subfolder untouched since the floor
                     continue
-                with con:
-                    con.execute("INSERT OR IGNORE INTO folding_photos (hash, drive_id, filename, captured_at, "
-                                "fetched_at, status) VALUES (?,?,?,?,?, 'new')",
-                                (h, f["id"], f.get("name"), f.get("createdTime"),
-                                 datetime.now().isoformat(sep=" ", timespec="seconds")))
-                new.append({"hash": h, "drive_id": f["id"], "filename": f.get("name"),
-                            "captured_at": f.get("createdTime"), "mime": f.get("mimeType", "image/jpeg"), "bytes": data})
-            page = resp.get("nextPageToken")
-            if not page:
+            folders.append(sf["id"])
+
+        done = False
+        for fid in folders:
+            if done:
                 break
+            q = f"'{fid}' in parents and trashed = false and mimeType contains 'image/'"
+            if since:
+                q += f" and modifiedTime > '{since}'"
+            page = None
+            while not done:
+                resp = svc.files().list(q=q, orderBy="modifiedTime", pageSize=100, pageToken=page,
+                                        fields="nextPageToken, files(id, name, mimeType, modifiedTime, createdTime)").execute()
+                for f in resp.get("files", []):
+                    if cap and len(new) >= cap:
+                        done = True
+                        break
+                    newest = max(newest or "", f["modifiedTime"])
+                    data = _download(svc, f["id"]) if download else b""
+                    h = hashlib.sha256(data).hexdigest() if data else f["id"]
+                    if con.execute("SELECT 1 FROM folding_photos WHERE hash = ?", (h,)).fetchone():
+                        continue
+                    with con:
+                        con.execute("INSERT OR IGNORE INTO folding_photos (hash, drive_id, filename, captured_at, "
+                                    "fetched_at, status) VALUES (?,?,?,?,?, 'new')",
+                                    (h, f["id"], f.get("name"), f.get("createdTime"),
+                                     datetime.now().isoformat(sep=" ", timespec="seconds")))
+                    new.append({"hash": h, "drive_id": f["id"], "filename": f.get("name"),
+                                "captured_at": f.get("createdTime"), "mime": f.get("mimeType", "image/jpeg"), "bytes": data})
+                page = resp.get("nextPageToken")
+                if not page:
+                    break
         if newest:
             _set_cursor(con, newest)
     except Exception as e:
