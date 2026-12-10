@@ -2101,8 +2101,9 @@ def test_v0250_approvals_dost_registry_remaining_five_types():
     from smart_layer.approvals import engine as ap, reports as rp
     m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
     reg = m.approvals
-    assert {"GP_YARN", "FAB_GP", "RETURNABLE_OUTWARD", "RETURNABLE_INWARD",
-            "IGP_SIZED_BEAMS", "OGP_EMPTY_BEAMS", "IGP_STORE_NEW"} <= set(reg)
+    assert {"GP_YARN", "FAB_GP", "RETURNABLE_OUTWARD", "RETURNABLE_INWARD", "IGP_SIZED_BEAMS",
+            "OGP_EMPTY_BEAMS", "IGP_STORE_NEW", "INSPECTION_SRN"} <= set(reg)
+    assert ap.is_on_demand(reg["IGP_STORE_NEW"]) and not ap.is_on_demand(reg["INSPECTION_SRN"])
 
     con = store.open_store(":memory:")
     con.executemany("INSERT INTO returnable_passes (ret_no, ret_date, ret_type, trans_no, party_name) VALUES (?,?,?,?,?)",
@@ -2116,10 +2117,15 @@ def test_v0250_approvals_dost_registry_remaining_five_types():
                      ("2026-12-02", "265", "270", "E1", "empty_to_sizer", "Rafi"),   # 2 beams, one empty OGP
                      ("2026-12-02", "265", "270", "E2", "empty_to_sizer", "Rafi"),
                      ("2026-12-05", "999", "777", "X1", "to_loom", "-")])            # loom move -> excluded
-    con.executemany("INSERT INTO store_receipts (doc_no, doc_date, gp_no, gp_date, item_code, supplier_name) VALUES (?,?,?,?,?,?)",
-                    [("785", "2026-11-26", "47", "2026-11-26", "I1", "ABC"),         # 2 lines, one GRN
-                     ("785", "2026-11-26", "47", "2026-11-26", "I2", "ABC"),
-                     ("795", "2026-12-05", "8", "2026-12-05", "I3", "XYZ")])
+    con.executemany("INSERT INTO store_receipts (doc_no, doc_date, gp_no, gp_date, trans_no, item_code, supplier_name) VALUES (?,?,?,?,?,?,?)",
+                    [("785", "2026-11-26", "47", "2026-11-26", "9001", "I1", "ABC"),  # 2 lines, one SRN (trans_no 9001)
+                     ("785", "2026-11-26", "47", "2026-11-26", "9001", "I2", "ABC"),
+                     ("795", "2026-12-05", "8", "2026-12-05", "9002", "I3", "XYZ")])
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, yarn_name, bags) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-02", "622", "IGP_YARN", "Haroon", "34 PC", 10),
+                     ("2026-12-02", "16", "OGP_YARN", "Qadri", "30 PC", 5)])
+    con.execute("INSERT INTO fabric_dispatches (trans_no, trans_id, dispatch_date, party_code, direction, meters, quality) "
+                "VALUES ('615','673','2026-11-30','Qadri','out',40603,'X')")
     con.commit()
 
     ro = {r["erp_no"]: r for r in ap.run_list(con, reg["RETURNABLE_OUTWARD"])}
@@ -2135,15 +2141,31 @@ def test_v0250_approvals_dost_registry_remaining_five_types():
     eb = ap.run_list(con, reg["OGP_EMPTY_BEAMS"])
     assert len(eb) == 1 and eb[0]["erp_no"] == "270" and eb[0]["expect"] == "265" and eb[0]["urgent"] == 1
 
-    gr = {r["erp_no"]: r for r in ap.run_list(con, reg["IGP_STORE_NEW"])}
+    gr = {r["erp_no"]: r for r in ap.run_list(con, reg["IGP_STORE_NEW"])}   # Store-Sale / Outward-Rejected (urgent, on-demand)
     assert set(gr) == {"47-20261126", "8-20261205"}                    # 2 lines of GP 47 collapse to one doc
     assert gr["47-20261126"]["P_DNO"] == "47" and gr["47-20261126"]["P_DD"] == "26-NOV-26"
-    assert gr["47-20261126"]["expect"] == "47GP No" and gr["47-20261126"]["urgent"] == 0   # tight match, not a bare "47"
+    assert gr["47-20261126"]["expect"] == "47GP No" and gr["47-20261126"]["urgent"] == 1   # outward -> urgent
+    assert gr["47-20261126"]["drive_folder"] == "Store Sale" and gr["47-20261126"]["drive_code"] == "SS-47"
+
+    sr = {r["erp_no"]: r for r in ap.run_list(con, reg["INSPECTION_SRN"])}  # the real inward GRN, keyed by internal trans_no
+    assert set(sr) == {"9001", "9002"}                                 # one row per SRN document
+    assert sr["9001"]["P_TNO"] == "9001" and sr["9001"]["expect"] == "785GRN No" and sr["9001"]["urgent"] == 0
+    assert sr["9001"]["drive_folder"] == "IGP Store (Inspection - GRN)" and sr["9001"]["drive_code"] == "SRN-785"
 
     pdf = b"%PDF-1.4 ... 8 ..."
     _, u = rp.fetch_for_doctype(reg["IGP_STORE_NEW"], "http://x", gr["8-20261205"],
-                                _get=lambda a, b: pdf, _text=lambda b: "Store GRN ... 8GP No : 05-12-2026 ...")
+                                _get=lambda a, b: pdf, _text=lambda b: "Outward Rejected ... 8GP No : 05-12-2026 ...")
     assert "P_DNO=8" in u and "P_DD=05-DEC-26" in u and "P_UC=01" in u and "P_YC" not in u
+    _, u2 = rp.fetch_for_doctype(reg["INSPECTION_SRN"], "http://x", sr["9001"],
+                                 _get=lambda a, b: pdf, _text=lambda b: "... 785GRN No : 26-11-2026 ...")
+    assert "P_TNO=9001" in u2 and "P_UC=01" in u2 and "P_YC" not in u2
+
+    # GP_YARN folder/code vary by tt; FAB_GP by direction
+    gy = {r["erp_no"]: r for r in ap.run_list(con, reg["GP_YARN"])}
+    assert gy["IGP_YARN-622"]["drive_folder"] == "Yarn Received (Yarn From Party)" and gy["IGP_YARN-622"]["drive_code"] == "YRC-622"
+    assert gy["OGP_YARN-16"]["drive_folder"] == "OGP Yarn" and gy["OGP_YARN-16"]["drive_code"] == "OGPY-16"
+    fg = ap.run_list(con, reg["FAB_GP"])[0]
+    assert fg["drive_folder"] == "OGP (Outward Fabric)" and fg["drive_code"] == "OGP-615"
 
 
 def test_v0250_approvals_live_topup_short_window_preserves_history(tmp_path):

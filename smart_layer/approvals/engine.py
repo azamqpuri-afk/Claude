@@ -63,6 +63,13 @@ def is_urgent(doctype_cfg):
     return bool((doctype_cfg or {}).get("urgent"))
 
 
+def is_on_demand(doctype_cfg):
+    """A type the sender creates by hand rather than one auto-listed from the sync (e.g. the Store-Sale / Outward-
+    Rejected pass: the ERP has no column that flags which SRNs need one). The sender screen offers these per source
+    doc instead of filling the waiting queue with every candidate."""
+    return bool((doctype_cfg or {}).get("on_demand"))
+
+
 def is_live(acfg, doc_type):
     """Rollout gate: [approvals].live_types lists the types switched on (gate passes first); empty = every type."""
     live = (acfg or {}).get("live_types") or []

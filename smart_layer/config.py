@@ -111,8 +111,11 @@ DEFAULTS = {
         "drive_scope": "drive",                   # owner's choice: "drive" (write into his EXISTING Approved/<type> folders) or
         #                                           "drive.file" (Smart Layer owns the Approved tree). Owner uses full "drive".
         "owner_token_file": "approvals_owner.token",  # the owner's Drive OAuth refresh token, sealed to this machine (secret.py / DPAPI)
-        "approved_folder": "Approved",            # Drive folder the signed PDFs go into, per doc type
-        "archive_folder": "Archive",              # old signed PDFs move here (under Approved) when a doc is corrected and re-signed
+        "approved_folder": "Approved",            # name of the owner's Drive root the signed PDFs file under, per doc type
+        "approved_folder_id": "",                 # the owner's existing "Approved" folder Drive id (set per mill at install);
+        #                                           each type's own subfolder is found BY NAME under it (drive_folder in the mapping)
+        "archive_folder": "Archive",              # replaced copies move to "Archive/<same subfolder name>" under Approved
+        "file_prefix": "SL",                      # signed-file name prefix: "<prefix>(<approval id>) - SIGNED - <code>-<yyyymmdd>.pdf"
         "live_types": [],                         # doc types switched on now (gate passes first); empty = every configured type
         "monthly_pack": True,                     # auto-build a per-month merged PDF per doc type
         "snapshot_round": 3,                      # decimals numbers are rounded to when hashing the ERP snapshot (stable re-sign compare)

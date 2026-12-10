@@ -75,10 +75,13 @@ ENTITIES = (
          C("supplier_code", "TEXT", "Supplier code / account"),
          C("supplier_name", "TEXT", "Supplier name"),
          C("supplier_bill_no", "TEXT", "Supplier's own bill / invoice number"),
-         C("gp_no", "TEXT", "The store document's own gate-pass number (as the GRN print shows and is looked up by). "
-                            "It restarts each period, so it identifies a document only together with gp_date. The 0.25 "
-                            "Approvals store-GRN report takes this as P_DNO (optional; often same as doc_no)"),
-         C("gp_date", "DATE", "The gate-pass date on the store document; the Approvals store-GRN report P_DD (optional)"),
+         C("gp_no", "TEXT", "The store document's own gate-pass number (as the Store-Sale / Outward-Rejected print "
+                            "shows and is looked up by). It restarts each period, so it identifies a document only "
+                            "together with gp_date. The 0.25 Approvals Store-Sale report takes this as P_DNO (optional)"),
+         C("gp_date", "DATE", "The gate-pass date on the store document; the Approvals Store-Sale report P_DD (optional)"),
+         C("trans_no", "TEXT", "The ERP's INTERNAL transaction number of the store document (DMN.TRANS_NO); the 0.25 "
+                               "Approvals inward-GRN (inspection) report takes this as P_TNO (optional; distinct from "
+                               "the printed doc_no / GRN number)"),
          C("entered_by", "TEXT", "ERP user who keyed it")),
         date_column="doc_date",
     ),
