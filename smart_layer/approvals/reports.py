@@ -74,5 +74,9 @@ def fetch_for_doctype(doctype_cfg, base, row, timeout=30, _get=None, _text=None)
     missing = [n for n in names if n not in row or row.get(n) in (None, "")]
     if missing:
         raise ReportError("missing report params from the doc row: " + ", ".join(missing))
-    return fetch_pdf(base, report, params, dc.get("const_params"), expect_text=row.get("erp_no"),
+    # validate on the number the PDF actually prints ('expect' from the list SQL), which can differ from the
+    # approval key erp_no (e.g. a fabric GP keyed on trans_no but printed with the same trans_no; a yarn doc keyed
+    # tt-tno but printed with just the tno).
+    expect = row.get("expect") if row.get("expect") not in (None, "") else row.get("erp_no")
+    return fetch_pdf(base, report, params, dc.get("const_params"), expect_text=expect,
                      timeout=timeout, _get=_get, _text=_text)

@@ -182,6 +182,17 @@ def queue(con, acfg, doc_type, docs, doctype_cfg=None):
     return out
 
 
+def run_list(con, doctype_cfg):
+    """Run a doc type's list SQL (from the mapping registry) over the synced store - READ-ONLY (SELECT only is
+    enforced) - and return the doc rows as dicts (erp_no, erp_date, the report params, urgent, summary, ...)."""
+    sql = (doctype_cfg or {}).get("list_sql")
+    if not sql:
+        return []
+    from ..erp import check_select
+    cur = con.execute(check_select(sql))
+    return _dicts(cur)
+
+
 def summary(rows):
     """Owner-screen buckets: waiting (final/sent_back), signed (approved), changed; plus still-pending."""
     c = {"waiting": 0, "signed": 0, "changed": 0, "pending": 0}

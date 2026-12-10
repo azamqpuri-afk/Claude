@@ -226,7 +226,9 @@ GROUP BY s.setno, TRUNC(m.td), a.an
 # Fabric gate passes (FAB_GP_V): GPOUT = to the party, GPIN = returned. Fresh = A + A2, rejected = B + C + CP.
 [entities.fabric_dispatches]
 sql = """
-SELECT TO_CHAR(NVL(v.gp_no, v.trans_no)) AS doc_no, TO_CHAR(MAX(v.trans_no)) AS trans_id,   -- trans_id = FAB_GP report P_TRANS_ID
+SELECT TO_CHAR(NVL(v.gp_no, v.trans_no)) AS doc_no,
+       TO_CHAR(MAX(v.trans_id)) AS trans_id,     -- FAB_GP report P_TRANS_ID (internal id) - one trans_id = one document
+       TO_CHAR(MAX(v.trans_no)) AS trans_no,      -- printed "<n> GP No" - the stable approvals key (gp_no is reused)
        TRUNC(v.trans_date) AS dispatch_date, TO_CHAR(c.cont_no) AS contract_no,
        s.quality AS quality, v.ac AS party_code, v.deliver_to AS deliver_to,
        CASE v.trans_type WHEN 'GPOUT' THEN 'out' ELSE 'in' END AS direction,
@@ -713,4 +715,42 @@ SELECT TRUNC(TD) AS prod_date, TO_CHAR(LCODE) AS loom_code, SHIFT AS shift,
        TO_CHAR(TRANS_NO) AS trans_no, SR_NO AS sr_no, TO_CHAR(CONT_NO) AS contract_no, QUALITY AS quality
 FROM dostex.wv_prod_v
 WHERE TT = 'PRODUCTION' AND TD >= :since
+"""
+
+
+# ========================================================================================================
+# 0.25 Approvals: the gate-pass document registry. Each doc type gives the Oracle Reports .rep (fetched READ-ONLY via
+# rwservlet), the ordered URL params (pulled from the list-SQL columns of the same name) + constant params, the role
+# that may send it, the stamp box (points, origin bottom-left; stamp sits ABOVE the label), and a SELECT over the
+# SYNCED store that lists the docs. erp_no = the per-document approval key; expect = the number the PDF prints (for
+# validation); urgent = 1 for anything leaving the mill. Mill-specific - sealed into the .map, never shipped public.
+# ========================================================================================================
+
+[approvals.doctypes.GP_YARN]
+report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\GP_YARN.rep"
+params = ["P_TT", "P_TNO", "P_TD"]
+const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
+send_role = "accountant"
+stamp = { page = 0, page_w = 612, page_h = 792, x = 47, y = 390, box_w = 120, box_h = 40, label = "Approved By" }
+list_sql = """
+SELECT tt || '-' || gatepass_no AS erp_no, gatepass_no AS expect, move_date AS erp_date, party_name AS party,
+       tt AS P_TT, gatepass_no AS P_TNO, strftime('%d%m%Y', move_date) AS P_TD,
+       CASE WHEN tt IN ('OGP_YARN', 'TO_SIZING') THEN 1 ELSE 0 END AS urgent,
+       (COALESCE(yarn_name, '') || ' ' || COALESCE(CAST(bags AS TEXT), '') || ' bags') AS summary
+FROM yarn_movements
+WHERE tt IN ('IGP_YARN', 'OGP_YARN', 'TO_SIZING', 'FROM_SIZING') AND gatepass_no IS NOT NULL
+"""
+
+[approvals.doctypes.FAB_GP]
+report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\FAB_GP.rep"
+params = ["P_TRANS_ID"]
+send_role = "accountant"
+stamp = { page = 0, page_w = 612, page_h = 396, x = 400, y = 33, box_w = 120, box_h = 28, label = "Approved By" }
+list_sql = """
+SELECT trans_no AS erp_no, trans_no AS expect, dispatch_date AS erp_date, party_code AS party,
+       trans_id AS P_TRANS_ID,
+       CASE WHEN direction = 'out' THEN 1 ELSE 0 END AS urgent,
+       (COALESCE(quality, '') || ' ' || CAST(CAST(ROUND(meters) AS INTEGER) AS TEXT) || ' m') AS summary
+FROM fabric_dispatches
+WHERE trans_no IS NOT NULL
 """

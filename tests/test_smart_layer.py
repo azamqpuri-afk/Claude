@@ -2030,6 +2030,42 @@ def test_v0250_approvals_engine_state_hash_and_queue():
     assert ap.summary(q)["waiting"] == 1 and ap.summary(q)["pending"] == 1
 
 
+def test_v0250_approvals_list_runner_and_registry_fetch():
+    # 0.25: the mapping registry's list SQL runs read-only over the synced store and yields doc rows; the report
+    # fetch pulls its params from those columns. GP_YARN key = tt-tno (unique), printed/validated on the tno;
+    # FAB_GP key = trans_no (printed), report param = the internal trans_id.
+    from smart_layer.approvals import engine as ap, reports as rp
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, yarn_name, bags) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-02", "622", "IGP_YARN", "Haroon", "34 PC", 10),
+                     ("2026-12-02", "289", "TO_SIZING", "Sizer", "30 PC", 44),
+                     ("2026-12-02", "7", "YARN_TO_LOOMS", "-", "x", 1)])   # internal issue -> excluded
+    con.execute("INSERT INTO fabric_dispatches (trans_no, trans_id, dispatch_date, party_code, direction, meters, quality) "
+                "VALUES ('615','673','2026-11-30','Qadri','out',40603,'X')")
+    con.commit()
+    gp = {"report": "GP_YARN.rep", "params": ["P_TT", "P_TNO", "P_TD"], "const_params": {"P_UC": "01"},
+          "list_sql": "SELECT tt || '-' || gatepass_no AS erp_no, gatepass_no AS expect, move_date AS erp_date, "
+                      "party_name AS party, tt AS P_TT, gatepass_no AS P_TNO, strftime('%d%m%Y', move_date) AS P_TD, "
+                      "CASE WHEN tt IN ('OGP_YARN','TO_SIZING') THEN 1 ELSE 0 END AS urgent FROM yarn_movements "
+                      "WHERE tt IN ('IGP_YARN','OGP_YARN','TO_SIZING','FROM_SIZING') AND gatepass_no IS NOT NULL"}
+    rows = {r["erp_no"]: r for r in ap.run_list(con, gp)}
+    assert set(rows) == {"IGP_YARN-622", "TO_SIZING-289"}                    # YARN_TO_LOOMS excluded
+    assert rows["IGP_YARN-622"]["P_TD"] == "02122026" and rows["IGP_YARN-622"]["expect"] == "622"
+    assert rows["IGP_YARN-622"]["urgent"] == 0 and rows["TO_SIZING-289"]["urgent"] == 1
+    pdf = b"%PDF-1.4 ... 622 GP ..."
+    _, u = rp.fetch_for_doctype(gp, "http://x", rows["IGP_YARN-622"], _get=lambda a, b: pdf, _text=lambda b: "x 622 x")
+    assert "P_TT=IGP_YARN" in u and "P_TNO=622" in u and "P_TD=02122026" in u
+
+    fg = {"report": "FAB_GP.rep", "params": ["P_TRANS_ID"],
+          "list_sql": "SELECT trans_no AS erp_no, trans_no AS expect, dispatch_date AS erp_date, party_code AS party, "
+                      "trans_id AS P_TRANS_ID, CASE WHEN direction='out' THEN 1 ELSE 0 END AS urgent "
+                      "FROM fabric_dispatches WHERE trans_no IS NOT NULL"}
+    fr = ap.run_list(con, fg)[0]
+    assert fr["erp_no"] == "615" and fr["P_TRANS_ID"] == "673" and fr["urgent"] == 1
+    _, u2 = rp.fetch_for_doctype(fg, "http://x", fr, _get=lambda a, b: pdf, _text=lambda b: "615 GP No")
+    assert "P_TRANS_ID=673" in u2
+
+
 def test_v0250_approvals_report_fetch_whitelisted_and_validated():
     # 0.25: fetch the exact ERP print from rwservlet (read-only), only via the registry's report + params, and
     # validate the returned PDF (header + the doc number is present) so a wrong/blank print never reaches the owner.

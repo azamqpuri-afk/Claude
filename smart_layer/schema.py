@@ -234,8 +234,10 @@ ENTITIES = (
         "fabric_dispatches",
         "Fabric delivered to parties (direction 'out') and fabric returned by them (direction 'in').",
         (C("doc_no", "TEXT", "Gate pass / invoice number", True),
-         C("trans_id", "TEXT", "The ERP's internal transaction id for the fabric gate pass (e.g. FAB_GP_V trans id); "
-                               "the approvals report takes this as P_TRANS_ID, not the printed GP number (optional)"),
+         C("trans_id", "TEXT", "The ERP's INTERNAL transaction id (FAB_GP_V.TRANS_ID); the approvals report takes this "
+                               "as P_TRANS_ID. Each trans_id is exactly one document (optional)"),
+         C("trans_no", "TEXT", "The ERP transaction NUMBER printed on the gate pass (FAB_GP_V.TRANS_NO, e.g. '615 GP No'); "
+                               "the stable per-document key for approvals, since the plain GP number is reused (optional)"),
          C("dispatch_date", "DATE", "Date", True),
          C("contract_no", "TEXT", "Contract", True),
          C("quality", "TEXT", "Sub-quality of the cloth on this gate pass (a contract can run more than one)"),
