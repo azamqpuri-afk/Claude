@@ -2104,6 +2104,10 @@ def test_v0250_approvals_report_fetch_whitelisted_and_validated():
     with pytest.raises(rp.ReportError):                                   # doc number absent -> reject
         rp.fetch_pdf("http://x", "R.rep", {"P_TNO": "999"}, expect_text="999",
                      _get=lambda u, t: pdf, _text=lambda b: "nothing")
+    # whitespace-tolerant: "1144 GP No" matches even when the print respaces it across a line break
+    d3, _ = rp.fetch_pdf("http://x", "R.rep", {}, expect_text="1144 GP No",
+                         _get=lambda u, t: pdf, _text=lambda b: "338.31\n1144   GP No :  08-12-2026")
+    assert d3 == pdf
     dc = {"report": "R.rep", "params": ["P_TT", "P_TNO"], "const_params": {"P_UC": "01"}}
     row = {"erp_no": "622", "P_TT": "IGP_YARN", "P_TNO": "622"}
     d2, u2 = rp.fetch_for_doctype(dc, "http://x", row, _get=lambda u, t: pdf, _text=lambda b: "x 622 x")
@@ -2295,7 +2299,7 @@ def test_v0250_approvals_keep_pages_alt_and_yarn_issue():
     yi = ap.run_list(con, m.approvals["YARN_ISSUE"])
     assert len(yi) == 1
     r = yi[0]
-    assert r["erp_no"] == "YARN_TO_LOOMS-1144-20261208" and r["expect"] == "GP No : 1144"
+    assert r["erp_no"] == "YARN_TO_LOOMS-1144-20261208" and r["expect"] == "1144 GP No"   # value before the label, as the print shows
     assert r["P_TT"] == "YARN_TO_LOOMS" and r["P_TNO"] == "1144" and r["P_TD"] == "08122026" and r["DATE1"] == "08122026"
     assert r["drive_folder"] == "Yarn Issue (to Looms)" and r["drive_code"] == "YI-1144" and r["urgent"] == 0
     assert m.approvals["YARN_ISSUE"].get("category") == "production"

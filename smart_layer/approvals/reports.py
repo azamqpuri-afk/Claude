@@ -56,8 +56,10 @@ def fetch_pdf(base, report, params=None, const_params=None, expect_text=None, ti
     if not data or data[:5] != b"%PDF-":
         raise ReportError("the report server did not return a PDF")
     if expect_text is not None and str(expect_text).strip():
+        import re
         txt = (_text or _extract_text)(data)
-        if str(expect_text) not in txt:
+        norm = lambda s: re.sub(r"\s+", " ", str(s)).strip()        # whitespace-tolerant: a layout respacing can't break it
+        if norm(expect_text) not in norm(txt):
             raise ReportError(f"the PDF does not contain the document number {expect_text!r}")
     return data, url
 

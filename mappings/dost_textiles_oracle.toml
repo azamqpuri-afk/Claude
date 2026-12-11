@@ -940,7 +940,7 @@ keep_pages = [1]
 stamp = { page = 0, page_w = 612, page_h = 792, x = 40, y = 290, box_w = 170, box_h = 52, alt = { x = 40, y = 110 } }
 list_sql = """
 SELECT tt || '-' || gatepass_no || '-' || strftime('%Y%m%d', move_date) AS erp_no,
-       ('GP No : ' || gatepass_no) AS expect, move_date AS erp_date, MAX(party_name) AS party,
+       (gatepass_no || ' GP No') AS expect, move_date AS erp_date, MAX(party_name) AS party,
        strftime('%d%m%Y', move_date) AS P_TD, strftime('%d%m%Y', move_date) AS DATE1,
        gatepass_no AS P_TNO, tt AS P_TT,
        0 AS urgent,
