@@ -122,6 +122,8 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
     cur = engine.current(con, doc_type, erp_no)
     if not cur:
         raise ApprovalError(f"{doc_type} {erp_no}: nothing to approve (no approval row)")
+    if cur["state"] not in ("final", "pending_approve"):   # only a doc awaiting signature may be signed - never re-sign
+        raise ApprovalError(f"{doc_type} {erp_no}: not awaiting signature (state {cur['state']})")
     row = find_row(con, doctype_cfg, erp_no)
     if not row:
         raise ApprovalError(f"{doc_type} {erp_no}: not in the current ERP listing")

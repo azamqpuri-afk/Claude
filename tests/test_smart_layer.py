@@ -2405,6 +2405,12 @@ def test_v0250_approvals_approve_path_and_change_detection():
     con.execute("UPDATE yarn_movements SET bags = 99 WHERE gatepass_no = '622'"); con.commit()
     assert flow.recheck(con, cfg, m, "GP_YARN", "IGP_YARN-622-20261202")["state"] == "changed"
 
+    # approve() refuses a doc not awaiting signature even if mark_final were bypassed (e.g. an already-approved doc)
+    ap.record_approval(con, "GP_YARN", "IGP_YARN-622-20261202", "h", "{}", "fid", "nm", "{}", "owner")
+    with pytest.raises(flow.ApprovalError):
+        flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-622-20261202", "owner",
+                     fetch_fn=lambda dc, b, row: (erp_pdf, "u"), drive_obj=d, signature=sig)
+
 
 def test_v0250_approvals_board_roles_and_backfill():
     # 0.25: the screen data - a sender sees only types its role may send, the owner sees every live type; docs before
