@@ -924,3 +924,30 @@ FROM store_receipts
 WHERE trans_no IS NOT NULL
 GROUP BY trans_no
 """
+
+# Daily yarn issue to looms (YARN_TO_LOOMS). The ERP print is long (~22 pages: the empty-beam list runs on), but the
+# owner signs only PAGE 1 (the issue lines + weft/sizing stock + the start of the empty-beam box). keep_pages=[1]
+# trims the fetched PDF to page 1 before stamping, and the preview shows the same. Page 1 has NO "Approved By" label,
+# so label is omitted and the stamp goes in the blank area under the weft table (alt = a fallback spot if that box is
+# not clear). Validate on the printed "GP No : <tno>". One row per document; key tt-tno-yyyymmdd as GP_YARN.
+[approvals.doctypes.YARN_ISSUE]
+report = "D:\\DOST_TEX\\WEAVING\\REPORTS\\YARN_TO_LOOMS.rep"
+params = ["P_TD", "DATE1", "P_TNO", "P_TT"]
+const_params = { P_LOGO = "D:\\DOST_TEX\\IMGS\\LOGO.JPG", P_UC = "01", P_YC = "13" }
+send_role = "accountant"
+category = "production"
+keep_pages = [1]
+stamp = { page = 0, page_w = 612, page_h = 792, x = 40, y = 290, box_w = 170, box_h = 52, alt = { x = 40, y = 110 } }
+list_sql = """
+SELECT tt || '-' || gatepass_no || '-' || strftime('%Y%m%d', move_date) AS erp_no,
+       ('GP No : ' || gatepass_no) AS expect, move_date AS erp_date, MAX(party_name) AS party,
+       strftime('%d%m%Y', move_date) AS P_TD, strftime('%d%m%Y', move_date) AS DATE1,
+       gatepass_no AS P_TNO, tt AS P_TT,
+       0 AS urgent,
+       'Yarn Issue (to Looms)' AS drive_folder, ('YI-' || gatepass_no) AS drive_code,
+       ('Yarn to looms ' || COALESCE(CAST(SUM(bags) AS TEXT), '0') || ' bags '
+        || COALESCE(CAST(CAST(ROUND(SUM(kg)) AS INTEGER) AS TEXT), '0') || ' kg') AS summary
+FROM yarn_movements
+WHERE tt = 'YARN_TO_LOOMS' AND gatepass_no IS NOT NULL
+GROUP BY tt, gatepass_no, move_date
+"""

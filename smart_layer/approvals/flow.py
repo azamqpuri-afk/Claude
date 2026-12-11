@@ -135,9 +135,10 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
     snap_json = engine.canon(snap, nd)
     erp_date = str(row.get("erp_date") or "")[:10]
 
-    # 1. the exact ERP print, read-only (whitelisted to this type's report + params)
+    # 1. the exact ERP print, read-only (whitelisted to this type's report + params); keep only the signed page(s)
     base = acfg.get("rwservlet_base") or ""
     pdf, _url = (fetch_fn or reports.fetch_for_doctype)(doctype_cfg, base, row)
+    pdf = sign.keep_pages(pdf, doctype_cfg.get("keep_pages"))
 
     # 2. stamp signature + QR
     if signature is None:

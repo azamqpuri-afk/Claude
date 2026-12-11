@@ -2266,6 +2266,41 @@ def test_v0250_approvals_glyph_boxes_blank_check():
     assert sg.box_clear(pos, (40, 95, 120, 20)) is False                  # box over the label -> not clear
 
 
+def test_v0250_approvals_keep_pages_alt_and_yarn_issue():
+    # 0.25: keep_pages trims a long ERP print to the signed page(s); the stamp uses an explicit alt box on a page with
+    # no "Approved By" label; the YARN_ISSUE doctype lists one row per doc and validates on "GP No : <tno>".
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    from pypdf import PdfReader
+    from smart_layer.approvals import engine as ap, sign as sg
+    b = BytesIO(); c = canvas.Canvas(b, pagesize=(612, 792))
+    for p in range(3):
+        c.drawString(72, 700, "page %d" % (p + 1)); c.showPage()
+    c.save()
+    one = sg.keep_pages(b.getvalue(), [1])
+    assert len(PdfReader(BytesIO(one)).pages) == 1                       # 3-page print trimmed to page 1
+    assert sg.keep_pages(b.getvalue(), None) == b.getvalue()             # no list = unchanged
+    assert len(PdfReader(BytesIO(sg.keep_pages(b.getvalue(), [9]))).pages) == 3   # bad page -> original kept
+
+    # alt placement: a glyph sits on the configured box, none on the alt -> 'alt'
+    stamp = {"x": 40, "y": 290, "box_w": 170, "box_h": 52, "alt": {"x": 40, "y": 110}}
+    box, how = sg.choose_placement(stamp, [("Z", 50, 300, 60, 310)], 612, 792)
+    assert how == "alt" and box[0] == 40.0 and box[1] == 110.0
+
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags, kg) "
+                "VALUES ('2026-12-08','1144','YARN_TO_LOOMS','Loom 5',8,360)")
+    con.commit()
+    yi = ap.run_list(con, m.approvals["YARN_ISSUE"])
+    assert len(yi) == 1
+    r = yi[0]
+    assert r["erp_no"] == "YARN_TO_LOOMS-1144-20261208" and r["expect"] == "GP No : 1144"
+    assert r["P_TT"] == "YARN_TO_LOOMS" and r["P_TNO"] == "1144" and r["P_TD"] == "08122026" and r["DATE1"] == "08122026"
+    assert r["drive_folder"] == "Yarn Issue (to Looms)" and r["drive_code"] == "YI-1144" and r["urgent"] == 0
+    assert m.approvals["YARN_ISSUE"].get("category") == "production"
+
+
 def test_v0250_approvals_stamp_pdf_end_to_end():
     # 0.25: a real stamp - the signature (near-white made transparent) + a QR of the approval payload overlaid on
     # the ERP print, page count preserved, ERP content untouched (overlay only).

@@ -189,7 +189,7 @@ class App:
 
     def approvals_pdf(self, doc_type, erp_no):
         """The exact ERP print for the owner-screen preview (read-only). Bytes, or None if unknown/unavailable."""
-        from ..approvals import flow, reports
+        from ..approvals import flow, reports, sign
         con = self._astore()
         try:
             dc = self._mapping().approvals.get(doc_type)
@@ -199,7 +199,7 @@ class App:
             if not row:
                 return None
             data, _ = reports.fetch_for_doctype(dc, self.cfg["approvals"].get("rwservlet_base") or "", row)
-            return data
+            return sign.keep_pages(data, dc.get("keep_pages"))   # preview shows the same page(s) that get signed
         except Exception as e:
             print(f"[approvals] pdf fetch failed: {type(e).__name__}: {e}"[:200], flush=True)
             return None

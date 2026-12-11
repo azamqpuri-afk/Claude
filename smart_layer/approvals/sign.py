@@ -74,17 +74,16 @@ def find_label(positions, label):
 
 def choose_placement(stamp, positions, page_w, page_h):
     """Decide where the stamp goes. Returns (box, how): box = (x, y, w, h) in page points, how = 'configured' |
-    'above_label' | 'nudged'. Tries the configured box; if text sits on it, moves just above the label; else nudges
-    up by the box height. Always kept inside the page."""
+    'above_label' | 'alt' | 'nudged'. Tries the configured box; if text sits on it, moves just above the type's label
+    (when it has one); else an explicit `alt` box from the registry (for a page with no label); else nudges up by the
+    box height. Always kept inside the page."""
     x = float(stamp.get("x", 0)); y = float(stamp.get("y", 0))
     w = float(stamp.get("box_w", 120)); h = float(stamp.get("box_h", 40))
     label = stamp.get("label")
     gap = 4.0
 
-    def clamp(bx, by):
-        bx = max(0.0, min(bx, page_w - w))
-        by = max(0.0, min(by, page_h - h))
-        return (bx, by, w, h)
+    def clamp(bx, by, bw=w, bh=h):
+        return (max(0.0, min(bx, page_w - bw)), max(0.0, min(by, page_h - bh)), bw, bh)
 
     box = clamp(x, y)
     if positions is None or box_clear(positions, box):
@@ -94,8 +93,35 @@ def choose_placement(stamp, positions, page_w, page_h):
         cand = clamp(lab[0], lab[1] + gap)                 # stamp sits ABOVE the label line
         if box_clear(positions, cand):
             return cand, "above_label"
-    cand = clamp(x, y + h + gap)                            # last resort: nudge up one box height
-    return cand, "nudged"
+    alt = stamp.get("alt")
+    if isinstance(alt, dict):                              # an explicit alternate spot (e.g. a page with no label)
+        cand = clamp(float(alt.get("x", x)), float(alt.get("y", y)),
+                     float(alt.get("box_w", w)), float(alt.get("box_h", h)))
+        if box_clear(positions, cand):
+            return cand, "alt"
+    return clamp(x, y + h + gap), "nudged"                 # last resort: nudge up one box height
+
+
+def keep_pages(pdf_bytes, pages):
+    """Return a PDF with only the given 1-based pages, in order (empty / None = unchanged). Used when the owner signs
+    only the first page(s) of a long ERP report (e.g. a 22-page yarn-issue print whose empty-beam list runs on). If no
+    listed page exists, the original is returned rather than an empty PDF."""
+    if not pages:
+        return pdf_bytes
+    from io import BytesIO
+    from pypdf import PdfReader, PdfWriter
+    reader = PdfReader(BytesIO(pdf_bytes))
+    writer = PdfWriter()
+    n = len(reader.pages)
+    for p in pages:
+        i = int(p) - 1
+        if 0 <= i < n:
+            writer.add_page(reader.pages[i])
+    if not len(writer.pages):
+        return pdf_bytes
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
 
 
 # ---- signature image prep (Pillow) -----------------------------------------------------------
