@@ -109,6 +109,7 @@ function docCard(t, d){
   h += ' ' + pill(d.state) + '</div>';
   h += '<div class="sum">' + esc(d.summary || "") + (d.erp_date ? "  -  " + esc(d.erp_date) : "") + '</div>';
   if (d.reason){ h += '<div class="sum">Reason: ' + esc(d.reason) + '</div>'; }
+  if (d.error){ h += '<div class="sum" style="color:var(--bad)">Last error (will retry): ' + esc(d.error) + '</div>'; }
   h += '<div class="row">' + buttons(t, d) + '</div></div>';
   return h;
 }

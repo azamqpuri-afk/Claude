@@ -2108,6 +2108,19 @@ def test_v0250_approvals_report_fetch_whitelisted_and_validated():
     d3, _ = rp.fetch_pdf("http://x", "R.rep", {}, expect_text="1144 GP No",
                          _get=lambda u, t: pdf, _text=lambda b: "338.31\n1144   GP No :  08-12-2026")
     assert d3 == pdf
+    # a busy report server (one timeout) is retried and then succeeds; a persistent failure raises
+    calls = {"n": 0}
+
+    def flaky(u, t):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TimeoutError("timed out")
+        return pdf
+    d4, _ = rp.fetch_pdf("http://x", "R.rep", {}, expect_text="622", retry_wait=0,
+                         _get=flaky, _text=lambda b: "622")
+    assert d4 == pdf and calls["n"] == 2
+    with pytest.raises(rp.ReportError):
+        rp.fetch_pdf("http://x", "R.rep", {}, retry_wait=0, _get=lambda u, t: (_ for _ in ()).throw(TimeoutError("busy")))
     dc = {"report": "R.rep", "params": ["P_TT", "P_TNO"], "const_params": {"P_UC": "01"}}
     row = {"erp_no": "622", "P_TT": "IGP_YARN", "P_TNO": "622"}
     d2, u2 = rp.fetch_for_doctype(dc, "http://x", row, _get=lambda u, t: pdf, _text=lambda b: "x 622 x")
@@ -2449,6 +2462,45 @@ def test_v0250_approvals_approve_path_and_change_detection():
     with pytest.raises(flow.ApprovalError):
         flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-622-20261202", "owner",
                      fetch_fn=lambda dc, b, row: (erp_pdf, "u"), drive_obj=d, signature=sig)
+
+
+def test_v0250_approvals_fetch_failure_keeps_tap_and_retries():
+    # 0.25 hardening: a report-fetch failure during finalize leaves the doc in 'pending_approve' with the error shown,
+    # and the next sweep retries it - the Approve tap is never lost and the doc is never wrongly marked approved.
+    from io import BytesIO
+    from datetime import datetime, timedelta
+    from reportlab.pdfgen import canvas
+    from PIL import Image
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) "
+                "VALUES ('2026-12-05','930','OGP_YARN','A',2)")
+    con.commit()
+    pb = BytesIO(); pc = canvas.Canvas(pb, pagesize=(612, 792)); pc.drawString(72, 700, "x"); pc.showPage(); pc.save()
+    sb = BytesIO(); Image.new("RGBA", (10, 10), (0, 0, 0, 255)).save(sb, "PNG")
+    d = _FakeDrive(); d.create_folder("ROOT", "OGP Yarn")
+    cfg = config.Config({"approvals": {"approved_folder_id": "ROOT", "file_prefix": "SL", "undo_seconds": 10},
+                         "notify": {}, "serve": {}}, ROOT)
+
+    ap.mark_final(con, "GP_YARN", "OGP_YARN-930-20261205", "2026-12-05", "acc", urgent=True)
+    flow.request_approve(con, cfg, m, "GP_YARN", "OGP_YARN-930-20261205", "owner")
+    con.execute("UPDATE approvals SET decided_at=? WHERE state='pending_approve'",
+                ((datetime.now() - timedelta(seconds=30)).isoformat(sep=" ", timespec="seconds"),)); con.commit()
+
+    def boom(dc, b, row):
+        raise RuntimeError("report fetch failed after 2 tries: TimeoutError")
+    res = flow.finalize_due(con, cfg, m, fetch_fn=boom, drive_obj=d, signature=sb.getvalue())
+    assert res and res[0][2] is False
+    cur = ap.current(con, "GP_YARN", "OGP_YARN-930-20261205")
+    assert cur["state"] == "pending_approve" and "TimeoutError" in (cur["error"] or "")   # stuck, error recorded
+    assert len(d.children(d.children("ROOT", folders_only=True)[0]["id"])) == 0           # nothing filed
+
+    res2 = flow.finalize_due(con, cfg, m, fetch_fn=lambda dc, b, row: (pb.getvalue(), "u"),
+                             drive_obj=d, signature=sb.getvalue())                         # server recovered -> retry works
+    assert res2 and res2[0][2] is True
+    cur2 = ap.current(con, "GP_YARN", "OGP_YARN-930-20261205")
+    assert cur2["state"] == "approved" and not cur2["error"]
 
 
 def test_v0250_approvals_board_roles_and_backfill():

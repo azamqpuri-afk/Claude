@@ -128,8 +128,8 @@ def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, p
     now = _now()
     with con:
         con.execute("UPDATE approvals SET state='approved', finalised=1, decided_by=?, decided_at=?, snapshot_hash=?, "
-                    "snapshot_json=?, pdf_drive_id=?, pdf_name=?, qr_payload=?, reason=NULL, updated_at=? WHERE id=?",
-                    (who, now, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, now, r["id"]))
+                    "snapshot_json=?, pdf_drive_id=?, pdf_name=?, qr_payload=?, reason=NULL, error=NULL, updated_at=? "
+                    "WHERE id=?", (who, now, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, now, r["id"]))
     return current(con, doc_type, erp_no)
 
 
@@ -157,6 +157,18 @@ def new_version(con, doc_type, erp_no, erp_date, who):
     return current(con, doc_type, erp_no)
 
 
+def set_error(con, doc_type, erp_no, message):
+    """Record (or clear with None) the last fetch/sign error on the current version, for the owner screen. The doc is
+    left in its waiting/approving state so the next finalize sweep retries it - a failed fetch never loses the tap."""
+    r = current(con, doc_type, erp_no)
+    if not r:
+        return None
+    with con:
+        con.execute("UPDATE approvals SET error=?, updated_at=? WHERE id=?",
+                    (str(message)[:300] if message else None, _now(), r["id"]))
+    return current(con, doc_type, erp_no)
+
+
 def start_approve(con, doc_type, erp_no, who):
     """Owner tapped Approve: enter the undo window (state 'pending_approve'). NOTHING irreversible happens yet - no
     Drive upload, no push, no record. finalize_due() runs the real approve after [approvals].undo_seconds; undo_approve()
@@ -166,8 +178,8 @@ def start_approve(con, doc_type, erp_no, who):
         return None
     now = _now()
     with con:
-        con.execute("UPDATE approvals SET state='pending_approve', decided_by=?, decided_at=?, reason=NULL, updated_at=? "
-                    "WHERE id=?", (who, now, now, r["id"]))
+        con.execute("UPDATE approvals SET state='pending_approve', decided_by=?, decided_at=?, reason=NULL, "
+                    "error=NULL, updated_at=? WHERE id=?", (who, now, now, r["id"]))
     return current(con, doc_type, erp_no)
 
 
@@ -254,7 +266,7 @@ def queue(con, acfg, doc_type, docs, doctype_cfg=None):
                     "urgent": bool(r["urgent"]) if r else urgent_default,
                     "pre_start": bool(start and erp_date and erp_date < start),
                     "signed_at": (r["decided_at"] if r else None), "pdf_name": (r["pdf_name"] if r else None),
-                    "reason": (r["reason"] if r else None), "live": live})
+                    "reason": (r["reason"] if r else None), "error": (r["error"] if r else None), "live": live})
     return out
 
 

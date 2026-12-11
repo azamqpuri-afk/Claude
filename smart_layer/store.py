@@ -230,8 +230,10 @@ def create(con):
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, doc_type TEXT, erp_no TEXT, erp_date TEXT, version INTEGER DEFAULT 1, "
                 " state TEXT, urgent INTEGER DEFAULT 0, sender TEXT, sent_at TEXT, decided_by TEXT, decided_at TEXT, reason TEXT, "
                 " snapshot_hash TEXT, snapshot_json TEXT, pdf_drive_id TEXT, pdf_name TEXT, qr_payload TEXT, "
-                " finalised INTEGER DEFAULT 0, reminded_at TEXT, created_at TEXT, updated_at TEXT, "
+                " finalised INTEGER DEFAULT 0, reminded_at TEXT, error TEXT, created_at TEXT, updated_at TEXT, "
                 " UNIQUE(doc_type, erp_no, version))")
+    if "error" not in [r[1] for r in con.execute("PRAGMA table_info(approvals)")]:   # migrate a pre-0.25.0 store
+        con.execute("ALTER TABLE approvals ADD COLUMN error TEXT")
     con.commit()
 
 

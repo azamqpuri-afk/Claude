@@ -46,13 +46,29 @@ def _extract_text(pdf_bytes):
         return ""
 
 
-def fetch_pdf(base, report, params=None, const_params=None, expect_text=None, timeout=30, _get=None, _text=None):
+def fetch_pdf(base, report, params=None, const_params=None, expect_text=None, timeout=90,
+              retries=1, retry_wait=5, _get=None, _text=None):
     """GET the report PDF and validate it. Returns (pdf_bytes, url). Raises ReportError on a non-PDF or when
-    expect_text (the doc number) is not found in the text, so a wrong/blank print never reaches the owner."""
+    expect_text (the doc number) is not found in the text, so a wrong/blank print never reaches the owner. The ERP
+    Reports server can be briefly busy, so a GET that errors or times out is retried `retries` time(s) after
+    retry_wait seconds before giving up."""
     if not base:
         raise ReportError("no rwservlet base URL configured")
     url = build_url(base, report, params, const_params)
-    data = (_get or _http_get)(url, timeout)
+    getter = _get or _http_get
+    import time
+    attempt = 0
+    while True:
+        try:
+            data = getter(url, timeout)
+            break
+        except Exception as exc:                       # timeout / connection error: the report server was busy
+            if attempt >= int(retries):
+                raise ReportError(f"report fetch failed after {attempt + 1} tr{'y' if attempt == 0 else 'ies'}: "
+                                  f"{type(exc).__name__}: {str(exc)[:100]}")
+            attempt += 1
+            if retry_wait:
+                time.sleep(float(retry_wait))
     if not data or data[:5] != b"%PDF-":
         raise ReportError("the report server did not return a PDF")
     if expect_text is not None and str(expect_text).strip():
@@ -64,7 +80,7 @@ def fetch_pdf(base, report, params=None, const_params=None, expect_text=None, ti
     return data, url
 
 
-def fetch_for_doctype(doctype_cfg, base, row, timeout=30, _get=None, _text=None):
+def fetch_for_doctype(doctype_cfg, base, row, timeout=90, retries=1, retry_wait=5, _get=None, _text=None):
     """Fetch the PDF for one listed doc using its type's registry: report path + ordered param names (pulled from the
     row's same-named columns) + constant params. expect_text defaults to the row's erp_no."""
     dc = doctype_cfg or {}
@@ -81,4 +97,4 @@ def fetch_for_doctype(doctype_cfg, base, row, timeout=30, _get=None, _text=None)
     # tt-tno but printed with just the tno).
     expect = row.get("expect") if row.get("expect") not in (None, "") else row.get("erp_no")
     return fetch_pdf(base, report, params, dc.get("const_params"), expect_text=expect,
-                     timeout=timeout, _get=_get, _text=_text)
+                     timeout=timeout, retries=retries, retry_wait=retry_wait, _get=_get, _text=_text)

@@ -137,7 +137,11 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
 
     # 1. the exact ERP print, read-only (whitelisted to this type's report + params); keep only the signed page(s)
     base = acfg.get("rwservlet_base") or ""
-    pdf, _url = (fetch_fn or reports.fetch_for_doctype)(doctype_cfg, base, row)
+    if fetch_fn:
+        pdf, _url = fetch_fn(doctype_cfg, base, row)
+    else:
+        pdf, _url = reports.fetch_for_doctype(doctype_cfg, base, row,
+                                              timeout=int(acfg.get("fetch_timeout", 90) or 90))
     pdf = sign.keep_pages(pdf, doctype_cfg.get("keep_pages"))
 
     # 2. stamp signature + QR
@@ -228,7 +232,9 @@ def finalize_due(con, cfg, mapping, **hooks):
             approve(con, cfg, mapping, doc_type, erp_no, who or "owner", **hooks)
             out.append((doc_type, erp_no, True, None))
         except Exception as exc:
-            out.append((doc_type, erp_no, False, str(exc)[:140]))
+            msg = str(exc)[:140]
+            engine.set_error(con, doc_type, erp_no, msg)   # show on the owner screen; the doc stays pending_approve,
+            out.append((doc_type, erp_no, False, msg))     # so the next finalize sweep retries it - the tap is never lost
     return out
 
 
