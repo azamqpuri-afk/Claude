@@ -92,7 +92,7 @@ jobs:
             --include-package=reportlab --include-package=anthropic --include-package=openpyxl `
             --include-package=pypdf --include-package=qrcode --include-package=PIL --include-package=pypdfium2 `
             --include-package=google.genai --include-package=google.oauth2 --include-package=google.auth `
-            --include-package=googleapiclient --include-module=google_auth_httplib2 `
+            --include-package=googleapiclient --include-package-data=googleapiclient --include-module=google_auth_httplib2 `
             --include-package=google_auth_oauthlib `
             app_main.py
 
@@ -105,7 +105,9 @@ jobs:
           findstr /C:"TABLE items" schema_out.txt > nul || (echo schema output looks wrong & type schema_out.txt & exit /b 1)
           build\app_main.dist\SmartLayer.exe check-ocr > ocr_out.txt 2>&1 || (echo OCR libs not bundled & type ocr_out.txt & exit /b 1)
           findstr /C:"OCR libraries OK" ocr_out.txt > nul || (echo OCR libs missing & type ocr_out.txt & exit /b 1)
-          echo Smoke test OK - exe starts, cp1252 pipe safe, and the Folding/Gate Google libs are bundled.
+          build\app_main.dist\SmartLayer.exe check-drive > drive_out.txt 2>&1 || (echo Drive service not bundled & type drive_out.txt & exit /b 1)
+          findstr /C:"Drive service OK" drive_out.txt > nul || (echo Drive discovery doc missing & type drive_out.txt & exit /b 1)
+          echo Smoke test OK - exe starts, cp1252 pipe safe, and the Folding/Gate/Approvals Google + Drive libs are bundled.
 
       - name: Build the installer with Inno Setup
         run: |

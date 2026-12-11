@@ -241,6 +241,6 @@ def service(cfg):
         return None, "google-api-python-client is not installed"
     try:
         creds = _credentials(cfg.path(cs) if hasattr(cfg, "path") else cs, cfg.path(tok) if hasattr(cfg, "path") else tok)
-        return Drive(build("drive", "v3", credentials=creds, cache_discovery=False)), None
+        return Drive(build("drive", "v3", credentials=creds, cache_discovery=False, static_discovery=True)), None
     except Exception as e:
         return None, f"owner Drive auth failed: {str(e)[:150]}"

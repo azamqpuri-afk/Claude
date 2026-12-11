@@ -41,7 +41,7 @@ def _service(cfg):
     try:
         creds = service_account.Credentials.from_service_account_file(
             cred, scopes=["https://www.googleapis.com/auth/drive.readonly"])
-        return build("drive", "v3", credentials=creds, cache_discovery=False), None
+        return build("drive", "v3", credentials=creds, cache_discovery=False, static_discovery=True), None
     except Exception as e:
         return None, f"Drive auth failed: {str(e)[:150]}"
 

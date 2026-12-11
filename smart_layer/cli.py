@@ -854,6 +854,7 @@ def main(argv=None):
     d.add_argument("--out")
     sub.add_parser("schema")
     sub.add_parser("check-ocr")                           # 0.24: verify the Folding/Gate Google libs are bundled
+    sub.add_parser("check-drive")                         # 0.25.1: verify the Drive service builds offline (discovery doc bundled)
     apr = sub.add_parser("autoprofile")
     apr.add_argument("--write-draft", metavar="PATH", help="write a draft mapping .toml (for an ERP with no known profile)")
     sub.add_parser("setup")
@@ -892,6 +893,15 @@ def main(argv=None):
             print("OCR libraries MISSING: " + "; ".join(missing))
             return 1
         print("OCR libraries OK: google.genai, google.oauth2, googleapiclient all import.")
+        return 0
+    if args.cmd == "check-drive":                        # 0.25.1: the Drive service must CONSTRUCT offline in the
+        try:                                             # frozen exe - build() needs the bundled discovery doc
+            from googleapiclient.discovery import build   # (googleapiclient/discovery_cache/documents/drive.v3.json).
+            build("drive", "v3", developerKey="dummy", static_discovery=True, cache_discovery=False)
+        except Exception as ex:                          # noqa: BLE001 - any failure means the doc is not bundled
+            print(f"Drive service FAILED to build offline: {type(ex).__name__}: {ex}")
+            return 1
+        print("Drive service OK: built drive v3 offline from the bundled discovery document.")
         return 0
     if args.cmd == "logtrim":                            # no config needed: logs exist before setup runs
         from .logs import trim_log
