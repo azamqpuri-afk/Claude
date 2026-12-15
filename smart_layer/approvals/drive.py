@@ -202,9 +202,11 @@ def owner_consent_flow(client_secrets_file, token_out, open_browser=False):
     from google_auth_oauthlib.flow import InstalledAppFlow
     from .. import secret
     flow = InstalledAppFlow.from_client_secrets_file(client_secrets_file, SCOPES)
-    creds = flow.run_local_server(port=0, open_browser=open_browser)
+    # access_type=offline + prompt=consent force Google to return a refresh token every time (even on a re-consent),
+    # so the sealed token can be used headless afterwards.
+    creds = flow.run_local_server(port=0, open_browser=open_browser, access_type="offline", prompt="consent")
     if not creds.refresh_token:
-        raise DriveError("no refresh token returned - revoke the app's access and re-consent with prompt=consent")
+        raise DriveError("no refresh token returned - revoke the app's access at myaccount.google.com and re-run consent")
     sealed = secret.seal_secret(creds.refresh_token)
     from pathlib import Path
     Path(token_out).parent.mkdir(parents=True, exist_ok=True)

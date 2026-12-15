@@ -585,6 +585,84 @@ def _unreadable_tables(cfg, tables):
     return unreadable
 
 
+def cmd_approvals_consent(cfg, args):
+    """0.25.2: the owner's ONE-TIME Google Drive consent, run interactively on this PC. Reads the owner's OAuth
+    client JSON ([approvals].owner_client_secrets), runs the loopback consent in the browser, seals the refresh token
+    to owner_token_file, then verifies by reading the Approved (or test) folder. No token is ever printed."""
+    from .approvals import drive as dv
+    a = cfg["approvals"]
+    cs = a.get("owner_client_secrets") or ""
+    if not cs:
+        print("No [approvals].owner_client_secrets set. Put the owner's Desktop-app OAuth client JSON there.")
+        return 1
+    cs_path = cfg.path(cs)
+    if not cs_path.exists():
+        print(f"OAuth client file not found: {cs_path}")
+        return 1
+    tok = cfg.path(a.get("owner_token_file") or "approvals_owner.token")
+    print("Opening the browser for the owner to sign in and allow Drive access ...")
+    try:
+        dv.owner_consent_flow(str(cs_path), str(tok), open_browser=True)
+    except Exception as e:
+        print(f"Consent failed: {type(e).__name__}: {str(e)[:200]}")
+        return 1
+    print(f"Refresh token sealed to {tok}.")
+    svc, err = dv.service(cfg)
+    if svc is None:
+        print(f"Token saved, but the Drive check failed: {err}")
+        return 1
+    root = a.get("test_folder_id") or a.get("approved_folder_id") or ""
+    which = "test_folder_id" if a.get("test_folder_id") else "approved_folder_id"
+    if not root:
+        print("Consent OK and token saved. (Set approved_folder_id / test_folder_id to verify the folder.)")
+        return 0
+    try:
+        name = svc.svc.files().get(fileId=root, fields="name", supportsAllDrives=True).execute().get("name")
+        subs = svc.children(root, folders_only=True)
+        print(f"Consent OK. Drive reachable: {which} '{name}' ({len(subs)} subfolders).")
+        return 0
+    except Exception as e:
+        print(f"Token saved, but could not read the {which} folder {root!r}: {type(e).__name__}: {str(e)[:200]}")
+        return 1
+
+
+def cmd_approvals_test(cfg, args):
+    """0.25.2: sign ONE document into test_folder_id end-to-end (fetch -> stamp -> Drive), for the live check. Refuses
+    unless test_folder_id is set, so the owner's real Approved tree is never touched."""
+    from .approvals import flow
+    a = cfg["approvals"]
+    if not a.get("test_folder_id"):
+        print("Refusing: set [approvals].test_folder_id first so the real Approved tree is untouched.")
+        return 1
+    mapping = erp.Mapping(cfg.path(cfg["erp"]["mapping"]))
+    dt, no = args.doc_type, args.erp_no
+    doctype_cfg = (getattr(mapping, "approvals", {}) or {}).get(dt)
+    if not doctype_cfg:
+        print(f"Unknown doc type {dt!r}. Known: {', '.join(sorted(getattr(mapping, 'approvals', {}) or {}))}")
+        return 1
+    con = store.open_store(cfg.path(cfg["store"]["path"]))
+    try:
+        row = flow.find_row(con, doctype_cfg, no)
+        if not row:
+            print(f"{dt} {no} is not in the current synced listing (sync first, or check the number).")
+            return 1
+        cur = flow.engine.current(con, dt, no)
+        if cur and cur["state"] == "approved":
+            print(f"Already signed: {cur['pdf_name']} in '{row.get('drive_folder')}'. Withdraw it to re-test.")
+            return 0
+        flow.engine.mark_final(con, dt, no, str(row.get("erp_date") or "")[:10], "consent-test",
+                               urgent=bool(row.get("urgent")))
+        try:
+            r = flow.approve(con, cfg, mapping, dt, no, "consent-test")
+        except Exception as e:
+            print(f"Approve failed: {type(e).__name__}: {str(e)[:200]}")
+            return 1
+        print(f"Signed into the TEST folder: '{r['pdf_name']}'  ->  '{row.get('drive_folder')}'  (drive id {r['pdf_drive_id']})")
+        return 0
+    finally:
+        con.close()
+
+
 def cmd_grants(cfg, args):
     """SQL for the mill's IT person: a read-only database user that can see only what the mapping reads."""
     import re
@@ -873,6 +951,10 @@ def main(argv=None):
     g.add_argument("--missing", action="store_true", help="print only GRANT lines for tables the ERP user cannot yet read")
     spw = sub.add_parser("set-password")
     spw.add_argument("--var", default="ERP_PASSWORD", help="the .env variable to set (default ERP_PASSWORD)")
+    sub.add_parser("approvals-consent")                   # 0.25.2: the owner's one-time Drive OAuth consent on this PC
+    at = sub.add_parser("approvals-test")                 # 0.25.2: sign one doc into test_folder_id (live check)
+    at.add_argument("doc_type")
+    at.add_argument("erp_no")
     args = p.parse_args(argv)
     args.config = _resolve_config(args.config)
     if args.cmd == "schema":
@@ -952,6 +1034,7 @@ def main(argv=None):
             "run-scheduled": cmd_run_scheduled, "folding": cmd_folding, "gate": cmd_gate,
             "status": cmd_status, "grants": cmd_grants, "licence": cmd_licence,
             "install-mapping": cmd_install_mapping,
+            "approvals-consent": cmd_approvals_consent, "approvals-test": cmd_approvals_test,
             "set-password": cmd_set_password}[args.cmd](cfg, args)
 
 

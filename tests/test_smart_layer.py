@@ -1688,6 +1688,29 @@ def test_demand_rule_a_uses_180_day_window(env):
             con.execute("DELETE FROM stock_balances WHERE item_code=?", (code,))
 
 
+def test_v0252_approvals_cli_guards(capsys):
+    # 0.25.2: the frozen exe can run the owner's consent and a test-sign via CLI subcommands. Check the guard paths
+    # (no browser / Drive needed): consent refuses with no client JSON; test-sign refuses unless test_folder_id is set.
+    from smart_layer import cli, config as _cfg
+    from types import SimpleNamespace
+    base = {"erp": {"mapping": str(ROOT / "mappings" / "dost_textiles_oracle.toml")},
+            "store": {"path": ":memory:"}}
+
+    rc = cli.cmd_approvals_consent(_cfg.Config({**base, "approvals": {}}, ROOT), SimpleNamespace())
+    out = capsys.readouterr().out.lower()
+    assert rc == 1 and "owner_client_secrets" in out                       # no client JSON -> clear refusal, no browser
+
+    rc = cli.cmd_approvals_test(_cfg.Config({**base, "approvals": {"approved_folder_id": "REAL"}}, ROOT),
+                                SimpleNamespace(doc_type="GP_YARN", erp_no="x"))
+    out = capsys.readouterr().out.lower()
+    assert rc == 1 and "test_folder_id" in out                             # refuses to touch the real tree
+
+    rc = cli.cmd_approvals_test(_cfg.Config({**base, "approvals": {"test_folder_id": "TEST"}}, ROOT),
+                                SimpleNamespace(doc_type="NOPE", erp_no="x"))
+    out = capsys.readouterr().out.lower()
+    assert rc == 1 and "unknown doc type" in out                           # unknown type named, known ones listed
+
+
 def test_grants_exclude_non_erp_sources(capsys):
     from smart_layer import cli, config as _cfg
     data = {"erp": {"mapping": str(ROOT / "mappings" / "dost_textiles_oracle.toml"), "driver": "oracle"}}
