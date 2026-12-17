@@ -4160,6 +4160,128 @@ def test_v0240_folding_migrate(tmp_path):
     assert len(log["rows"]) == 2 and any(p["rejected"] for p in log["rows"])
 
 
+def test_v0253_model_error_categories():
+    # a retired/404 model and a quota refusal are both "skip this model", not a genuine read failure.
+    from smart_layer.folding import ocr
+    assert ocr._err_category("429 RESOURCE_EXHAUSTED quota") == "quota"
+    assert ocr._err_category("404 models/gemini-2.5-flash-lite is no longer available to new users") == "model"
+    assert ocr._err_category("NOT_FOUND: unknown model") == "model"
+    assert ocr._err_category("connection reset by peer") == "network"
+
+
+def test_v0253_model_404_defers_then_retries(monkeypatch):
+    # every model 404s -> the photo is DEFERRED (not failed) and auto-retried on a later tick once the model works.
+    from smart_layer.folding import run, drive, ocr
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L05','LOOM-05')")
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) "
+                "VALUES ('2026-12-01','5','A',200,1,'Q90')")
+    con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at) VALUES ('p1','d1','new','2026-12-02 09:00:00')")
+    # tick 1: poll yields the photo, every model is retired (404)
+    monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {
+        "ok": True, "new": [{"hash": "p1", "drive_id": "d1", "filename": "f.jpg", "mime": "image/jpeg", "bytes": b"x"}]})
+    monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
+        "ok": False, "error": "404 model gone", "category": "model", "transient": True, "forms": []})
+    res = run.run(con, _fold_cfg(valid_looms=[5], retry_min_hours=0), date(2026, 12, 2))
+    assert res["deferred"] == 1 and res["failed"] == 0 and res["read"] == 0
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='p1'").fetchone()[0] == "deferred"
+
+    # tick 2: no new photos (hash already seen); the deferred photo is re-read, now the model works
+    monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {"ok": True, "new": []})
+    monkeypatch.setattr(run, "_photo_bytes", lambda con, cfg, h: b"x")
+    monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
+        "ok": True, "model": "gemini-3.8-flash", "forms": [{"loom_no": "5", "cut_date": "01-12-26",
+        "cut_time": "2:00 PM", "side": "", "quality": "Q90", "written_total": "200",
+        "pieces": [{"length": "120"}, {"length": "80"}]}]})
+    res2 = run.run(con, _fold_cfg(valid_looms=[5], retry_min_hours=0), date(2026, 12, 2))
+    assert res2["read"] == 1
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='p1'").fetchone()[0] == "read"
+    assert con.execute("SELECT COUNT(*) FROM folding_readings WHERE photo_hash='p1'").fetchone()[0] == 1
+
+
+def test_v0253_unreadable_form_fails_not_deferred(monkeypatch):
+    # a model ANSWERED but the form is unreadable -> genuine 'failed', never auto-retried.
+    from smart_layer.folding import run, drive, ocr
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at) VALUES ('p9','d9','new','2026-12-02 09:00:00')")
+    monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {
+        "ok": True, "new": [{"hash": "p9", "drive_id": "d9", "mime": "image/jpeg", "bytes": b"x"}]})
+    monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
+        "ok": False, "error": "model returned no usable JSON", "category": "unreadable", "transient": False, "forms": []})
+    res = run.run(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 2))
+    assert res["failed"] == 1 and res["deferred"] == 0
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='p9'").fetchone()[0] == "failed"
+    # a 'failed' photo is NOT in the deferred retry set
+    assert run._deferred_due(con, _fold_cfg()) == []
+
+
+def test_v0253_deferred_retry_throttle(monkeypatch):
+    # a just-deferred photo is not retried again within retry_min_hours, but is once its last attempt is old enough.
+    from smart_layer.folding import run
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at, last_attempt) "
+                "VALUES ('p1','d1','deferred','2026-12-01 10:00:00', ?)",
+                (_dt.now().isoformat(sep=" ", timespec="seconds"),))
+    assert run._deferred_due(con, _fold_cfg(retry_min_hours=1)) == []          # attempted just now -> throttled
+    con.execute("UPDATE folding_photos SET last_attempt='2026-01-01 00:00:00' WHERE hash='p1'")
+    due = run._deferred_due(con, _fold_cfg(retry_min_hours=1))
+    assert [r[0] for r in due] == ["p1"]                                       # old attempt -> due again
+
+
+def test_v0253_retry_failed_requeues(monkeypatch):
+    # `folding retry-failed [--since]` flips failed rows back to deferred so the next tick re-reads them.
+    from smart_layer.folding import run
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, drive_id, status, captured_at, reason) "
+                "VALUES ('old','d1','failed','2026-11-20T10:00:00Z','404 model gone')")
+    con.execute("INSERT INTO folding_photos (hash, drive_id, status, captured_at, reason) "
+                "VALUES ('new','d2','failed','2026-12-10T10:00:00Z','404 model gone')")
+    assert run.retry_failed(con, since="2026-12-01") == 1                      # only the Dec photo
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='new'").fetchone()[0] == "deferred"
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='old'").fetchone()[0] == "failed"
+    assert run.retry_failed(con) == 1                                          # no since -> the remaining one
+    assert con.execute("SELECT COUNT(*) FROM folding_photos WHERE status='deferred'").fetchone()[0] == 2
+
+
+def test_v0253_photo_health_and_defaults():
+    # photo_health reports deferred/failed counts + the last error; the shipped model defaults are current.
+    from smart_layer.folding import run
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, status, reason, last_attempt) VALUES ('a','deferred','404 gone','2026-12-15 09:00:00')")
+    con.execute("INSERT INTO folding_photos (hash, status, reason, last_attempt) VALUES ('b','failed','bad','2026-12-14 09:00:00')")
+    con.execute("INSERT INTO folding_photos (hash, status) VALUES ('c','read')")
+    h = run.photo_health(con)
+    assert h["deferred"] == 1 and h["failed"] == 1 and h["last_error"] == "404 gone"
+    assert config.DEFAULTS["folding"]["gemini_models"] == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert config.DEFAULTS["gate"]["gemini_models"] == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert "gemini-2.5" not in " ".join(config.DEFAULTS["folding"]["gemini_models"])
+
+
+def test_v0253_read_photo_real_404_is_transient(monkeypatch):
+    # end-to-end of the classifier inside read_photo: a 404 from the client marks the result transient (deferrable),
+    # and a working model on retry returns ok. Uses a fake genai client (no network, no google libs).
+    from smart_layer.folding import ocr
+    con = store.open_store(":memory:")
+    calls = {"n": 0}
+
+    class _FakeModels:
+        def generate_content(self, model, contents):
+            calls["n"] += 1
+            raise RuntimeError("404 NOT_FOUND models/%s is no longer available" % model)
+
+    class _FakeClient:
+        def __init__(self, api_key=None):
+            self.models = _FakeModels()
+
+    class _FakeGenai:
+        Client = _FakeClient
+
+    monkeypatch.setattr(ocr, "_client", lambda cfg: (_FakeGenai, "KEY"))
+    res = ocr.read_photo(con, _fold_cfg(gemini_models=["m1", "m2"], max_retries_per_model=2), b"x")
+    assert res["ok"] is False and res["transient"] is True and res["category"] == "model"
+    assert calls["n"] == 2                                                     # one call per model, not burning retries
+
+
 def test_v0240_folding_demo_pipeline():
     # fold_production maps from the demo ERP; the demo seeder populates readings; the views come back populated.
     import tempfile

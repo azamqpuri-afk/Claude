@@ -288,9 +288,22 @@ def _folding_line(con, cfg):
             return None
         c = folding.engine.summary(con, cfg).get("counts", {})
         total = sum(c.values())
-        if not total:
+        h = folding.run.photo_health(con)
+        health = ""
+        if h["deferred"] or h["failed"]:                 # surface read trouble so a dead model can't fail silently
+            bits = []
+            if h["deferred"]:
+                bits.append(f"{h['deferred']} waiting to retry")
+            if h["failed"]:
+                bits.append(f"{h['failed']} unreadable")
+            health = " · ⚠️ " + ", ".join(bits)
+            if h["last_error"]:
+                health += f" (last: {h['last_error'][:70]})"
+        if not total and not health:
             return None
-        return f"📒 Folding: {total} roll(s) · {c.get('accepted', 0)} OK · {c.get('problem', 0)} need you"
+        if not total:                                    # no rolls but reads are failing — still raise the alarm
+            return f"📒 Folding: no rolls read{health}"
+        return f"📒 Folding: {total} roll(s) · {c.get('accepted', 0)} OK · {c.get('problem', 0)} need you{health}"
     except Exception:
         return None
 

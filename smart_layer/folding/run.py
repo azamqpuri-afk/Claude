@@ -8,7 +8,7 @@ state (the Drive cursor, the daily read count, model cool-downs) lives in the st
 
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from . import drive, engine, ocr, parse
 
@@ -86,25 +86,91 @@ def run(con, cfg, as_of=None, max_reads=None):
     limit = max_reads if max_reads is not None else (cap - done if cap else None)
 
     pulled = drive.poll(con, cfg, download=True)
-    read_ok, read_fail, limited = 0, 0, False
+    read_ok, read_fail, deferred, limited = 0, 0, 0, False
+
+    def _read_one(h, data, mime):
+        """Read one photo's bytes and file it: read / deferred (retry later) / failed (genuinely unreadable)."""
+        nonlocal read_ok, read_fail, deferred
+        res = ocr.read_photo(con, cfg, data, mime)
+        if res.get("ok"):
+            _store_forms(con, h, res, base)
+            _mark_photo(con, h, "read", attempt=True)
+            read_ok += 1
+        elif res.get("transient"):                        # model retired / quota / network: keep it, retry next tick
+            _mark_photo(con, h, "deferred", res.get("error"), attempt=True)
+            deferred += 1
+        else:                                             # a model answered but the form is unreadable: genuine fail
+            _mark_photo(con, h, "failed", res.get("error"), attempt=True)
+            read_fail += 1
+
+    # 1) freshly pulled photos
     for ph in pulled.get("new", []):
-        if limit is not None and read_ok + read_fail >= limit:
+        if limit is not None and read_ok + read_fail + deferred >= limit:
             limited = True
             break
-        res = ocr.read_photo(con, cfg, ph["bytes"], ph.get("mime", "image/jpeg"))
-        if res.get("ok"):
-            _store_forms(con, ph["hash"], res, base)
-            _mark_photo(con, ph["hash"], "read")
-            read_ok += 1
-        else:
-            _mark_photo(con, ph["hash"], "failed", res.get("error"))
-            read_fail += 1
-    _bump_reads(con, key, done + read_ok + read_fail)
+        _read_one(ph["hash"], ph["bytes"], ph.get("mime", "image/jpeg"))
+
+    # 2) retry the deferred backlog (throttled to one attempt per photo per retry_min_hours)
+    if not limited:
+        for h, drive_id in _deferred_due(con, cfg):
+            if limit is not None and read_ok + read_fail + deferred >= limit:
+                limited = True
+                break
+            data = _photo_bytes(con, cfg, h)
+            if not data:
+                continue
+            _read_one(h, data, "image/jpeg")
+
+    _bump_reads(con, key, done + read_ok + read_fail + deferred)
 
     summary = engine.refresh(con, cfg, as_of)
     rereads = reread_failures(con, cfg, base, as_of) if read_ok else 0
     return {"ok": pulled.get("ok", True), "poll_error": pulled.get("error"), "read": read_ok, "failed": read_fail,
-            "rereads": rereads, "limited": limited, **summary}
+            "deferred": deferred, "rereads": rereads, "limited": limited, **summary}
+
+
+def _deferred_due(con, cfg):
+    """Deferred photos (missed for model/quota/network) whose last attempt is older than retry_min_hours — i.e. due
+    for another read. Returns (hash, drive_id) rows, oldest first. No give-up cap: a deferred photo is retried for as
+    long as its reason persists, but only once per retry_min_hours so a dead model can't burn the daily read budget."""
+    v = cfg["folding"].get("retry_min_hours", 1)
+    try:
+        hrs = float(v) if v not in (None, "") else 1.0   # 0 is valid (retry on the very next tick)
+    except (TypeError, ValueError):
+        hrs = 1.0
+    cutoff = (datetime.now() - timedelta(hours=hrs)).isoformat(sep=" ", timespec="seconds")
+    return con.execute("SELECT hash, drive_id FROM folding_photos WHERE status = 'deferred' "
+                       "AND (last_attempt IS NULL OR last_attempt <= ?) ORDER BY fetched_at", (cutoff,)).fetchall()
+
+
+def photo_health(con):
+    """A small health snapshot of the photo pipeline for the dashboard / morning line: how many photos sit in each
+    status, and the most recent model/read error. 'deferred' = waiting to be retried; 'failed' = genuinely unreadable."""
+    counts = {}
+    try:
+        for status, n in con.execute("SELECT status, COUNT(*) FROM folding_photos GROUP BY status"):
+            counts[status or "?"] = n
+        row = con.execute("SELECT reason FROM folding_photos WHERE status IN ('deferred', 'failed') "
+                          "AND reason IS NOT NULL AND reason != '' "
+                          "ORDER BY last_attempt DESC, fetched_at DESC LIMIT 1").fetchone()
+    except Exception:
+        row = None
+    return {"deferred": counts.get("deferred", 0), "failed": counts.get("failed", 0),
+            "last_error": (row[0] if row else None), "counts": counts}
+
+
+def retry_failed(con, since=None):
+    """Re-queue photos marked 'failed' back to 'deferred' so the next tick re-reads them (clears last_attempt so the
+    retry is immediate). `since` (ISO date) limits it to photos captured/fetched on or after that date. Returns the
+    number re-queued. Used by `folding retry-failed` to recover forms that failed under an old model config."""
+    sql = "UPDATE folding_photos SET status = 'deferred', last_attempt = NULL WHERE status = 'failed'"
+    params = []
+    if since:
+        sql += " AND COALESCE(substr(captured_at, 1, 10), substr(fetched_at, 1, 10)) >= ?"
+        params.append(str(since)[:10])
+    with con:
+        cur = con.execute(sql, params)
+    return cur.rowcount
 
 
 def reread_failures(con, cfg, base=16, as_of=None):
@@ -140,6 +206,10 @@ def _photo_bytes(con, cfg, h):
     return drive._download(svc, row[0]) if svc else b""
 
 
-def _mark_photo(con, h, status, reason=None):
+def _mark_photo(con, h, status, reason=None, attempt=False):
     with con:
-        con.execute("UPDATE folding_photos SET status = ?, reason = ? WHERE hash = ?", (status, reason, h))
+        if attempt:
+            con.execute("UPDATE folding_photos SET status = ?, reason = ?, last_attempt = ? WHERE hash = ?",
+                        (status, reason, datetime.now().isoformat(sep=" ", timespec="seconds"), h))
+        else:
+            con.execute("UPDATE folding_photos SET status = ?, reason = ? WHERE hash = ?", (status, reason, h))

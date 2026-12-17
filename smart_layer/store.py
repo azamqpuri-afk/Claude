@@ -177,7 +177,9 @@ def create(con):
     # forms (P.S / TK / R.S of a loom), so readings key on (photo hash, form index); a hash blocks the same photo twice.
     con.execute("CREATE TABLE IF NOT EXISTS folding_photos "
                 "(hash TEXT PRIMARY KEY, drive_id TEXT, filename TEXT, captured_at TEXT, fetched_at TEXT, "
-                " status TEXT, roll_id TEXT, reason TEXT)")
+                " status TEXT, roll_id TEXT, reason TEXT, last_attempt TEXT)")
+    if "last_attempt" not in [r[1] for r in con.execute("PRAGMA table_info(folding_photos)")]:   # migrate a pre-0.25.3 store
+        con.execute("ALTER TABLE folding_photos ADD COLUMN last_attempt TEXT")
     con.execute("CREATE TABLE IF NOT EXISTS folding_readings "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, photo_hash TEXT, form_ix INTEGER, model TEXT, read_at TEXT, "
                 " loom INTEGER, cut_date TEXT, cut_time TEXT, side TEXT, quality TEXT, last_cut_date TEXT, "

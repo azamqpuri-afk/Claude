@@ -59,9 +59,10 @@ DEFAULTS = {
         "credentials_file": "",                   # path to the Drive service-account JSON (Viewer); blank = module idle
         "start_date": "",                         # read forms from this date on (ISO); blank = all
         "gemini_key_env": "GEMINI_API_KEY",       # env var (from .env) holding the Gemini API key - never the key itself
-        "gemini_models": ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],   # tried best-first; a form is read once unless a check fails
-        "model_skip_hours": 6,                    # a model refused for quota is skipped for this long
+        "gemini_models": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],   # tried best-first; a form is read once unless a check fails
+        "model_skip_hours": 6,                    # a model refused for quota OR retired (404) is skipped for this long
         "max_retries_per_model": 2,               # OCR retries per model (with backoff) before the next model
+        "retry_min_hours": 1,                     # a 'deferred' photo (model/quota/network miss) is re-read at most once per this many hours
         "ocr_prompt": "",                         # the mill's OCR prompt (blank = the built-in generic one); {VALID} = valid_looms
         "valid_looms": [],                        # loom numbers that can appear on a form (reject OCR noise)
         "sides": ["P.S", "TK", "R.S"],            # the three sides of a roll a form can be for
@@ -87,7 +88,7 @@ DEFAULTS = {
         "credentials_file": "",                   # Drive service-account JSON (Viewer); blank = idle (may share folding's)
         "start_date": "",                         # read gate photos from this date on (ISO); blank = all
         "gemini_key_env": "GEMINI_API_KEY",       # env var holding the Gemini key
-        "gemini_models": ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+        "gemini_models": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
         "model_skip_hours": 6, "max_retries_per_model": 2,
         "ocr_prompt": "",                         # the gate-slip OCR prompt (blank = built-in generic)
         "window_min": 3,                          # photos from the gate within this many minutes = one gate pass

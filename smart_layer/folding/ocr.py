@@ -121,19 +121,43 @@ def _parse_json(text):
         return None
 
 
+QUOTA_WORDS = ("quota", "429", "resource_exhausted", "rate limit")
+# a model that has been retired / renamed / is not available to this key: skip it like a quota refusal (do not burn
+# retries on a dead model) and let the photo be retried later, once the models config is fixed.
+MODEL_GONE_WORDS = ("404", "not_found", "not found", "no longer available", "is not supported", "not available",
+                    "unknown model", "does not exist", "permission_denied", "403")
+
+
+def _err_category(msg):
+    low = (msg or "").lower()
+    if any(w in low for w in QUOTA_WORDS):
+        return "quota"
+    if any(w in low for w in MODEL_GONE_WORDS):
+        return "model"
+    return "network"
+
+
 def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
-    """Read one photo. Returns {"ok": True, "forms": [...], "model": m} or {"ok": False, "error": ...}. `hint` adds
-    the sum-failure re-read instruction. This is the only function that talks to Gemini."""
+    """Read one photo. Returns {"ok": True, "forms": [...], "model": m} or
+    {"ok": False, "error": ..., "category": ..., "transient": bool}. `hint` adds the sum-failure re-read instruction.
+
+    `transient` is True when the photo could NOT be read for an external reason only (every model under quota/retired
+    cool-down, a model 404, or a network error) and no model ever actually answered — such a photo is worth retrying
+    later. It is False when a model DID answer but the form was unreadable (no usable JSON): that is a genuine read
+    failure and must not be auto-retried forever. This is the only function that talks to Gemini."""
     genai, key = _client(cfg)
     if genai is None:
-        return {"ok": False, "error": key, "forms": []}
+        return {"ok": False, "error": key, "category": "config", "transient": False, "forms": []}
     prompt = prompt_for(cfg)
     if hint:
         prompt += SUM_HINT.format(hint=hint)
     retries = int(cfg["folding"].get("max_retries_per_model", 2) or 2)
     client = genai.Client(api_key=key)
-    last = "no model available (all under quota cool-down)"
-    for model in _models(cfg, con):
+    models = _models(cfg, con)
+    last = "no model available (all under quota / retired cool-down)"
+    category = "model"                                    # default when every model is already cooled down
+    responded = False                                     # did any model actually return content?
+    for model in models:
         for attempt in range(retries):
             try:
                 resp = client.models.generate_content(
@@ -144,12 +168,15 @@ def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
                 data = _parse_json(getattr(resp, "text", None))
                 if data and isinstance(data.get("forms"), list):
                     return {"ok": True, "forms": data["forms"], "model": model}
-                last = "model returned no usable JSON"
+                responded = True                          # the model answered; the form itself is unreadable
+                last, category = "model returned no usable JSON", "unreadable"
             except Exception as e:
                 msg = str(e)
                 last = msg[:200]
-                if any(w in msg.lower() for w in ("quota", "429", "resource_exhausted", "rate limit")):
-                    _skip_model(con, cfg, model)
-                    break                                 # next model
-                time.sleep(1.5 * (attempt + 1))           # transient: back off and retry the same model
-    return {"ok": False, "error": last, "forms": []}
+                category = _err_category(msg)
+                if category in ("quota", "model"):
+                    _skip_model(con, cfg, model)          # dead/throttled model: cool it down, go to the next one
+                    break
+                time.sleep(1.5 * (attempt + 1))           # network: back off and retry the same model
+    transient = (not responded) and category in ("quota", "model", "network")
+    return {"ok": False, "error": last, "category": category, "transient": transient, "forms": []}

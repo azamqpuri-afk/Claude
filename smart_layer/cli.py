@@ -187,6 +187,12 @@ def cmd_folding(cfg, args):
         from .folding import migrate
         print(migrate.import_piece_log(con, cfg, args.import_sheet))
         return 0
+    if getattr(args, "retry_failed", False):
+        n = folding.run.retry_failed(con, getattr(args, "since", None))
+        since = getattr(args, "since", None)
+        print(f"Re-queued {n} failed photo(s)" + (f" captured on/after {since}" if since else "")
+              + " as 'deferred'; the next folding tick will read them again.")
+        return 0
     if not folding.enabled(cfg):
         print("Folding is off. Set [folding] enabled = true (and drive_folder / credentials_file / the Gemini key).")
         return 0
@@ -919,6 +925,9 @@ def main(argv=None):
     fo = sub.add_parser("folding")                        # 0.24 Folding: run the pipeline / seed demo / import the sheet
     fo.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo readings")
     fo.add_argument("--import", dest="import_sheet", help="one-time import of the approved Piece Log (xlsx/csv export)")
+    fo.add_argument("--retry-failed", action="store_true", dest="retry_failed",
+                    help="re-queue photos marked 'failed' so the next tick reads them again (e.g. after a model change)")
+    fo.add_argument("--since", help="with --retry-failed: only photos captured on or after this date (YYYY-MM-DD)")
     ga = sub.add_parser("gate")                           # 0.24 Gate: run the pipeline / seed demo
     ga.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo gate reads")
     mg = sub.add_parser("morning")

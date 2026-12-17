@@ -1293,7 +1293,14 @@ function render(){
       ? tile("♻️ Gully book", num(D.gully.unaccounted_kg)+' <span class="cur">kg</span>', num(D.gully.rewound_kg)+" kg rewound · tap to open", (D.gully.unaccounted_kg>0?"accent":""), "", "gully")
       : "") +
     (D.folding
-      ? tile("📒 Folding", num(D.folding.need), "roll(s) need you · "+num(D.folding.rolls)+" today · tap to open", (D.folding.need>0?"accent":""), "", "folding")
+      ? tile("📒 Folding", num(D.folding.need),
+          "roll(s) need you · "+num(D.folding.rolls)+" today"
+            + ((D.folding.deferred||D.folding.failed)
+                ? " · ⚠️ "+num(D.folding.deferred||0)+" waiting to retry, "+num(D.folding.failed||0)+" unreadable"
+                  + (D.folding.last_error? ' ('+esc(String(D.folding.last_error).slice(0,70))+')' : '')
+                : "")
+            + " · tap to open",
+          ((D.folding.need>0||D.folding.deferred>0||D.folding.failed>0)?"accent":""), "", "folding")
       : "") +
     tile("🚚 Dispatched", num(k.dispatched_month)+' <span class="cur">m</span>', "this month · tap for the list", "", "", "dispatched") +
     tile("📜 Dispatch history", num(k.dispatched_avg_12m)+' <span class="cur">m/mo</span>', "last 12 months · tap for history", "", "", "dispatch-history");
