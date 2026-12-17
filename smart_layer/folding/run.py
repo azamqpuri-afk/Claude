@@ -42,12 +42,17 @@ def _bump_reads(con, key, n):
                     (key, str(n), str(n)))
 
 
-def _store_forms(con, photo_hash, result, base):
-    """Insert one folding_readings row per form the OCR returned for a photo. Returns the number stored."""
+def _store_forms(con, photo_hash, result, base, cfg=None):
+    """Insert one folding_readings row per form the OCR returned for a photo. Returns the number stored. Side labels
+    are normalised (T.K->TK, PS->P.S, ...); if a photo holds one form per configured side and exactly one side is
+    blank while the others are the remaining distinct sides, the blank one is inferred (a cheap fix for a model that
+    leaves a side marker empty, so the roll is not split by a missing side)."""
+    forms = result.get("forms") or []
+    sides = _fill_missing_sides([parse.norm_side(f.get("side")) for f in forms], cfg)
     with con:
         con.execute("DELETE FROM folding_readings WHERE photo_hash = ?", (photo_hash,))     # replace on a re-read
         n = 0
-        for ix, f in enumerate(result.get("forms") or []):
+        for ix, f in enumerate(forms):
             pieces = f.get("pieces") or []
             ft = parse.pieces_total(pieces, base)
             con.execute(
@@ -56,12 +61,35 @@ def _store_forms(con, photo_hash, result, base):
                 "folding_meters, forms_total_m, pieces_json, box_json, raw_json, ok) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
                 (photo_hash, ix, result.get("model"), datetime.now().isoformat(sep=" ", timespec="seconds"),
-                 _loom(f.get("loom_no")), _iso_date(f.get("cut_date")), f.get("cut_time"), parse.norm_side(f.get("side")),
+                 _loom(f.get("loom_no")), _iso_date(f.get("cut_date")), f.get("cut_time"), sides[ix],
                  f.get("quality"), _iso_date(f.get("last_cut_date")), f.get("last_cut_time"), f.get("written_total"),
                  f.get("written_fresh"), f.get("rejection"), f.get("lp_np"), _num(f.get("folding_meters")), ft,
                  json.dumps(pieces), json.dumps(f.get("box_2d")), json.dumps(f)[:4000]))
             n += 1
     return n
+
+
+def _fill_missing_sides(sides, cfg):
+    """Given the normalised side labels of the forms on one photo, infer a single blank one when the photo clearly
+    holds one form per configured side (e.g. P.S / TK / R.S of a loom) and only one marker was left empty. Returns the
+    possibly-filled list; unchanged when it is not an unambiguous single-blank case."""
+    cfg_sides = None
+    try:
+        if cfg is not None:
+            cfg_sides = [parse.norm_side(s) for s in (cfg["folding"].get("sides") or [])]
+    except Exception:
+        cfg_sides = None
+    cfg_sides = cfg_sides or ["P.S", "TK", "R.S"]
+    if len(sides) != len(cfg_sides):
+        return sides
+    blanks = [i for i, s in enumerate(sides) if not s]
+    known = [s for s in sides if s]
+    if len(blanks) == 1 and len(set(known)) == len(known):     # exactly one blank, the rest distinct
+        missing = [s for s in cfg_sides if s not in known]
+        if len(missing) == 1:
+            sides = list(sides)
+            sides[blanks[0]] = missing[0]
+    return sides
 
 
 def _loom(v):
@@ -105,13 +133,15 @@ def run(con, cfg, as_of=None, max_reads=None):
     pace = float(g.get("min_seconds_between_reads", 0) or 0)
     last_at = [0.0]
     deadline = (time.monotonic() + budget_s) if budget_s else None
+    margin = float(g.get("tick_start_margin_s", 60) or 0)   # don't START a read with less than this much budget left
 
     def _stop():
-        """True when this tick has hit its read cap or its time budget — time to stop cleanly and leave the rest."""
+        """True when this tick has hit its read cap, or is close enough to its time budget that it should not START
+        another read (so a call can't push the tick minutes past the budget). The first read always proceeds."""
         nonlocal limited
         if limit is not None and calls >= limit:
             limited = True
-        elif deadline is not None and time.monotonic() >= deadline:
+        elif deadline is not None and calls > 0 and (deadline - time.monotonic()) < margin:
             limited = True
         return limited
 
@@ -129,7 +159,7 @@ def run(con, cfg, as_of=None, max_reads=None):
         last_at[0] = time.monotonic()
         calls += 1                                         # a real Gemini request happened: it counts toward the cap
         if res.get("ok"):
-            _store_forms(con, h, res, base)
+            _store_forms(con, h, res, base, cfg)
             _mark_photo(con, h, "read", attempt=True)
             read_ok += 1
         elif res.get("transient"):                         # model retired / quota / rate / network / auth: retry later
@@ -231,6 +261,7 @@ def reread_failures(con, cfg, base=16, as_of=None, limit=None, deadline=None):
     pile of sum-check failures can't turn one tick into an hours-long run. Returns how many photos were re-read."""
     if limit is not None and limit <= 0:
         return 0
+    reread_models = cfg["folding"].get("reread_models") or None   # the stronger model(s) for a sum-check re-read
     bad = {}
     for rid, loom in con.execute("SELECT roll_id, loom FROM folding_rolls WHERE flags_json LIKE '%form_sum%'"):
         for (h,) in con.execute("SELECT DISTINCT photo_hash FROM folding_pieces WHERE roll_id = ?", (rid,)):
@@ -247,12 +278,13 @@ def reread_failures(con, cfg, base=16, as_of=None, limit=None, deadline=None):
         data = _photo_bytes(con, cfg, h)
         if not data:
             continue
-        res = ocr.read_photo(con, cfg, data, hint=f"a form on loom {loom} did not match its TOTAL box.")
+        res = ocr.read_photo(con, cfg, data, hint=f"a form on loom {loom} did not match its TOTAL box.",
+                             models=reread_models)
         if not res.get("called"):                          # no model available: stop re-reading, leave it for next tick
             break
         used += 1
         if res.get("ok"):
-            _store_forms(con, h, res, base)
+            _store_forms(con, h, res, base, cfg)
             done += 1
         _mark_photo(con, h, "reread")
     if done:

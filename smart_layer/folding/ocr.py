@@ -63,12 +63,14 @@ def prompt_for(cfg):
     return p.replace("{VALID}", valid)
 
 
-def _models(cfg, con):
-    """Models best-first, skipping any under a quota cool-down recorded in state."""
+def _models(cfg, con, override=None):
+    """Models best-first, skipping any under a quota / retired cool-down recorded in state. `override` (e.g. the
+    stronger reread_models) replaces the default gemini_models list when given and non-empty."""
     g = cfg["folding"]
+    want = override if override else (g.get("gemini_models") or [])
     skip = _skips(con)
     now = datetime.now()
-    return [m for m in (g.get("gemini_models") or []) if not (skip.get(m) and skip[m] > now)]
+    return [m for m in want if not (skip.get(m) and skip[m] > now)]
 
 
 def _skips(con):
@@ -181,27 +183,37 @@ def _err_category(msg):
 
 TRANSIENT_CATS = ("auth", "rate_limit", "quota", "model", "network", "cooldown")
 
-_NO_THINKING = set()                                      # models that rejected a thinking budget: stop sending one
+_NO_THINKING = set()                                      # models that rejected a thinking setting: stop sending one
 
 
 def _thinking_config(cfg, model):
-    """A GenerateContentConfig that caps (or disables, at 0) the model's thinking tokens for the OCR call — a thinking
-    model like gemini-3.8-flash otherwise spends tens of seconds 'thinking' on what is a plain transcription. Returns
-    None (plain call) when disabled, when the SDK is too old to express it, or when this model has already refused it."""
-    tb = cfg["folding"].get("thinking_budget", 0)
-    if tb in (None, "") or model in _NO_THINKING:
+    """A GenerateContentConfig that limits the model's 'thinking' for the OCR call — a thinking model otherwise spends
+    tens of seconds reasoning about a plain transcription. Gemini-3.x models take thinking_level ("low"); Gemini-2.5
+    models take a numeric thinking_budget. Returns None (plain call) when disabled, when the SDK can't express it, or
+    when this model has already refused it."""
+    g = cfg["folding"]
+    if model in _NO_THINKING:
         return None
+    m = str(model).lower()
     try:
         from google.genai import types                    # type: ignore
+        if "gemini-3" in m or m.startswith("gemini-3"):
+            level = (g.get("thinking_level") or "").strip()
+            if not level:
+                return None
+            return types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_level=level))
+        tb = g.get("thinking_budget", 0)                  # 2.5 and older: numeric budget
+        if tb in (None, ""):
+            return None
         return types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_budget=int(tb)))
     except Exception:
         return None
 
 
 def _generate(client, model, parts, cfg):
-    """One generate_content call, applying the thinking budget when set. If a model rejects the thinking config, retry
-    it once WITHOUT the config and remember not to send one to that model again — so a budget a model does not support
-    never turns into a read failure (worst case: that model reads at full, slower speed)."""
+    """One generate_content call, applying the thinking setting when set. If the model rejects the THINKING setting
+    specifically, retry once WITHOUT it and remember, so a setting a model doesn't support never turns into a read
+    failure (worst case: that model reads at full, slower speed). Any other error is raised for normal classification."""
     contents = [{"role": "user", "parts": parts}]
     gc = _thinking_config(cfg, model)
     if gc is None:
@@ -210,26 +222,44 @@ def _generate(client, model, parts, cfg):
         return client.models.generate_content(model=model, contents=contents, config=gc)
     except Exception as e:
         low = str(e).lower()
-        if any(w in low for w in ("thinking", "unknown field", "unexpected keyword", "generatecontentconfig",
-                                  "unsupported", "invalid_argument")):
-            _NO_THINKING.add(model)                        # this model won't take a thinking budget; drop it and retry
+        if "thinking" in low:                             # ONLY a thinking-setting rejection triggers the fallback
+            _NO_THINKING.add(model)                       # (a bad-file 400 must stay 'invalid', not disable thinking)
             return client.models.generate_content(model=model, contents=contents)
         raise
 
 
-def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
+def _call(client, model, parts, cfg, timeout_s):
+    """Run one _generate with a hard wall-clock timeout, so a single slow call can't blow the tick's time budget. On
+    timeout, raise an error that classifies as 'network' (move to the next model). The abandoned call may finish in
+    the background; that is acceptable for the few calls a bounded tick makes."""
+    import concurrent.futures
+    if not timeout_s or timeout_s <= 0:
+        return _generate(client, model, parts, cfg)
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        fut = ex.submit(_generate, client, model, parts, cfg)
+        try:
+            return fut.result(timeout=float(timeout_s))
+        except concurrent.futures.TimeoutError:
+            raise TimeoutError(f"Gemini call exceeded {timeout_s}s (timed out)")
+    finally:
+        ex.shutdown(wait=False)
+
+
+def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None, models=None):
     """Read one photo. Returns {"ok": True, "forms": [...], "model": m} or
-    {"ok": False, "error": ..., "category": ..., "transient": bool}. `hint` adds the sum-failure re-read instruction.
+    {"ok": False, "error": ..., "category": ..., "transient": bool}. `hint` adds the sum-failure re-read instruction;
+    `models` overrides the model list (e.g. the stronger reread_models for a sum-check re-read).
 
     `transient` is True when the photo could NOT be read for an external reason only (every model under quota/retired
-    cool-down, a model 404, or a network error) and no model ever actually answered — such a photo is worth retrying
-    later. It is False when a model DID answer but the form was unreadable (no usable JSON): that is a genuine read
-    failure and must not be auto-retried forever. This is the only function that talks to Gemini."""
+    cool-down, a model 404, a timeout, or a network error) and no model ever actually answered — such a photo is worth
+    retrying later. It is False when a model DID answer but the form was unreadable (no usable JSON): that is a genuine
+    read failure and must not be auto-retried forever. This is the only function that talks to Gemini."""
     genai, key = _client(cfg)
     if genai is None:
         return {"ok": False, "error": key, "category": "config", "transient": False, "called": False, "forms": []}
-    models = _models(cfg, con)
-    if not models:                                        # every model cooled down: make NO call (don't burn the cap)
+    use = _models(cfg, con, override=models)
+    if not use:                                           # every model cooled down: make NO call (don't burn the cap)
         return {"ok": False, "error": "no model available (all cooled down)", "category": "cooldown",
                 "transient": True, "called": False, "forms": []}
     prompt = prompt_for(cfg)
@@ -237,17 +267,18 @@ def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
         prompt += SUM_HINT.format(hint=hint)
     retries = int(cfg["folding"].get("max_retries_per_model", 2) or 2)
     rate_min = float(cfg["folding"].get("rate_limit_cooldown_min", 2) or 2)
+    timeout_s = float(cfg["folding"].get("call_timeout_s", 90) or 0)
     log_timing = bool(cfg["folding"].get("log_timing", False))
     client = genai.Client(api_key=key)
     parts = [{"text": prompt}, {"inline_data": {"mime_type": mime, "data": image_bytes}}]
     last, category, responded = "no usable reading", "unknown", False
     called, stop = False, False
-    for model in models:
+    for model in use:
         for attempt in range(retries):
             try:
                 called = True                             # an actual API request is being made (counts toward the cap)
                 t0 = time.monotonic()
-                resp = _generate(client, model, parts, cfg)
+                resp = _call(client, model, parts, cfg, timeout_s)
                 if log_timing:
                     print(f"[folding] {model} read {time.monotonic() - t0:.1f}s", flush=True)
                 data = _parse_json(getattr(resp, "text", None))

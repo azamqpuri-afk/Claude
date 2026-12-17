@@ -59,14 +59,19 @@ DEFAULTS = {
         "credentials_file": "",                   # path to the Drive service-account JSON (Viewer); blank = module idle
         "start_date": "",                         # read forms from this date on (ISO); blank = all
         "gemini_key_env": "GEMINI_API_KEY",       # env var (from .env) holding the Gemini API key - never the key itself
-        "gemini_models": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],   # tried best-first; a form is read once unless a check fails
+        "gemini_models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],   # tried best-first: lite is ~3s & as accurate on
+        #                                           totals; 3.8-flash (slower) is the stronger fallback and the re-read model
+        "reread_models": ["gemini-3.8-flash"],    # the stronger model(s) used for a sum-check re-read (blank = reuse gemini_models)
         "model_skip_hours": 6,                    # a model refused for daily quota OR retired (404) is skipped for this long
         "rate_limit_cooldown_min": 2,             # ... but a per-minute rate limit only cools the model for this many minutes
         "max_retries_per_model": 2,               # OCR retries per model (with backoff) before the next model
+        "call_timeout_s": 90,                     # abandon a single Gemini call after this long (counts as network -> next model)
         "min_seconds_between_reads": 4,           # pace Gemini calls at least this far apart (avoid a per-minute 429 burst)
         "max_reads_per_tick": 6,                  # read at most this many photos per tick (0 = no cap); the rest go next tick
         "tick_time_budget_s": 240,                # ... and stop a tick cleanly after this many seconds, so it never runs for hours
-        "thinking_budget": 0,                     # Gemini thinking tokens for the OCR call (0 = off, fastest); ignored by non-thinking models
+        "tick_start_margin_s": 60,                # ... and don't START a new read with less than this much budget left
+        "thinking_level": "low",                  # Gemini-3 thinking depth for OCR: "low" is fast + accurate ("minimal" is unsupported)
+        "thinking_budget": 0,                     # Gemini-2.5 thinking tokens (0 = off); 3.x models use thinking_level instead
         "log_timing": False,                      # log per-photo read seconds + model (diagnosing slow reads)
         "retry_min_hours": 1,                     # a 'deferred' photo (model/quota/network miss) is re-read at most once per this many hours
         "ocr_prompt": "",                         # the mill's OCR prompt (blank = the built-in generic one); {VALID} = valid_looms

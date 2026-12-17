@@ -4391,6 +4391,99 @@ def test_v0253_thinking_budget_fallback(monkeypatch):
     ocr._NO_THINKING.clear()
 
 
+def test_v0253_reread_uses_stronger_model(monkeypatch):
+    # finding 3b: the sum-check re-read is sent to reread_models (the stronger model), not the default lite-first list.
+    from smart_layer.folding import run, ocr
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, drive_id, status) VALUES ('h1','d1','read')")
+    con.execute("INSERT INTO folding_rolls (roll_id, loom, flags_json) VALUES ('r1', 5, '{\"flags\": [\"form_sum\"]}')")
+    con.execute("INSERT INTO folding_pieces (roll_id, photo_hash, loom) VALUES ('r1','h1',5)")
+    monkeypatch.setattr(run, "_photo_bytes", lambda con, cfg, h: b"x")
+    seen = {}
+    def _rp(con, cfg, b, mime="image/jpeg", hint=None, models=None):
+        seen["models"] = models
+        return {"ok": False, "error": "x", "category": "unreadable", "transient": False, "called": True, "forms": []}
+    monkeypatch.setattr(ocr, "read_photo", _rp)
+    run.reread_failures(con, _fold_cfg(reread_models=["gemini-3.8-flash"]), base=16)
+    assert seen["models"] == ["gemini-3.8-flash"]
+
+
+def test_v0253_fill_missing_side(monkeypatch):
+    # finding 3c: a photo with P.S / (blank) / R.S on a 3-side loom has the blank filled as TK; labels normalised.
+    from smart_layer.folding import run
+    con = store.open_store(":memory:")
+    result = {"model": "m", "forms": [
+        {"loom_no": "5", "side": "P.S", "pieces": []},
+        {"loom_no": "5", "side": "", "pieces": []},          # blank -> inferred TK
+        {"loom_no": "5", "side": "R.S", "pieces": []}]}
+    run._store_forms(con, "h1", result, 16, _fold_cfg())
+    sides = [r[0] for r in con.execute("SELECT side FROM folding_readings ORDER BY form_ix")]
+    assert sides == ["P.S", "TK", "R.S"]
+    # label normalisation: a raw "T.K" is stored as "TK"
+    con2 = store.open_store(":memory:")
+    run._store_forms(con2, "h2", {"model": "m", "forms": [{"loom_no": "7", "side": "T.K", "pieces": []}]}, 16, _fold_cfg())
+    assert con2.execute("SELECT side FROM folding_readings").fetchone()[0] == "TK"
+    # ambiguous (two blanks) is left alone, not guessed
+    con3 = store.open_store(":memory:")
+    run._store_forms(con3, "h3", {"model": "m", "forms": [
+        {"loom_no": "9", "side": "P.S", "pieces": []}, {"loom_no": "9", "side": "", "pieces": []},
+        {"loom_no": "9", "side": "", "pieces": []}]}, 16, _fold_cfg())
+    assert [r[0] for r in con3.execute("SELECT side FROM folding_readings ORDER BY form_ix")] == ["P.S", "", ""]
+
+
+def test_v0253_call_timeout_is_network(monkeypatch):
+    # finding 2: a call that exceeds call_timeout_s is abandoned and classified network (transient), not left to hang.
+    import time
+    from smart_layer.folding import ocr
+
+    class _Models:
+        def generate_content(self, model, contents, config=None):
+            time.sleep(5)                                    # longer than the tiny timeout below
+            class _R:
+                text = "{}"
+            return _R()
+
+    class _Client:
+        def __init__(self, api_key=None):
+            self.models = _Models()
+
+    class _G:
+        Client = _Client
+
+    monkeypatch.setattr(ocr, "_client", lambda cfg: (_G, "KEY"))
+    con = store.open_store(":memory:")
+    t0 = time.monotonic()
+    res = ocr.read_photo(con, _fold_cfg(gemini_models=["m1"], max_retries_per_model=1, call_timeout_s=0.2), b"x")
+    assert time.monotonic() - t0 < 3                         # did not wait the full 5s
+    assert res["ok"] is False and res["category"] == "network" and res["transient"] is True
+
+
+def test_v0253_thinking_level_for_gemini3(monkeypatch):
+    # finding 1: gemini-3.x gets thinking_level; gemini-2.5 gets a numeric thinking_budget.
+    from smart_layer.folding import ocr
+    import types as _pytypes
+    captured = {}
+
+    class _FakeTypes:
+        class ThinkingConfig:
+            def __init__(self, **kw):
+                captured.update(kw)
+        class GenerateContentConfig:
+            def __init__(self, thinking_config=None):
+                self.tc = thinking_config
+
+    fake_genai = _pytypes.ModuleType("google.genai")
+    fake_genai.types = _FakeTypes
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    ocr._NO_THINKING.clear()
+    captured.clear()
+    ocr._thinking_config(_fold_cfg(thinking_level="low"), "gemini-3.8-flash")
+    assert captured == {"thinking_level": "low"}
+    captured.clear()
+    ocr._thinking_config(_fold_cfg(thinking_budget=0), "gemini-2.5-flash")
+    assert captured == {"thinking_budget": 0}
+
+
 def test_v0253_photo_health_and_defaults():
     # photo_health reports deferred/failed counts + the last error; the shipped model defaults are current.
     from smart_layer.folding import run
@@ -4400,8 +4493,9 @@ def test_v0253_photo_health_and_defaults():
     con.execute("INSERT INTO folding_photos (hash, status) VALUES ('c','read')")
     h = run.photo_health(con)
     assert h["deferred"] == 1 and h["failed"] == 1 and h["last_error"] == "404 gone"
-    assert config.DEFAULTS["folding"]["gemini_models"] == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
-    assert config.DEFAULTS["gate"]["gemini_models"] == ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    assert config.DEFAULTS["folding"]["gemini_models"] == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]  # lite first (fast)
+    assert config.DEFAULTS["folding"]["reread_models"] == ["gemini-3.8-flash"]                           # stronger for re-reads
+    assert set(config.DEFAULTS["gate"]["gemini_models"]) == {"gemini-3.8-flash", "gemini-3.5-flash-lite"}
     assert "gemini-2.5" not in " ".join(config.DEFAULTS["folding"]["gemini_models"])
 
 
