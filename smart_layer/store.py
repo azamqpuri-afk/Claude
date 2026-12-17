@@ -22,11 +22,12 @@ from . import schema
 
 
 @contextlib.contextmanager
-def sync_lock(data_dir, stale_sec=1800):
+def sync_lock(data_dir, stale_sec=1800, name="sync.lock"):
     """A cross-process guard so a manual 'Sync now' (dashboard process) and the scheduled sync (a separate process)
-    never run at once. Yields True when the lock was taken (release on exit), False when another sync holds it. A
-    lock older than stale_sec is treated as abandoned (a crashed run) and reclaimed."""
-    lock = Path(data_dir) / "sync.lock"
+    never run at once. Yields True when the lock was taken (release on exit), False when another holder has it. A
+    lock older than stale_sec is treated as abandoned (a crashed run) and reclaimed. `name` picks the lock file, so
+    the slow Folding/Gate reads can take their OWN lock and never hold the ERP sync's lock (which would skip a sync)."""
+    lock = Path(data_dir) / name
     lock.parent.mkdir(parents=True, exist_ok=True)
     try:
         if lock.exists() and (time.time() - lock.stat().st_mtime) >= stale_sec:

@@ -181,6 +181,41 @@ def _err_category(msg):
 
 TRANSIENT_CATS = ("auth", "rate_limit", "quota", "model", "network", "cooldown")
 
+_NO_THINKING = set()                                      # models that rejected a thinking budget: stop sending one
+
+
+def _thinking_config(cfg, model):
+    """A GenerateContentConfig that caps (or disables, at 0) the model's thinking tokens for the OCR call — a thinking
+    model like gemini-3.8-flash otherwise spends tens of seconds 'thinking' on what is a plain transcription. Returns
+    None (plain call) when disabled, when the SDK is too old to express it, or when this model has already refused it."""
+    tb = cfg["folding"].get("thinking_budget", 0)
+    if tb in (None, "") or model in _NO_THINKING:
+        return None
+    try:
+        from google.genai import types                    # type: ignore
+        return types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_budget=int(tb)))
+    except Exception:
+        return None
+
+
+def _generate(client, model, parts, cfg):
+    """One generate_content call, applying the thinking budget when set. If a model rejects the thinking config, retry
+    it once WITHOUT the config and remember not to send one to that model again — so a budget a model does not support
+    never turns into a read failure (worst case: that model reads at full, slower speed)."""
+    contents = [{"role": "user", "parts": parts}]
+    gc = _thinking_config(cfg, model)
+    if gc is None:
+        return client.models.generate_content(model=model, contents=contents)
+    try:
+        return client.models.generate_content(model=model, contents=contents, config=gc)
+    except Exception as e:
+        low = str(e).lower()
+        if any(w in low for w in ("thinking", "unknown field", "unexpected keyword", "generatecontentconfig",
+                                  "unsupported", "invalid_argument")):
+            _NO_THINKING.add(model)                        # this model won't take a thinking budget; drop it and retry
+            return client.models.generate_content(model=model, contents=contents)
+        raise
+
 
 def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
     """Read one photo. Returns {"ok": True, "forms": [...], "model": m} or
@@ -202,18 +237,19 @@ def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
         prompt += SUM_HINT.format(hint=hint)
     retries = int(cfg["folding"].get("max_retries_per_model", 2) or 2)
     rate_min = float(cfg["folding"].get("rate_limit_cooldown_min", 2) or 2)
+    log_timing = bool(cfg["folding"].get("log_timing", False))
     client = genai.Client(api_key=key)
+    parts = [{"text": prompt}, {"inline_data": {"mime_type": mime, "data": image_bytes}}]
     last, category, responded = "no usable reading", "unknown", False
     called, stop = False, False
     for model in models:
         for attempt in range(retries):
             try:
                 called = True                             # an actual API request is being made (counts toward the cap)
-                resp = client.models.generate_content(
-                    model=model,
-                    contents=[{"role": "user", "parts": [
-                        {"text": prompt}, {"inline_data": {"mime_type": mime, "data": image_bytes}}]}],
-                )
+                t0 = time.monotonic()
+                resp = _generate(client, model, parts, cfg)
+                if log_timing:
+                    print(f"[folding] {model} read {time.monotonic() - t0:.1f}s", flush=True)
                 data = _parse_json(getattr(resp, "text", None))
                 if data and isinstance(data.get("forms"), list):
                     return {"ok": True, "forms": data["forms"], "model": model, "called": True}

@@ -4319,6 +4319,78 @@ def test_v0253_retry_failed_requeues(monkeypatch):
     assert run.photo_health(con)["last_error"] is None
 
 
+def test_v0253_per_tick_read_budget(monkeypatch):
+    # finding 1 (blocker): a tick reads at most max_reads_per_tick photos; the rest wait for the next tick.
+    from smart_layer.folding import run, drive, ocr
+    con = store.open_store(":memory:")
+    photos = [{"hash": f"p{i}", "drive_id": f"d{i}", "mime": "image/jpeg", "bytes": b"x"} for i in range(10)]
+    for ph in photos:
+        con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at) VALUES (?,?,'new','2026-12-02 09:00:00')",
+                    (ph["hash"], ph["drive_id"]))
+    monkeypatch.setattr(ocr, "available", lambda con, cfg: (True, None))
+    monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {"ok": True, "new": photos})
+    monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
+        "ok": False, "error": "x", "category": "unreadable", "transient": False, "called": True, "forms": []})
+    res = run.run(con, _fold_cfg(valid_looms=[5], max_reads_per_tick=3, min_seconds_between_reads=0), date(2026, 12, 2))
+    assert res["failed"] == 3 and res["limited"] is True                       # only 3 read this tick
+    key = "folding.reads." + date.today().isoformat()
+    assert con.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()[0] == "3"   # only 3 counted
+
+
+def test_v0253_tick_time_budget(monkeypatch):
+    # a slow read trips the wall-clock budget so one tick can never run for hours (and never holds a lock that long).
+    import time
+    from smart_layer.folding import run, drive, ocr
+    con = store.open_store(":memory:")
+    photos = [{"hash": f"t{i}", "drive_id": f"d{i}", "mime": "image/jpeg", "bytes": b"x"} for i in range(5)]
+    for ph in photos:
+        con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at) VALUES (?,?,'new','2026-12-02 09:00:00')",
+                    (ph["hash"], ph["drive_id"]))
+    monkeypatch.setattr(ocr, "available", lambda con, cfg: (True, None))
+    monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {"ok": True, "new": photos})
+
+    def _slow(con, cfg, b, mime="image/jpeg", hint=None):
+        time.sleep(0.05)
+        return {"ok": False, "error": "x", "category": "unreadable", "transient": False, "called": True, "forms": []}
+    monkeypatch.setattr(ocr, "read_photo", _slow)
+    res = run.run(con, _fold_cfg(valid_looms=[5], max_reads_per_tick=0, tick_time_budget_s=0.08,
+                                 min_seconds_between_reads=0), date(2026, 12, 2))
+    assert res["limited"] is True and res["failed"] < 5                        # stopped before all 5
+
+
+def test_v0253_thinking_budget_fallback(monkeypatch):
+    # a model that rejects a thinking budget is retried WITHOUT it (not failed), and remembered.
+    from smart_layer.folding import ocr
+    ocr._NO_THINKING.clear()
+    seen = {"with_config": 0, "plain": 0}
+
+    class _Models:
+        def generate_content(self, model, contents, config=None):
+            if config is not None:
+                seen["with_config"] += 1
+                raise RuntimeError("Unknown field for GenerateContentConfig: thinking_config")
+            seen["plain"] += 1
+            class _R:
+                text = '{"forms": [{"loom_no": "5", "pieces": []}]}'
+            return _R()
+
+    class _Client:
+        def __init__(self, api_key=None):
+            self.models = _Models()
+
+    class _G:
+        Client = _Client
+
+    # force _thinking_config to return a truthy object regardless of whether google.genai is installed
+    monkeypatch.setattr(ocr, "_thinking_config", lambda cfg, model: (object() if model not in ocr._NO_THINKING else None))
+    monkeypatch.setattr(ocr, "_client", lambda cfg: (_G, "KEY"))
+    con = store.open_store(":memory:")
+    res = ocr.read_photo(con, _fold_cfg(gemini_models=["m1"]), b"x")
+    assert res["ok"] is True                                                   # fell back to a plain call, read it
+    assert seen["with_config"] == 1 and seen["plain"] == 1 and "m1" in ocr._NO_THINKING
+    ocr._NO_THINKING.clear()
+
+
 def test_v0253_photo_health_and_defaults():
     # photo_health reports deferred/failed counts + the last error; the shipped model defaults are current.
     from smart_layer.folding import run

@@ -85,6 +85,10 @@ def run(con, cfg, as_of=None, max_reads=None):
     key, done = _reads_today(con)
     cap = int(g.get("daily_read_limit", 0) or 0)
     limit = max_reads if max_reads is not None else (cap - done if cap else None)
+    per_tick = int(g.get("max_reads_per_tick", 6) or 0)  # a per-tick ceiling so one tick never runs for hours
+    if per_tick:
+        limit = per_tick if limit is None else min(limit, per_tick)
+    budget_s = float(g.get("tick_time_budget_s", 240) or 0)   # ... and a wall-clock budget; 0 = no time limit
 
     # Nothing can be read right now (no key, library missing, or every model is cooled down): don't poll and don't
     # read, so a big deferred backlog can't burn the daily cap with zero API calls. Rebuild from what we already have.
@@ -100,6 +104,16 @@ def run(con, cfg, as_of=None, max_reads=None):
     read_ok, read_fail, deferred, calls, limited, no_model = 0, 0, 0, 0, False, False
     pace = float(g.get("min_seconds_between_reads", 0) or 0)
     last_at = [0.0]
+    deadline = (time.monotonic() + budget_s) if budget_s else None
+
+    def _stop():
+        """True when this tick has hit its read cap or its time budget — time to stop cleanly and leave the rest."""
+        nonlocal limited
+        if limit is not None and calls >= limit:
+            limited = True
+        elif deadline is not None and time.monotonic() >= deadline:
+            limited = True
+        return limited
 
     def _read_one(h, data, mime):
         """Read one photo's bytes and file it. Returns False (and files nothing) when NO API call could be made —
@@ -126,10 +140,9 @@ def run(con, cfg, as_of=None, max_reads=None):
             read_fail += 1
         return True
 
-    # 1) freshly pulled photos
+    # 1) freshly pulled photos (always first in order)
     for ph in pulled.get("new", []):
-        if limit is not None and calls >= limit:
-            limited = True
+        if _stop():
             break
         if not _read_one(ph["hash"], ph["bytes"], ph.get("mime", "image/jpeg")):
             no_model = True                                # models got cooled down mid-batch: stop, retry next tick
@@ -138,8 +151,7 @@ def run(con, cfg, as_of=None, max_reads=None):
     # 2) retry the deferred backlog + recover any earlier photo still stuck at 'new' (throttled per retry_min_hours)
     if not limited and not no_model:
         for h, drive_id in pending:
-            if limit is not None and calls >= limit:
-                limited = True
+            if _stop():
                 break
             data = _photo_bytes(con, cfg, h)
             if not data:
@@ -150,7 +162,11 @@ def run(con, cfg, as_of=None, max_reads=None):
     _bump_reads(con, key, done + calls)
 
     summary = engine.refresh(con, cfg, as_of)
-    rereads = reread_failures(con, cfg, base, as_of) if read_ok else 0
+    # re-read sum-check failures too, but only within whatever read budget this tick has left (they are Gemini calls)
+    rereads = 0
+    if read_ok and not _stop():
+        left = None if limit is None else max(0, limit - calls)
+        rereads = reread_failures(con, cfg, base, as_of, limit=left, deadline=deadline)
     return {"ok": pulled.get("ok", True), "poll_error": pulled.get("error"), "read": read_ok, "failed": read_fail,
             "deferred": deferred, "rereads": rereads, "limited": limited, **summary}
 
@@ -208,15 +224,23 @@ def retry_failed(con, since=None):
     return cur.rowcount
 
 
-def reread_failures(con, cfg, base=16, as_of=None):
+def reread_failures(con, cfg, base=16, as_of=None, limit=None, deadline=None):
     """Re-read (once) each photo whose roll failed its sum check, appending a hint. Marks the photo 'reread' so it is
-    never re-read in a loop. Returns how many photos were re-read."""
+    never re-read in a loop. `limit` caps how many re-reads this call may make (Gemini calls, shared with the tick's
+    read budget) and `deadline` (a time.monotonic value) stops it cleanly when the tick's time budget is spent — so a
+    pile of sum-check failures can't turn one tick into an hours-long run. Returns how many photos were re-read."""
+    if limit is not None and limit <= 0:
+        return 0
     bad = {}
     for rid, loom in con.execute("SELECT roll_id, loom FROM folding_rolls WHERE flags_json LIKE '%form_sum%'"):
         for (h,) in con.execute("SELECT DISTINCT photo_hash FROM folding_pieces WHERE roll_id = ?", (rid,)):
             bad[h] = loom
-    done = 0
+    done, used = 0, 0
     for h, loom in bad.items():
+        if limit is not None and used >= limit:
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         row = con.execute("SELECT status FROM folding_photos WHERE hash = ?", (h,)).fetchone()
         if not row or row[0] == "reread":
             continue
@@ -224,6 +248,9 @@ def reread_failures(con, cfg, base=16, as_of=None):
         if not data:
             continue
         res = ocr.read_photo(con, cfg, data, hint=f"a form on loom {loom} did not match its TOTAL box.")
+        if not res.get("called"):                          # no model available: stop re-reading, leave it for next tick
+            break
+        used += 1
         if res.get("ok"):
             _store_forms(con, h, res, base)
             done += 1

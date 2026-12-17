@@ -243,6 +243,10 @@ reuse_to = { default = "weft" }
 # retry_min_hours = 1                   # a photo missed only for model/quota/network is re-read at most once per this many hours
 # min_seconds_between_reads = 4         # pace Gemini calls this far apart (avoid a per-minute 429 when clearing a backlog)
 # rate_limit_cooldown_min = 2           # a per-minute 429 cools the model only this long (daily quota / retired = model_skip_hours)
+# max_reads_per_tick = 6                # read at most this many photos per tick; the rest go next tick (0 = no per-tick cap)
+# tick_time_budget_s = 240              # stop a tick cleanly after this many seconds, so a big backlog never runs for hours
+# thinking_budget = 0                   # Gemini thinking tokens for the OCR call (0 = off, fastest); non-thinking models ignore it
+# log_timing = false                    # log per-photo read seconds + model name (to diagnose slow reads)
 # valid_looms = [1,2,3,4,5,6,7,8,9]     # loom numbers that can appear on a form (reject OCR noise)
 # sides = ["P.S", "TK", "R.S"]          # the three sides of a roll; fraction_base = 16 for "198-4" (= 198 + 4/16 m)
 # estimate_missing_sides = true         # a cut on a multi-width loom always has every side, so a missing form is a

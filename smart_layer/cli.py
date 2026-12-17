@@ -130,7 +130,13 @@ def cmd_sync(cfg, args):
         if not got:
             print("A sync is already running (dashboard or another task) - skipping this one.")
             return 0
-        return _cmd_sync(cfg, args)
+        rc = _cmd_sync(cfg, args)
+    # Folding/Gate run AFTER the ERP sync lock is released (live sync only), each under its OWN lock, so a slow Gemini
+    # read can never hold the sync lock and make the next 5-minute ERP sync skip. The ERP data is already in by here.
+    if getattr(args, "live", False):
+        _folding_tick(cfg)
+        _gate_tick(cfg)
+    return rc
 
 
 def _folding_tick(cfg):
@@ -140,10 +146,16 @@ def _folding_tick(cfg):
         from . import folding
         if not folding.enabled(cfg):
             return
-        con = _store(cfg)
-        res = folding.run.run(con, cfg)
-        if res.get("read") or res.get("failed"):
-            print(f"Folding: read {res.get('read', 0)} form photo(s), {res.get('problem', 0)} roll(s) need review.")
+        data_dir = cfg.path(cfg["store"]["path"]).parent
+        with store.sync_lock(data_dir, name="folding.lock") as got:   # own lock: never holds the ERP sync lock
+            if not got:
+                print("Folding tick skipped: a previous folding tick is still running.")
+                return
+            con = _store(cfg)
+            res = folding.run.run(con, cfg)
+            if res.get("read") or res.get("failed") or res.get("deferred"):
+                print(f"Folding: read {res.get('read', 0)}, deferred {res.get('deferred', 0)}, "
+                      f"{res.get('problem', 0)} roll(s) need review.")
     except Exception as e:                                # folding problems never fail the sync
         print(f"Folding tick skipped: {str(e)[:120]}")
 
@@ -155,9 +167,14 @@ def _gate_tick(cfg):
         from . import gate
         if not gate.enabled(cfg):
             return
-        res = gate.run.run(_store(cfg), cfg)
-        if res.get("read") or res.get("failed"):
-            print(f"Gate: read {res.get('read', 0)} slip(s), {res.get('review', 0)} need review.")
+        data_dir = cfg.path(cfg["store"]["path"]).parent
+        with store.sync_lock(data_dir, name="gate.lock") as got:      # own lock: never holds the ERP sync lock
+            if not got:
+                print("Gate tick skipped: a previous gate tick is still running.")
+                return
+            res = gate.run.run(_store(cfg), cfg)
+            if res.get("read") or res.get("failed"):
+                print(f"Gate: read {res.get('read', 0)} slip(s), {res.get('review', 0)} need review.")
     except Exception as e:
         print(f"Gate tick skipped: {str(e)[:120]}")
 
@@ -224,9 +241,7 @@ def _cmd_sync(cfg, args):
                         _outbox.flush(st, cfg)
                 except Exception as _ex:
                     print(f"approvals reminder skipped: {type(_ex).__name__}: {_ex}"[:120])
-        _folding_tick(cfg)                               # 0.24 Folding: poll Drive + read new forms (no-op when off)
-        _gate_tick(cfg)                                  # 0.24 Gate: poll Drive + read new gate slips (no-op when off)
-        return _sync_exit(res)
+        return _sync_exit(res)                           # 0.25.3: Folding/Gate ticks run in cmd_sync AFTER this lock frees
     print(f"Syncing from {e.mapping.name} (last {cfg['sync']['history_days']} days; full history for yarn and fabric)")
     res = store.sync(_store(cfg), e, cfg["sync"]["history_days"], entities=args.entities,
                      full_history=cfg["sync"].get("full_history", store.FULL_HISTORY), short_history=short)

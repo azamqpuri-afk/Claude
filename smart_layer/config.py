@@ -64,6 +64,10 @@ DEFAULTS = {
         "rate_limit_cooldown_min": 2,             # ... but a per-minute rate limit only cools the model for this many minutes
         "max_retries_per_model": 2,               # OCR retries per model (with backoff) before the next model
         "min_seconds_between_reads": 4,           # pace Gemini calls at least this far apart (avoid a per-minute 429 burst)
+        "max_reads_per_tick": 6,                  # read at most this many photos per tick (0 = no cap); the rest go next tick
+        "tick_time_budget_s": 240,                # ... and stop a tick cleanly after this many seconds, so it never runs for hours
+        "thinking_budget": 0,                     # Gemini thinking tokens for the OCR call (0 = off, fastest); ignored by non-thinking models
+        "log_timing": False,                      # log per-photo read seconds + model (diagnosing slow reads)
         "retry_min_hours": 1,                     # a 'deferred' photo (model/quota/network miss) is re-read at most once per this many hours
         "ocr_prompt": "",                         # the mill's OCR prompt (blank = the built-in generic one); {VALID} = valid_looms
         "valid_looms": [],                        # loom numbers that can appear on a form (reject OCR noise)
