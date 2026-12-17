@@ -86,14 +86,36 @@ def _skips(con):
     return out
 
 
-def _skip_model(con, cfg, model):
-    hrs = float(cfg["folding"].get("model_skip_hours", 6) or 6)
+def _skip_model(con, cfg, model, hours=None):
+    """Cool a model down for `hours` (default model_skip_hours). A per-minute rate limit uses a short cool-down; a
+    daily quota or a retired model uses the long one, so a transient RPM cap doesn't sideline a model for 6 hours."""
+    if hours is None:
+        hours = float(cfg["folding"].get("model_skip_hours", 6) or 6)
     skips = _skips(con)
-    skips[model] = datetime.now() + timedelta(hours=hrs)
+    skips[model] = datetime.now() + timedelta(hours=float(hours))
     with con:
         con.execute("INSERT INTO state (key, value) VALUES ('folding.model_skips', ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     (json.dumps({m: d.isoformat() for m, d in skips.items()}),))
+
+
+def next_model_at(con):
+    """The earliest time a cooled-down model frees up again (None if nothing is cooled down)."""
+    skips = _skips(con)
+    return min(skips.values()) if skips else None
+
+
+def available(con, cfg):
+    """(True, None) when a read can be attempted now, else (False, reason). Lets run() skip polling and reading
+    entirely — rather than pulling photos it cannot read and burning the daily cap — when there is no key, the
+    library is missing, or every model is under a cool-down."""
+    genai, key = _client(cfg)
+    if genai is None:
+        return False, key                                 # "no Gemini API key ..." / "google-genai is not installed"
+    if not _models(cfg, con):
+        nxt = next_model_at(con)
+        return False, "no Gemini model available (all cooled down)" + (f", next at {nxt:%H:%M}" if nxt else "")
+    return True, None
 
 
 def _client(cfg):
@@ -121,20 +143,43 @@ def _parse_json(text):
         return None
 
 
-QUOTA_WORDS = ("quota", "429", "resource_exhausted", "rate limit")
-# a model that has been retired / renamed / is not available to this key: skip it like a quota refusal (do not burn
-# retries on a dead model) and let the photo be retried later, once the models config is fixed.
+# Error buckets, checked in this order (first hit wins). Each read failure is one of these — the category decides
+# whether the PHOTO is worth retrying later (transient) and, for a model error, how long to cool the model down.
+AUTH_WORDS = ("api key not valid", "api_key_invalid", "api_key_not_valid", "invalid api key", "unauthenticated",
+              "permission_denied", "permission denied", " 401", "401 ", "403")        # key/permission: transient, surfaced
+RATE_WORDS = ("per minute", "perminute", "requests per minute", "rpm", "retrydelay", "retry_delay",
+              "retry delay")                                                          # a per-minute cap: SHORT cool-down
+QUOTA_WORDS = ("resource_exhausted", "quota", "429", "rate limit", "too many requests")   # daily quota: LONG cool-down
+# a retired / renamed / unavailable model: skip it like a quota refusal (don't burn retries on a dead model), LONG cool-down
 MODEL_GONE_WORDS = ("404", "not_found", "not found", "no longer available", "is not supported", "not available",
-                    "unknown model", "does not exist", "permission_denied", "403")
+                    "unknown model", "does not exist", "model not found")
+# a bad request: a corrupt / unsupported file (a PDF or video dropped in the folder) — NO model will ever read it, so fail it
+INVALID_WORDS = ("invalid_argument", "invalid argument", "400", "unsupported", "failed_precondition",
+                 "cannot be decoded", "unable to process")
+NETWORK_WORDS = ("timeout", "timed out", "deadline_exceeded", "connection", "reset", "broken pipe", "500", "502",
+                 "503", "504", "unavailable", "temporarily", "econnreset", "socket", "eof occurred")
 
 
 def _err_category(msg):
+    """Classify a Gemini/transport error. Unknown errors are NOT treated as transient (so a never-seen error cannot be
+    retried hourly forever); only the explicit buckets below are retried."""
     low = (msg or "").lower()
+    if any(w in low for w in AUTH_WORDS):
+        return "auth"
+    if any(w in low for w in RATE_WORDS):
+        return "rate_limit"                               # per-minute cap -> short cool-down
     if any(w in low for w in QUOTA_WORDS):
-        return "quota"
+        return "quota"                                    # daily quota -> long cool-down
     if any(w in low for w in MODEL_GONE_WORDS):
         return "model"
-    return "network"
+    if any(w in low for w in INVALID_WORDS):
+        return "invalid"                                  # bad file -> genuine failure, do not retry
+    if any(w in low for w in NETWORK_WORDS):
+        return "network"
+    return "unknown"
+
+
+TRANSIENT_CATS = ("auth", "rate_limit", "quota", "model", "network", "cooldown")
 
 
 def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
@@ -147,19 +192,23 @@ def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
     failure and must not be auto-retried forever. This is the only function that talks to Gemini."""
     genai, key = _client(cfg)
     if genai is None:
-        return {"ok": False, "error": key, "category": "config", "transient": False, "forms": []}
+        return {"ok": False, "error": key, "category": "config", "transient": False, "called": False, "forms": []}
+    models = _models(cfg, con)
+    if not models:                                        # every model cooled down: make NO call (don't burn the cap)
+        return {"ok": False, "error": "no model available (all cooled down)", "category": "cooldown",
+                "transient": True, "called": False, "forms": []}
     prompt = prompt_for(cfg)
     if hint:
         prompt += SUM_HINT.format(hint=hint)
     retries = int(cfg["folding"].get("max_retries_per_model", 2) or 2)
+    rate_min = float(cfg["folding"].get("rate_limit_cooldown_min", 2) or 2)
     client = genai.Client(api_key=key)
-    models = _models(cfg, con)
-    last = "no model available (all under quota / retired cool-down)"
-    category = "model"                                    # default when every model is already cooled down
-    responded = False                                     # did any model actually return content?
+    last, category, responded = "no usable reading", "unknown", False
+    called, stop = False, False
     for model in models:
         for attempt in range(retries):
             try:
+                called = True                             # an actual API request is being made (counts toward the cap)
                 resp = client.models.generate_content(
                     model=model,
                     contents=[{"role": "user", "parts": [
@@ -167,16 +216,26 @@ def read_photo(con, cfg, image_bytes, mime="image/jpeg", hint=None):
                 )
                 data = _parse_json(getattr(resp, "text", None))
                 if data and isinstance(data.get("forms"), list):
-                    return {"ok": True, "forms": data["forms"], "model": model}
+                    return {"ok": True, "forms": data["forms"], "model": model, "called": True}
                 responded = True                          # the model answered; the form itself is unreadable
                 last, category = "model returned no usable JSON", "unreadable"
             except Exception as e:
                 msg = str(e)
                 last = msg[:200]
                 category = _err_category(msg)
-                if category in ("quota", "model"):
-                    _skip_model(con, cfg, model)          # dead/throttled model: cool it down, go to the next one
+                if category == "rate_limit":
+                    _skip_model(con, cfg, model, hours=rate_min / 60.0)   # per-minute cap: short cool-down
                     break
-                time.sleep(1.5 * (attempt + 1))           # network: back off and retry the same model
-    transient = (not responded) and category in ("quota", "model", "network")
-    return {"ok": False, "error": last, "category": category, "transient": transient, "forms": []}
+                if category in ("quota", "model"):
+                    _skip_model(con, cfg, model)          # daily quota / retired model: long cool-down, next model
+                    break
+                if category == "invalid":
+                    stop = True                           # a bad file: no other model will read it either
+                    break
+                if category == "auth":
+                    break                                 # key/permission problem: next model will fail the same way
+                time.sleep(1.5 * (attempt + 1))           # network / unknown: back off and retry the same model
+        if stop:
+            break
+    transient = (not responded) and category in TRANSIENT_CATS
+    return {"ok": False, "error": last, "category": category, "transient": transient, "called": called, "forms": []}

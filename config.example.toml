@@ -241,6 +241,8 @@ reuse_to = { default = "weft" }
 # a model refused for quota or retired (404) is skipped and the photo is retried automatically later:
 # gemini_models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 # retry_min_hours = 1                   # a photo missed only for model/quota/network is re-read at most once per this many hours
+# min_seconds_between_reads = 4         # pace Gemini calls this far apart (avoid a per-minute 429 when clearing a backlog)
+# rate_limit_cooldown_min = 2           # a per-minute 429 cools the model only this long (daily quota / retired = model_skip_hours)
 # valid_looms = [1,2,3,4,5,6,7,8,9]     # loom numbers that can appear on a form (reject OCR noise)
 # sides = ["P.S", "TK", "R.S"]          # the three sides of a roll; fraction_base = 16 for "198-4" (= 198 + 4/16 m)
 # estimate_missing_sides = true         # a cut on a multi-width loom always has every side, so a missing form is a

@@ -4135,12 +4135,13 @@ def test_v0240_folding_run_mocked(monkeypatch):
     con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L05','LOOM-05')")
     con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) "
                 "VALUES ('2026-12-01','5','A',200,1,'Q90')")
+    monkeypatch.setattr(ocr, "available", lambda con, cfg: (True, None))
     monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {
         "ok": True, "new": [{"hash": "p1", "drive_id": "d1", "filename": "f.jpg", "mime": "image/jpeg", "bytes": b"x"}]})
     monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
-        "ok": True, "model": "mock", "forms": [{"loom_no": "5", "cut_date": "01-12-26", "cut_time": "2:00 PM",
+        "ok": True, "model": "mock", "called": True, "forms": [{"loom_no": "5", "cut_date": "01-12-26", "cut_time": "2:00 PM",
         "side": "", "quality": "Q90", "written_total": "200", "pieces": [{"length": "120"}, {"length": "80"}]}]})
-    res = run.run(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 2))
+    res = run.run(con, _fold_cfg(valid_looms=[5], min_seconds_between_reads=0), date(2026, 12, 2))
     assert res["read"] == 1 and res["rolls"] == 1
     assert con.execute("SELECT COUNT(*) FROM folding_readings").fetchone()[0] == 1
     assert con.execute("SELECT status FROM folding_rolls").fetchone()[0] == "accepted"   # 200 forms = 200 ERP
@@ -4161,12 +4162,21 @@ def test_v0240_folding_migrate(tmp_path):
 
 
 def test_v0253_model_error_categories():
-    # a retired/404 model and a quota refusal are both "skip this model", not a genuine read failure.
+    # each error is bucketed so run() knows whether to retry the photo and how long to cool a model down.
     from smart_layer.folding import ocr
-    assert ocr._err_category("429 RESOURCE_EXHAUSTED quota") == "quota"
+    assert ocr._err_category("429 RESOURCE_EXHAUSTED quota PerDay") == "quota"
+    assert ocr._err_category("429 rate limit, retryDelay: 31s (per minute)") == "rate_limit"
     assert ocr._err_category("404 models/gemini-2.5-flash-lite is no longer available to new users") == "model"
     assert ocr._err_category("NOT_FOUND: unknown model") == "model"
+    assert ocr._err_category("400 INVALID_ARGUMENT: request contains an unsupported file") == "invalid"
+    assert ocr._err_category("API key not valid. Please pass a valid API key.") == "auth"
+    assert ocr._err_category("401 UNAUTHENTICATED") == "auth"
     assert ocr._err_category("connection reset by peer") == "network"
+    assert ocr._err_category("503 UNAVAILABLE") == "network"
+    assert ocr._err_category("something nobody has ever seen") == "unknown"
+    # only the explicit transient buckets are retried; a bad file or an unknown error is NOT
+    assert "invalid" not in ocr.TRANSIENT_CATS and "unknown" not in ocr.TRANSIENT_CATS
+    assert all(c in ocr.TRANSIENT_CATS for c in ("auth", "rate_limit", "quota", "model", "network"))
 
 
 def test_v0253_model_404_defers_then_retries(monkeypatch):
@@ -4177,12 +4187,14 @@ def test_v0253_model_404_defers_then_retries(monkeypatch):
     con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) "
                 "VALUES ('2026-12-01','5','A',200,1,'Q90')")
     con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at) VALUES ('p1','d1','new','2026-12-02 09:00:00')")
+    monkeypatch.setattr(ocr, "available", lambda con, cfg: (True, None))
+    cfg = _fold_cfg(valid_looms=[5], retry_min_hours=0, min_seconds_between_reads=0)
     # tick 1: poll yields the photo, every model is retired (404)
     monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {
         "ok": True, "new": [{"hash": "p1", "drive_id": "d1", "filename": "f.jpg", "mime": "image/jpeg", "bytes": b"x"}]})
     monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
-        "ok": False, "error": "404 model gone", "category": "model", "transient": True, "forms": []})
-    res = run.run(con, _fold_cfg(valid_looms=[5], retry_min_hours=0), date(2026, 12, 2))
+        "ok": False, "error": "404 model gone", "category": "model", "transient": True, "called": True, "forms": []})
+    res = run.run(con, cfg, date(2026, 12, 2))
     assert res["deferred"] == 1 and res["failed"] == 0 and res["read"] == 0
     assert con.execute("SELECT status FROM folding_photos WHERE hash='p1'").fetchone()[0] == "deferred"
 
@@ -4190,10 +4202,10 @@ def test_v0253_model_404_defers_then_retries(monkeypatch):
     monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {"ok": True, "new": []})
     monkeypatch.setattr(run, "_photo_bytes", lambda con, cfg, h: b"x")
     monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
-        "ok": True, "model": "gemini-3.8-flash", "forms": [{"loom_no": "5", "cut_date": "01-12-26",
+        "ok": True, "model": "gemini-3.8-flash", "called": True, "forms": [{"loom_no": "5", "cut_date": "01-12-26",
         "cut_time": "2:00 PM", "side": "", "quality": "Q90", "written_total": "200",
         "pieces": [{"length": "120"}, {"length": "80"}]}]})
-    res2 = run.run(con, _fold_cfg(valid_looms=[5], retry_min_hours=0), date(2026, 12, 2))
+    res2 = run.run(con, cfg, date(2026, 12, 2))
     assert res2["read"] == 1
     assert con.execute("SELECT status FROM folding_photos WHERE hash='p1'").fetchone()[0] == "read"
     assert con.execute("SELECT COUNT(*) FROM folding_readings WHERE photo_hash='p1'").fetchone()[0] == 1
@@ -4204,15 +4216,75 @@ def test_v0253_unreadable_form_fails_not_deferred(monkeypatch):
     from smart_layer.folding import run, drive, ocr
     con = store.open_store(":memory:")
     con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at) VALUES ('p9','d9','new','2026-12-02 09:00:00')")
+    monkeypatch.setattr(ocr, "available", lambda con, cfg: (True, None))
     monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: {
         "ok": True, "new": [{"hash": "p9", "drive_id": "d9", "mime": "image/jpeg", "bytes": b"x"}]})
     monkeypatch.setattr(ocr, "read_photo", lambda con, cfg, b, mime="image/jpeg", hint=None: {
-        "ok": False, "error": "model returned no usable JSON", "category": "unreadable", "transient": False, "forms": []})
-    res = run.run(con, _fold_cfg(valid_looms=[5]), date(2026, 12, 2))
+        "ok": False, "error": "model returned no usable JSON", "category": "unreadable", "transient": False,
+        "called": True, "forms": []})
+    res = run.run(con, _fold_cfg(valid_looms=[5], min_seconds_between_reads=0), date(2026, 12, 2))
     assert res["failed"] == 1 and res["deferred"] == 0
     assert con.execute("SELECT status FROM folding_photos WHERE hash='p9'").fetchone()[0] == "failed"
     # a 'failed' photo is NOT in the deferred retry set
     assert run._deferred_due(con, _fold_cfg()) == []
+
+
+def test_v0253_no_model_skips_without_burning_cap(monkeypatch):
+    # finding 1: when no model is available, run() does NOT poll/read/mark and does NOT spend the daily cap.
+    from smart_layer.folding import run, drive, ocr
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, drive_id, status, fetched_at, last_attempt) "
+                "VALUES ('d','d1','deferred','2026-12-01 09:00:00',NULL)")
+    polled = {"n": 0}
+    monkeypatch.setattr(drive, "poll", lambda con, cfg, download=True: polled.__setitem__("n", polled["n"] + 1) or {"ok": True, "new": []})
+    monkeypatch.setattr(ocr, "available", lambda con, cfg: (False, "no Gemini model available (all cooled down)"))
+    res = run.run(con, _fold_cfg(valid_looms=[5], daily_read_limit=100), date(2026, 12, 2))
+    assert res.get("skipped") and res["read"] == 0 and res["deferred"] == 0
+    assert polled["n"] == 0                                                     # never polled
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='d'").fetchone()[0] == "deferred"   # untouched
+    key = "folding.reads." + date.today().isoformat()
+    assert con.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone() is None   # cap not spent
+
+    # read_photo itself makes no call and reports called=False when every model is cooled down (key present)
+    con2 = store.open_store(":memory:")
+
+    class _G:                                                                  # a fake genai whose Client is never used
+        class Client:
+            def __init__(self, api_key=None):
+                raise AssertionError("must not construct a client when every model is cooled down")
+    monkeypatch.setattr(ocr, "_client", lambda cfg: (_G, "KEY"))
+    ocr._skip_model(con2, _fold_cfg(), "gemini-3.8-flash")
+    ocr._skip_model(con2, _fold_cfg(), "gemini-3.5-flash-lite")
+    r = ocr.read_photo(con2, _fold_cfg(gemini_models=["gemini-3.8-flash", "gemini-3.5-flash-lite"]), b"x")
+    assert r["called"] is False and r["category"] == "cooldown"
+
+
+def test_v0253_rate_limit_short_cooldown_vs_quota(monkeypatch):
+    # finding 3: a per-minute 429 cools the model for minutes; a daily quota / retired model for model_skip_hours.
+    from smart_layer.folding import ocr
+
+    def _raise(msg):
+        class _M:
+            def generate_content(self, model, contents):
+                raise RuntimeError(msg)
+        class _C:
+            def __init__(self, api_key=None):
+                self.models = _M()
+        class _G:
+            Client = _C
+        return _G
+
+    con = store.open_store(":memory:")
+    monkeypatch.setattr(ocr, "_client", lambda cfg: (_raise("429 rate limit exceeded, retryDelay 20s (per minute)"), "K"))
+    ocr.read_photo(con, _fold_cfg(gemini_models=["m1"], max_retries_per_model=1, rate_limit_cooldown_min=2), b"x")
+    skips = ocr._skips(con)
+    assert "m1" in skips and skips["m1"] <= _dt.now() + _td(minutes=5)         # SHORT cool-down (~2 min)
+
+    con2 = store.open_store(":memory:")
+    monkeypatch.setattr(ocr, "_client", lambda cfg: (_raise("429 RESOURCE_EXHAUSTED quota PerDay exceeded"), "K"))
+    ocr.read_photo(con2, _fold_cfg(gemini_models=["m1"], max_retries_per_model=1, model_skip_hours=6), b"x")
+    skips2 = ocr._skips(con2)
+    assert skips2["m1"] > _dt.now() + _td(hours=5)                              # LONG cool-down (~6 h)
 
 
 def test_v0253_deferred_retry_throttle(monkeypatch):
@@ -4239,8 +4311,12 @@ def test_v0253_retry_failed_requeues(monkeypatch):
     assert run.retry_failed(con, since="2026-12-01") == 1                      # only the Dec photo
     assert con.execute("SELECT status FROM folding_photos WHERE hash='new'").fetchone()[0] == "deferred"
     assert con.execute("SELECT status FROM folding_photos WHERE hash='old'").fetchone()[0] == "failed"
+    # finding 4: the stale "model gone" reason is cleared on re-queue so the dashboard doesn't keep showing it
+    assert con.execute("SELECT reason FROM folding_photos WHERE hash='new'").fetchone()[0] is None
     assert run.retry_failed(con) == 1                                          # no since -> the remaining one
     assert con.execute("SELECT COUNT(*) FROM folding_photos WHERE status='deferred'").fetchone()[0] == 2
+    # both re-queued, both stale reasons cleared -> health shows no stale error
+    assert run.photo_health(con)["last_error"] is None
 
 
 def test_v0253_photo_health_and_defaults():

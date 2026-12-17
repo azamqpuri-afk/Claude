@@ -60,8 +60,10 @@ DEFAULTS = {
         "start_date": "",                         # read forms from this date on (ISO); blank = all
         "gemini_key_env": "GEMINI_API_KEY",       # env var (from .env) holding the Gemini API key - never the key itself
         "gemini_models": ["gemini-3.8-flash", "gemini-3.5-flash-lite"],   # tried best-first; a form is read once unless a check fails
-        "model_skip_hours": 6,                    # a model refused for quota OR retired (404) is skipped for this long
+        "model_skip_hours": 6,                    # a model refused for daily quota OR retired (404) is skipped for this long
+        "rate_limit_cooldown_min": 2,             # ... but a per-minute rate limit only cools the model for this many minutes
         "max_retries_per_model": 2,               # OCR retries per model (with backoff) before the next model
+        "min_seconds_between_reads": 4,           # pace Gemini calls at least this far apart (avoid a per-minute 429 burst)
         "retry_min_hours": 1,                     # a 'deferred' photo (model/quota/network miss) is re-read at most once per this many hours
         "ocr_prompt": "",                         # the mill's OCR prompt (blank = the built-in generic one); {VALID} = valid_looms
         "valid_looms": [],                        # loom numbers that can appear on a form (reject OCR noise)

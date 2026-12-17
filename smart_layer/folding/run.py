@@ -8,6 +8,7 @@ state (the Drive cursor, the daily read count, model cool-downs) lives in the st
 
 import json
 import re
+import time
 from datetime import date, datetime, timedelta
 
 from . import drive, engine, ocr, parse
@@ -85,43 +86,68 @@ def run(con, cfg, as_of=None, max_reads=None):
     cap = int(g.get("daily_read_limit", 0) or 0)
     limit = max_reads if max_reads is not None else (cap - done if cap else None)
 
+    # Nothing can be read right now (no key, library missing, or every model is cooled down): don't poll and don't
+    # read, so a big deferred backlog can't burn the daily cap with zero API calls. Rebuild from what we already have.
+    ready, why = ocr.available(con, cfg)
+    if not ready:
+        summary = engine.refresh(con, cfg, as_of)
+        return {"ok": True, "read": 0, "failed": 0, "deferred": 0, "rereads": 0, "limited": False,
+                "skipped": why, **summary}
+
+    tick_start = datetime.now().isoformat(sep=" ", timespec="seconds")   # photos pulled this tick sort on/after this
     pulled = drive.poll(con, cfg, download=True)
-    read_ok, read_fail, deferred, limited = 0, 0, 0, False
+    pending = _deferred_due(con, cfg, tick_start)        # retry backlog as it stands NOW, before we read new photos
+    read_ok, read_fail, deferred, calls, limited, no_model = 0, 0, 0, 0, False, False
+    pace = float(g.get("min_seconds_between_reads", 0) or 0)
+    last_at = [0.0]
 
     def _read_one(h, data, mime):
-        """Read one photo's bytes and file it: read / deferred (retry later) / failed (genuinely unreadable)."""
-        nonlocal read_ok, read_fail, deferred
+        """Read one photo's bytes and file it. Returns False (and files nothing) when NO API call could be made —
+        every model is cooled down or unconfigured — so the caller stops this tick and the photo is read later."""
+        nonlocal read_ok, read_fail, deferred, calls
+        if pace > 0 and last_at[0]:                        # keep reads at least `pace` seconds apart (avoid an RPM 429)
+            wait = pace - (time.monotonic() - last_at[0])
+            if wait > 0:
+                time.sleep(wait)
         res = ocr.read_photo(con, cfg, data, mime)
+        if not res.get("called"):                          # cooldown / config: no request was sent — don't mark/count
+            return False
+        last_at[0] = time.monotonic()
+        calls += 1                                         # a real Gemini request happened: it counts toward the cap
         if res.get("ok"):
             _store_forms(con, h, res, base)
             _mark_photo(con, h, "read", attempt=True)
             read_ok += 1
-        elif res.get("transient"):                        # model retired / quota / network: keep it, retry next tick
+        elif res.get("transient"):                         # model retired / quota / rate / network / auth: retry later
             _mark_photo(con, h, "deferred", res.get("error"), attempt=True)
             deferred += 1
-        else:                                             # a model answered but the form is unreadable: genuine fail
+        else:                                              # model answered but unreadable, or a bad file: genuine fail
             _mark_photo(con, h, "failed", res.get("error"), attempt=True)
             read_fail += 1
+        return True
 
     # 1) freshly pulled photos
     for ph in pulled.get("new", []):
-        if limit is not None and read_ok + read_fail + deferred >= limit:
+        if limit is not None and calls >= limit:
             limited = True
             break
-        _read_one(ph["hash"], ph["bytes"], ph.get("mime", "image/jpeg"))
+        if not _read_one(ph["hash"], ph["bytes"], ph.get("mime", "image/jpeg")):
+            no_model = True                                # models got cooled down mid-batch: stop, retry next tick
+            break
 
-    # 2) retry the deferred backlog (throttled to one attempt per photo per retry_min_hours)
-    if not limited:
-        for h, drive_id in _deferred_due(con, cfg):
-            if limit is not None and read_ok + read_fail + deferred >= limit:
+    # 2) retry the deferred backlog + recover any earlier photo still stuck at 'new' (throttled per retry_min_hours)
+    if not limited and not no_model:
+        for h, drive_id in pending:
+            if limit is not None and calls >= limit:
                 limited = True
                 break
             data = _photo_bytes(con, cfg, h)
             if not data:
                 continue
-            _read_one(h, data, "image/jpeg")
+            if not _read_one(h, data, "image/jpeg"):
+                break
 
-    _bump_reads(con, key, done + read_ok + read_fail + deferred)
+    _bump_reads(con, key, done + calls)
 
     summary = engine.refresh(con, cfg, as_of)
     rereads = reread_failures(con, cfg, base, as_of) if read_ok else 0
@@ -129,18 +155,26 @@ def run(con, cfg, as_of=None, max_reads=None):
             "deferred": deferred, "rereads": rereads, "limited": limited, **summary}
 
 
-def _deferred_due(con, cfg):
-    """Deferred photos (missed for model/quota/network) whose last attempt is older than retry_min_hours — i.e. due
-    for another read. Returns (hash, drive_id) rows, oldest first. No give-up cap: a deferred photo is retried for as
-    long as its reason persists, but only once per retry_min_hours so a dead model can't burn the daily read budget."""
+def _deferred_due(con, cfg, tick_start=None):
+    """Photos due for a (re-)read, oldest first: every 'deferred' photo whose last attempt is older than
+    retry_min_hours, plus — when tick_start is given — any photo still stuck at 'new' from an EARLIER tick (fetched
+    before this tick), so a photo the poller recorded but never managed to read is not orphaned. No give-up cap: a
+    deferred photo is retried while its reason persists, but only once per retry_min_hours so a dead model can't burn
+    the daily read budget."""
     v = cfg["folding"].get("retry_min_hours", 1)
     try:
         hrs = float(v) if v not in (None, "") else 1.0   # 0 is valid (retry on the very next tick)
     except (TypeError, ValueError):
         hrs = 1.0
     cutoff = (datetime.now() - timedelta(hours=hrs)).isoformat(sep=" ", timespec="seconds")
-    return con.execute("SELECT hash, drive_id FROM folding_photos WHERE status = 'deferred' "
-                       "AND (last_attempt IS NULL OR last_attempt <= ?) ORDER BY fetched_at", (cutoff,)).fetchall()
+    sql = ("SELECT hash, drive_id FROM folding_photos WHERE "
+           "(status = 'deferred' AND (last_attempt IS NULL OR last_attempt <= ?))")
+    params = [cutoff]
+    if tick_start:
+        sql += " OR (status = 'new' AND fetched_at < ?)"
+        params.append(tick_start)
+    sql += " ORDER BY fetched_at"
+    return con.execute(sql, params).fetchall()
 
 
 def photo_health(con):
@@ -163,7 +197,8 @@ def retry_failed(con, since=None):
     """Re-queue photos marked 'failed' back to 'deferred' so the next tick re-reads them (clears last_attempt so the
     retry is immediate). `since` (ISO date) limits it to photos captured/fetched on or after that date. Returns the
     number re-queued. Used by `folding retry-failed` to recover forms that failed under an old model config."""
-    sql = "UPDATE folding_photos SET status = 'deferred', last_attempt = NULL WHERE status = 'failed'"
+    # clear the stale reason too, so the dashboard / morning line don't keep showing the old error until each is re-read
+    sql = "UPDATE folding_photos SET status = 'deferred', last_attempt = NULL, reason = NULL WHERE status = 'failed'"
     params = []
     if since:
         sql += " AND COALESCE(substr(captured_at, 1, 10), substr(fetched_at, 1, 10)) >= ?"
