@@ -4265,7 +4265,7 @@ def test_v0253_rate_limit_short_cooldown_vs_quota(monkeypatch):
 
     def _raise(msg):
         class _M:
-            def generate_content(self, model, contents):
+            def generate_content(self, model, contents, config=None):   # real client accepts config= (thinking)
                 raise RuntimeError(msg)
         class _C:
             def __init__(self, api_key=None):
@@ -4274,6 +4274,7 @@ def test_v0253_rate_limit_short_cooldown_vs_quota(monkeypatch):
             Client = _C
         return _G
 
+    monkeypatch.setattr(ocr, "_thinking_config", lambda cfg, model: None)       # this test is about error classification
     con = store.open_store(":memory:")
     monkeypatch.setattr(ocr, "_client", lambda cfg: (_raise("429 rate limit exceeded, retryDelay 20s (per minute)"), "K"))
     ocr.read_photo(con, _fold_cfg(gemini_models=["m1"], max_retries_per_model=1, rate_limit_cooldown_min=2), b"x")
@@ -4507,7 +4508,7 @@ def test_v0253_read_photo_real_404_is_transient(monkeypatch):
     calls = {"n": 0}
 
     class _FakeModels:
-        def generate_content(self, model, contents):
+        def generate_content(self, model, contents, config=None):       # real client accepts config= (thinking)
             calls["n"] += 1
             raise RuntimeError("404 NOT_FOUND models/%s is no longer available" % model)
 
@@ -4518,6 +4519,7 @@ def test_v0253_read_photo_real_404_is_transient(monkeypatch):
     class _FakeGenai:
         Client = _FakeClient
 
+    monkeypatch.setattr(ocr, "_thinking_config", lambda cfg, model: None)       # this test is about error classification
     monkeypatch.setattr(ocr, "_client", lambda cfg: (_FakeGenai, "KEY"))
     res = ocr.read_photo(con, _fold_cfg(gemini_models=["m1", "m2"], max_retries_per_model=2), b"x")
     assert res["ok"] is False and res["transient"] is True and res["category"] == "model"
