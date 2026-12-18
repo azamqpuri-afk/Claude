@@ -58,6 +58,28 @@ def _verify_html(data, too_many=False):
              "</style></head><body><div class=card>") + inner +
             "<p class=foot>Document approval status - verified by Smart Layer.</p></div></body></html>").encode("utf-8")
 
+def _render_thumb(pdf_bytes, max_w=240):
+    """Render page 1 of a PDF to a small PNG (pypdfium2, already a dependency). None if it can't be rendered."""
+    if not pdf_bytes:
+        return None
+    try:
+        import io
+        import pypdfium2 as pdfium       # type: ignore
+        doc = pdfium.PdfDocument(pdf_bytes)
+        try:
+            page = doc[0]
+            w = page.get_width() or 612
+            pil = page.render(scale=max(0.2, min(1.5, max_w / float(w)))).to_pil().convert("RGB")
+        finally:
+            doc.close()
+        buf = io.BytesIO()
+        pil.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[approvals] thumbnail render failed: {type(e).__name__}: {e}"[:160], flush=True)
+        return None
+
+
 def _login_html(company="Smart Layer", error=False):
     import html
     err = '<p class="err">Wrong name or password.</p>' if error else ""
@@ -207,12 +229,16 @@ class App:
         finally:
             con.close()
 
-    def approvals_approve(self, doc_type, erp_no, who):
-        """Enter the undo window now; the real approve runs after undo_seconds via a server-side delayed job."""
-        from ..approvals import flow
+    def approvals_approve(self, doc_type, erp_no, who, note=""):
+        """Enter the undo window now; the real approve runs after undo_seconds via a server-side delayed job. An
+        optional note is kept in the document's comment thread (NOT printed on the PDF)."""
+        from ..approvals import engine, flow
         con = self._astore()
         try:
             flow.request_approve(con, self.cfg, self._mapping(), doc_type, erp_no, who)
+            if str(note or "").strip():
+                engine.add_comment(con, doc_type, erp_no, who, "full", "note", note,
+                                   version=(engine.current(con, doc_type, erp_no) or {}).get("version"))
         except flow.ApprovalError as e:
             return {"ok": False, "error": str(e)}
         finally:
@@ -260,14 +286,47 @@ class App:
         finally:
             con.close()
 
-    def approvals_sendback(self, doc_type, erp_no, reason, who):
-        from ..approvals import engine
-        if not str(reason or "").strip():
-            return {"ok": False, "error": "a reason is required to send back"}
+    def approvals_sendback(self, doc_type, erp_no, reason, who, kind="correction"):
+        from ..approvals import flow
         con = self._astore()
         try:
-            r = engine.send_back(con, doc_type, erp_no, str(reason)[:500], who)
+            r = flow.sendback(con, self.cfg, self._mapping(), doc_type, erp_no, str(reason)[:500], who, kind=kind)
             return {"ok": bool(r), "state": (r or {}).get("state")}
+        except flow.ApprovalError as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            con.close()
+
+    def approvals_comment(self, doc_type, erp_no, who, role, text):
+        """Add a comment to a document's permanent thread (owner any doc; sender only its own types - checked in flow)."""
+        from ..approvals import flow
+        con = self._astore()
+        try:
+            return flow.comment(con, self.cfg, self._mapping(), doc_type, erp_no, who, role, text)
+        except flow.ApprovalError as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            con.close()
+
+    def approvals_thread(self, doc_type, erp_no, role):
+        """The full comment thread for one document. The owner may read any; a sender only its own doc types."""
+        from ..approvals import engine, flow
+        con = self._astore()
+        try:
+            dc = self._mapping().approvals.get(doc_type)
+            if not dc:
+                return {"ok": False, "error": "unknown doc type"}
+            if role not in ("full", "owner") and not engine.can_send(dc, role):
+                return {"ok": False, "error": "not your document"}
+            return {"ok": True, "thread": engine.comments(con, doc_type, erp_no)}
+        finally:
+            con.close()
+
+    def approvals_overview(self, role):
+        from ..approvals import flow
+        con = self._astore()
+        try:
+            return flow.overview(con, self.cfg, self._mapping(), role)
         finally:
             con.close()
 
@@ -289,6 +348,52 @@ class App:
             return None
         finally:
             con.close()
+
+    def approvals_thumb(self, doc_type, erp_no, role):
+        """A small PNG of page 1 of the ERP print, for the card (rendered with pypdfium2, cached per doc). Role-checked:
+        the owner any type, a sender only its own doc types. None when unavailable."""
+        from ..approvals import engine
+        dc = self._mapping().approvals.get(doc_type)
+        if not dc or (role not in ("full", "owner") and not engine.can_send(dc, role)):
+            return None
+        key = f"{doc_type}:{erp_no}"
+        with self.lock:
+            hit = getattr(self, "_thumb_cache", {}).get(key)
+        if hit is not None:
+            return hit
+        pdf = self.approvals_pdf(doc_type, erp_no)
+        png = _render_thumb(pdf) if pdf else None
+        if png is not None:
+            with self.lock:
+                if not hasattr(self, "_thumb_cache"):
+                    self._thumb_cache = {}
+                if len(self._thumb_cache) > 200:
+                    self._thumb_cache.clear()
+                self._thumb_cache[key] = png
+        return png
+
+    def approvals_signed_view(self, doc_type, erp_no, role):
+        """The SIGNED PDF (what went to Approved/), read-only, for the owner or a sender of this doc type. Returns bytes
+        or None. The accountant already has Drive Viewer on Approved/*, so this just mirrors it inside the portal."""
+        from ..approvals import engine
+        dc = self._mapping().approvals.get(doc_type)
+        if not dc or (role not in ("full", "owner") and not engine.can_send(dc, role)):
+            return None
+        con = self._astore()
+        try:
+            r = engine.current(con, doc_type, erp_no)
+            fid = r.get("pdf_drive_id") if r else None
+        finally:
+            con.close()
+        if not fid:
+            return None
+        try:
+            from ..approvals import drive as adrive
+            dv, _err = adrive.service(self.cfg)
+            return dv.download(fid) if dv else None
+        except Exception as e:
+            print(f"[approvals] signed view failed: {type(e).__name__}: {e}"[:200], flush=True)
+            return None
 
     def approvals_verify(self, code):
         """Public status for a QR code (snapshot_hash). Minimal fields only - no amounts, no party, nothing else."""
@@ -1792,6 +1897,13 @@ def handler(app):
 
         _FLOOR_PATHS = ("/floor", "/api/floor")
         _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary")
+        # 0.25.4: an accountant (sender) login reaches ONLY the portal shell, its own prefs, and the approvals +
+        # stock-count APIs - never the owner's financial GET routes (/api/data, reports, finance, ...). Server-side.
+        _ACCT_GET_PREFIXES = ("/api/approvals/", "/api/stock-count/", "/api/ui/")
+        _ACCT_GET_EXACT = ("/", "/api/whoami", "/api/licence")
+
+        def _accountant_may_get(self, path):
+            return path in self._ACCT_GET_EXACT or path.startswith(self._ACCT_GET_PREFIXES)
 
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             raw = body if isinstance(body, bytes) else json.dumps(body, default=str).encode("utf-8")
@@ -1859,6 +1971,26 @@ def handler(app):
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
             if role == "production" and path not in self._PRODUCTION_PATHS:   # 0.24: the folder reaches only his screen
                 return self._emit(403, {"error": "folding screen only"}, "application/json; charset=utf-8", {})
+            if role == "accountant" and not self._accountant_may_get(path):   # 0.25.4: sender sees only its own sections
+                return self._emit(403, {"error": "not available for this login"}, "application/json; charset=utf-8", {})
+            if path == "/api/approvals/overview":                       # 0.25.4: the Approvals overview (role-limited)
+                return self._emit(200, app.approvals_overview(role), "application/json; charset=utf-8", {})
+            if path == "/api/approvals/thread":                         # 0.25.4: a document's full comment thread
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                return self._emit(200, app.approvals_thread(prm.get("type", ""), prm.get("no", ""), role),
+                                  "application/json; charset=utf-8", {})
+            if path == "/api/approvals/thumb":                          # 0.25.4: page-1 thumbnail (PNG) of the ERP print
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                data = app.approvals_thumb(prm.get("type", ""), prm.get("no", ""), role)
+                if data is None:
+                    return self._emit(404, {"error": "no thumbnail"}, "application/json; charset=utf-8", {})
+                return self._emit(200, data, "image/png", {"Cache-Control": "max-age=300"})
+            if path == "/api/approvals/signed":                         # 0.25.4: the signed copy, read-only (owner or sender)
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                data = app.approvals_signed_view(prm.get("type", ""), prm.get("no", ""), role)
+                if data is None:
+                    return self._emit(404, {"error": "no signed copy"}, "application/json; charset=utf-8", {})
+                return self._emit(200, data, "application/pdf", {"Content-Disposition": "inline"})
             if path == "/api/approvals/board":                          # 0.25: role-aware sender / owner board
                 return self._emit(200, app.approvals_board(role), "application/json; charset=utf-8", {})
             if path == "/api/approvals/pdf":                            # 0.25: the exact ERP print, inline, for preview
@@ -1969,7 +2101,7 @@ def handler(app):
             if role == "production" and self.path != "/api/folding/action":   # 0.24: the folder posts only his actions
                 return self._send(403, {"error": "folding screen only"})
             _STOCK_WRITE = ("/api/stock-count/create", "/api/stock-count/save", "/api/stock-count/submit")
-            _APPR_SENDER = ("/api/approvals/send",)                       # 0.25: the sender (accountant) may post this
+            _APPR_SENDER = ("/api/approvals/send", "/api/approvals/comment")   # 0.25: sender (accountant) may post these
             _APPR_OWNER = ("/api/approvals/approve", "/api/approvals/undo", "/api/approvals/withdraw",
                            "/api/approvals/sendback")                     # 0.25: owner-only actions
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER:
@@ -1986,17 +2118,20 @@ def handler(app):
                     who = str(b.get("who", "")).strip()[:60]
                     if self.path == "/api/approvals/send":
                         return self._send(200, app.approvals_send(dt, no, who, role, final=b.get("final", True)))
+                    if self.path == "/api/approvals/comment":             # sender reply / owner note (role-checked in flow)
+                        return self._send(200, app.approvals_comment(dt, no, who, role, str(b.get("text", ""))[:2000]))
                     if role not in ("full", "owner"):                     # approve / undo / withdraw / send-back are the owner's
                         return self._send(403, {"error": "only the owner can decide"})
                     if self.path == "/api/approvals/approve":
-                        return self._send(200, app.approvals_approve(dt, no, who))
+                        return self._send(200, app.approvals_approve(dt, no, who, note=str(b.get("note", ""))[:2000]))
                     if self.path == "/api/approvals/undo":
                         return self._send(200, app.approvals_undo(dt, no))
                     if self.path == "/api/approvals/withdraw":
                         return self._send(200, app.approvals_withdraw(dt, no, str(b.get("reason", ""))[:500], who,
                                                                       to_sender=bool(b.get("to_sender"))))
                     if self.path == "/api/approvals/sendback":
-                        return self._send(200, app.approvals_sendback(dt, no, str(b.get("reason", ""))[:500], who))
+                        return self._send(200, app.approvals_sendback(dt, no, str(b.get("reason", ""))[:500], who,
+                                                                      kind=str(b.get("kind", "correction"))))
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path in _STOCK_WRITE + ("/api/stock-count/decide",):   # 0.24: stock-count voucher lifecycle

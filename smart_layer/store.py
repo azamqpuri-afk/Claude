@@ -237,6 +237,12 @@ def create(con):
                 " UNIQUE(doc_type, erp_no, version))")
     if "error" not in [r[1] for r in con.execute("PRAGMA table_info(approvals)")]:   # migrate a pre-0.25.0 store
         con.execute("ALTER TABLE approvals ADD COLUMN error TEXT")
+    # 0.25.4: a permanent comment thread per document (send-back correction/question, approve notes, sender replies).
+    # Kept across re-approval versions and withdrawals - never deleted - so it is keyed by (doc_type, erp_no), not version.
+    con.execute("CREATE TABLE IF NOT EXISTS approval_comments "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, doc_type TEXT, erp_no TEXT, version INTEGER, "
+                " who TEXT, role TEXT, kind TEXT, text TEXT, created_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_approval_comments ON approval_comments (doc_type, erp_no, id)")
     con.commit()
 
 

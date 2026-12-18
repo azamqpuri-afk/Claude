@@ -135,6 +135,8 @@ DEFAULTS = {
         #                                           build can be validated end-to-end before the owner's real folders are touched
         "archive_folder": "Archive",              # replaced copies move to "Archive/<same subfolder name>" under Approved
         "file_prefix": "SL",                      # signed-file name prefix: "<prefix>(<approval id>) - SIGNED - <code>-<yyyymmdd>.pdf"
+        "share_viewers": [],                      # emails to add as Viewer on folders WE create in the approvals tree
+        #                                           (config only - never in code/repo); files inherit, existing folders untouched
         "live_types": [],                         # doc types switched on now (gate passes first); empty = every configured type
         "monthly_pack": True,                     # auto-build a per-month merged PDF per doc type
         "snapshot_round": 3,                      # decimals numbers are rounded to when hashing the ERP snapshot (stable re-sign compare)

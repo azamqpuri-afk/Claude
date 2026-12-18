@@ -2747,6 +2747,117 @@ def test_v0254_prestart_doc_marked_final_stays_on_board():
         assert no not in {r["erp_no"] for r in gp["backfill"]}              # and gone from the sender backlog
 
 
+def test_v0254_comment_thread_roles_and_sendback_kind():
+    # 0.25.4: a permanent comment thread; a sender may comment only on its own doc types; send-back carries a kind.
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) "
+                "VALUES ('2026-12-05','700','IGP_YARN','A',1)")
+    con.commit()
+    cfg = config.Config({"approvals": {"start_date": "2026-12-01", "live_types": ["GP_YARN"]}}, ROOT)
+    no = "IGP_YARN-700-20261205"
+    ap.mark_final(con, "GP_YARN", no, "2026-12-05", "Rauf")
+    # the sender (accountant) may comment on GP_YARN (send_role=accountant); production may not
+    r = flow.comment(con, cfg, m, "GP_YARN", no, "Rauf", "accountant", "beams counted twice?")
+    assert r["ok"] and r["thread"][-1]["kind"] == "reply" and r["thread"][-1]["who"] == "Rauf"
+    with pytest.raises(flow.ApprovalError):
+        flow.comment(con, cfg, m, "GP_YARN", no, "x", "production", "nope")
+    # owner sends back as a 'question' -> state sent_back, comment thread carries the kind, reason kept for compat
+    flow.sendback(con, cfg, m, "GP_YARN", no, "please confirm the party", "owner", kind="question")
+    assert ap.current(con, "GP_YARN", no)["state"] == "sent_back"
+    assert ap.comment_digest(con, "GP_YARN", no)["sendback_kind"] == "question"
+    assert ap.current(con, "GP_YARN", no)["reason"] == "please confirm the party"
+    # the thread is permanent and ordered (reply then the send-back question)
+    kinds = [c["kind"] for c in ap.comments(con, "GP_YARN", no)]
+    assert kinds == ["reply", "question"]
+
+
+def test_v0254_overview_counts(env):
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) VALUES (?,?,?,?,?)",
+                    [("2026-12-05", "701", "IGP_YARN", "A", 1), ("2026-12-06", "702", "IGP_YARN", "B", 2)])
+    con.commit()
+    cfg = config.Config({"approvals": {"start_date": "2026-12-01", "live_types": ["GP_YARN"]}}, ROOT)
+    ap.mark_final(con, "GP_YARN", "IGP_YARN-701-20261205", "2026-12-05", "Rauf")         # waiting
+    ap.mark_final(con, "GP_YARN", "IGP_YARN-702-20261206", "2026-12-06", "Rauf")
+    flow.sendback(con, cfg, m, "GP_YARN", "IGP_YARN-702-20261206", "fix bags", "owner", kind="correction")
+    ov = flow.overview(con, cfg, m, "owner")
+    assert ov["tiles"]["waiting"] >= 1 and ov["tiles"]["sent_back_correction"] == 1
+    assert any(t["doc_type"] == "GP_YARN" and t["waiting"] >= 1 for t in ov["by_type"])
+
+
+def test_v0254_accountant_get_is_confined(env):
+    # 0.25.4 server-side: a sender login reaches only its own sections on GET (approvals/stock-count), never owner data.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins", "approvals")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"acc": {"role": "accountant", "password": weblogin.hash_password("p")},
+                          "owner": {"role": "full", "password": weblogin.hash_password("o")}}
+    cfg.data["approvals"] = {"live_types": ["GP_YARN"]}
+    code, shutdown = _serve_code(cfg)
+    try:
+        assert code("/api/data", _auth("acc", "p")) == 403                    # owner financial data: blocked
+        assert code("/api/finance/banks", _auth("acc", "p")) == 403
+        assert code("/api/approvals/overview", _auth("acc", "p")) == 200      # its own section: allowed
+        assert code("/api/whoami", _auth("acc", "p")) == 200
+        assert code("/api/data", _auth("owner", "o")) == 200                  # the owner still reaches everything
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
+def test_v0254_folder_share_viewers():
+    # 0.25.4: a folder WE create gets each [approvals].share_viewers email added as Viewer (reader, no notification);
+    # a sharing error is non-fatal (the folder is still created and used). Files are never shared directly.
+    from smart_layer.approvals import drive as dv
+    perms = []
+
+    class _Exec:
+        def __init__(self, result=None, record=None):
+            self._r, self._rec = result, record
+        def execute(self):
+            if self._rec is not None:
+                perms.append(self._rec)
+            return self._r or {}
+
+    class _Files:
+        def create(self, **k):
+            return _Exec({"id": "F1"})
+
+    class _Perms:
+        def create(self, fileId=None, body=None, sendNotificationEmail=None, supportsAllDrives=None):
+            return _Exec(record={"body": body, "notify": sendNotificationEmail})
+
+    class _Svc:
+        def files(self):
+            return _Files()
+        def permissions(self):
+            return _Perms()
+
+    d = dv.Drive(_Svc(), share_viewers=["acc@example.com", "  "])      # blank entries ignored
+    assert d.create_folder("ROOT", "OGP") == "F1"
+    assert len(perms) == 1 and perms[0]["notify"] is False
+    assert perms[0]["body"]["role"] == "reader" and perms[0]["body"]["emailAddress"] == "acc@example.com"
+
+    class _PermsBoom:
+        def create(self, **k):
+            class _E:
+                def execute(self_inner):
+                    raise RuntimeError("sharingRateLimitExceeded")
+            return _E()
+
+    class _Svc2(_Svc):
+        def permissions(self):
+            return _PermsBoom()
+
+    assert dv.Drive(_Svc2(), share_viewers=["x@e.com"]).create_folder("ROOT", "A") == "F1"   # non-fatal
+
+
 def test_v0250_approvals_test_folder_override():
     # 0.25 safety: while [approvals].test_folder_id is set, signed PDFs file there, leaving the owner's real tree alone.
     from io import BytesIO

@@ -133,16 +133,56 @@ def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, p
     return current(con, doc_type, erp_no)
 
 
-def send_back(con, doc_type, erp_no, reason, who):
-    """The owner sent it back with a reason."""
+def send_back(con, doc_type, erp_no, reason, who, kind="correction", role="full"):
+    """The owner sent it back. kind = 'correction' (fix in the ERP and re-send) or 'question' (the sender only needs
+    to answer). The reason is kept on the row (compat) AND added to the permanent comment thread with its kind."""
     r = current(con, doc_type, erp_no)
     if not r:
         return None
+    kind = kind if kind in ("correction", "question") else "correction"
     now = _now()
     with con:
         con.execute("UPDATE approvals SET state='sent_back', decided_by=?, decided_at=?, reason=?, updated_at=? WHERE id=?",
                     (who, now, reason, now, r["id"]))
+    add_comment(con, doc_type, erp_no, who, role, kind, reason, version=r["version"])
     return current(con, doc_type, erp_no)
+
+
+COMMENT_KINDS = ("correction", "question", "note", "reply")
+
+
+def add_comment(con, doc_type, erp_no, who, role, kind, text, version=None):
+    """Append one comment to a document's permanent thread. Kept forever, across re-approval versions and withdrawals
+    (keyed by doc_type + erp_no). kind: correction / question (a send-back), note (an approve note), reply (a sender
+    reply). Returns the stored row. An empty text is ignored (returns None)."""
+    text = str(text or "").strip()
+    if not text:
+        return None
+    kind = kind if kind in COMMENT_KINDS else "reply"
+    now = _now()
+    with con:
+        cur = con.execute("INSERT INTO approval_comments (doc_type, erp_no, version, who, role, kind, text, created_at) "
+                          "VALUES (?,?,?,?,?,?,?,?)",
+                          (str(doc_type), str(erp_no), version, str(who or "")[:60], str(role or "")[:20],
+                           kind, text[:2000], now))
+    return {"id": cur.lastrowid, "who": str(who or "")[:60], "role": role, "kind": kind, "text": text[:2000],
+            "created_at": now}
+
+
+def comments(con, doc_type, erp_no):
+    """The full comment thread for a document, oldest first: [{id, who, role, kind, text, created_at}]."""
+    return [{"id": r[0], "who": r[1], "role": r[2], "kind": r[3], "text": r[4], "created_at": r[5]}
+            for r in con.execute("SELECT id, who, role, kind, text, created_at FROM approval_comments "
+                                 "WHERE doc_type=? AND erp_no=? ORDER BY id", (str(doc_type), str(erp_no)))]
+
+
+def comment_digest(con, doc_type, erp_no):
+    """A small summary for a card: {count, last, sendback_kind}. last = the newest comment (or None); sendback_kind =
+    the kind of the most recent correction/question (for the 'sent back' badge and the overview split)."""
+    rows = comments(con, doc_type, erp_no)
+    sb = [c for c in rows if c["kind"] in ("correction", "question")]
+    return {"count": len(rows), "last": (rows[-1] if rows else None),
+            "sendback_kind": (sb[-1]["kind"] if sb else None)}
 
 
 def new_version(con, doc_type, erp_no, erp_date, who):

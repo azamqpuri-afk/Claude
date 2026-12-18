@@ -68,8 +68,11 @@ class Drive:
     """A minimal wrapper over the Drive v3 service: just the four operations the filing needs. Swapped for an
     in-memory fake in tests, so file_signed_pdf() is exercised without any network."""
 
-    def __init__(self, svc):
+    def __init__(self, svc, share_viewers=None):
         self.svc = svc
+        # 0.25.4: emails (from [approvals].share_viewers, config only) to add as Viewer on folders WE create - the port
+        # of the old Apps Script shareWithAccountant_. Files inherit the folder, so only folders are shared.
+        self.share_viewers = [str(e) for e in (share_viewers or []) if str(e).strip()]
 
     @staticmethod
     def _q_escape(s):
@@ -95,7 +98,18 @@ class Drive:
     def create_folder(self, parent_id, name):
         meta = {"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]}
         f = self.svc.files().create(body=meta, fields="id", supportsAllDrives=True).execute()
+        self._share_folder(f["id"])
         return f["id"]
+
+    def _share_folder(self, folder_id):
+        """Add each configured email as a Viewer on a folder WE just created (non-fatal; the email is never logged)."""
+        for email in self.share_viewers:
+            try:
+                self.svc.permissions().create(
+                    fileId=folder_id, sendNotificationEmail=False, supportsAllDrives=True,
+                    body={"type": "user", "role": "reader", "emailAddress": email}).execute()
+            except Exception as e:
+                print(f"[approvals] folder share (Viewer) failed: {type(e).__name__}"[:120], flush=True)
 
     def upload(self, parent_id, name, data, mime="application/pdf"):
         from googleapiclient.http import MediaIoBaseUpload
@@ -243,6 +257,7 @@ def service(cfg):
         return None, "google-api-python-client is not installed"
     try:
         creds = _credentials(cfg.path(cs) if hasattr(cfg, "path") else cs, cfg.path(tok) if hasattr(cfg, "path") else tok)
-        return Drive(build("drive", "v3", credentials=creds, cache_discovery=False, static_discovery=True)), None
+        svc = build("drive", "v3", credentials=creds, cache_discovery=False, static_discovery=True)
+        return Drive(svc, share_viewers=a.get("share_viewers")), None
     except Exception as e:
         return None, f"owner Drive auth failed: {str(e)[:150]}"

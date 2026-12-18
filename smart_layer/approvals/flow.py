@@ -198,11 +198,117 @@ def board(con, cfg, mapping, role):
         # backfill = only the still-'pending' pre_start rows (shown once so the sender can send them).
         live_rows = [r for r in rows if not r.get("pre_start") or r.get("state") != "pending"]
         backfill = [r for r in rows if r.get("pre_start") and r.get("state") == "pending"]
-        out.append({"doc_type": doc_type, "category": str(dc.get("category") or "accounts"),
+        name = doctype_name(dc, doc_type)
+        for r in (live_rows + backfill):                  # enrich each card: a readable title + its comment digest
+            r["name"] = name
+            r["title"] = card_title(dc, doc_type, r)
+            r["comments"] = engine.comment_digest(con, doc_type, r["erp_no"])
+        out.append({"doc_type": doc_type, "name": name, "category": str(dc.get("category") or ""),
                     "send_role": dc.get("send_role"), "urgent": engine.is_urgent(dc),
                     "on_demand": engine.is_on_demand(dc), "rows": live_rows,
                     "summary": engine.summary(live_rows), "backfill": backfill})
     return out
+
+
+def doctype_name(dc, doc_type):
+    """The human display name for a doc type: the mapping's `name`, else a tidied form of the key (GP_YARN -> Gp Yarn)."""
+    return str((dc or {}).get("name") or str(doc_type).replace("_", " ").title())
+
+
+def card_title(dc, doc_type, row):
+    """A full readable card title from generic fields: '<type name> - <printed no> - <date> - <summary>'. The date is
+    kept ISO here; the UI (and the dd/mm/yyyy pass) formats it. Missing parts are simply left out."""
+    no = str(row.get("doc_no") or row.get("printed_no") or _printed_no(row.get("erp_no")) or "").strip()
+    parts = [doctype_name(dc, doc_type)]
+    if no:
+        parts.append(no)
+    if row.get("erp_date"):
+        parts.append(str(row["erp_date"])[:10])
+    if row.get("summary"):
+        parts.append(str(row["summary"]))
+    return " - ".join(parts)
+
+
+def _printed_no(erp_no):
+    """Pull the human document number out of an erp_no like 'IGP_YARN-626-20261212' -> '626' (middle segment)."""
+    bits = str(erp_no or "").split("-")
+    return bits[1] if len(bits) >= 3 else (bits[0] if bits else "")
+
+
+def comment(con, cfg, mapping, doc_type, erp_no, who, role, text):
+    """Add a comment to a document's thread. The owner (full) may comment on any doc; a sender only on doc types its
+    role may send (enforced here, server-side). The owner's free comment is a 'note'; a sender's is a 'reply'. Returns
+    the new comment and the full thread. Allowed in any state, including after signing (the thread is permanent)."""
+    dc = _doctype(mapping, doc_type)
+    owner = role in ("full", "owner")
+    if not owner and not engine.can_send(dc, role):
+        raise ApprovalError(f"role {role!r} may not comment on {doc_type}")
+    if not str(text or "").strip():
+        raise ApprovalError("a comment is required")
+    cur = engine.current(con, doc_type, erp_no)
+    kind = "note" if owner else "reply"
+    c = engine.add_comment(con, doc_type, erp_no, who, role, kind, text, version=(cur["version"] if cur else None))
+    return {"ok": bool(c), "comment": c, "thread": engine.comments(con, doc_type, erp_no)}
+
+
+def sendback(con, cfg, mapping, doc_type, erp_no, reason, who, kind="correction"):
+    """Owner action (gated server-side): send a doc back as a 'correction' (fix in the ERP + re-send) or a 'question'
+    (the sender only answers). A reason is required; it is recorded on the row and in the permanent thread."""
+    _doctype(mapping, doc_type)
+    if not str(reason or "").strip():
+        raise ApprovalError("a reason is required to send back")
+    r = engine.send_back(con, doc_type, erp_no, str(reason)[:500], who, kind=kind, role="full")
+    if not r:
+        raise ApprovalError(f"{doc_type} {erp_no}: nothing to send back")
+    return r
+
+
+def overview(con, cfg, mapping, role):
+    """Approvals overview for a login: count tiles, a by-doc-type table, and the urgent (outward) items on top. A
+    sender sees only their own doc types. Dates kept ISO; the UI formats them dd/mm/yyyy."""
+    from datetime import date, timedelta
+    b = board(con, cfg, mapping, role)
+    today = date.today()
+    wk, mo = (today - timedelta(days=7)).isoformat(), today.replace(day=1).isoformat()
+    tiles = {"waiting": 0, "waiting_urgent": 0, "pending": 0, "sent_back_correction": 0, "sent_back_question": 0,
+             "changed": 0, "signed_today": 0, "signed_week": 0, "signed_month": 0, "withdrawn": 0}
+    by_type, urgent = [], []
+    for t in b:
+        per = {"doc_type": t["doc_type"], "name": t["name"], "waiting": 0, "pending": 0, "signed_month": 0,
+               "oldest_waiting": None}
+        for r in t["rows"]:
+            s, when = r.get("state"), str(r.get("signed_at") or "")[:10]
+            if s in ("final", "sent_back", "pending_approve"):
+                tiles["waiting"] += 1
+                per["waiting"] += 1
+                if r.get("urgent"):
+                    tiles["waiting_urgent"] += 1
+                    urgent.append({"doc_type": t["doc_type"], "name": t["name"], "title": r.get("title"),
+                                   "erp_no": r["erp_no"], "erp_date": r.get("erp_date"), "state": s})
+                od = str(r.get("erp_date") or "")[:10]
+                if od and (per["oldest_waiting"] is None or od < per["oldest_waiting"]):
+                    per["oldest_waiting"] = od
+            if s == "sent_back":
+                kind = (r.get("comments") or {}).get("sendback_kind")
+                tiles["sent_back_question" if kind == "question" else "sent_back_correction"] += 1
+            elif s == "pending":
+                tiles["pending"] += 1
+                per["pending"] += 1
+            elif s == "changed":
+                tiles["changed"] += 1
+            elif s == "withdrawn":
+                tiles["withdrawn"] += 1
+            elif s == "approved":
+                if when >= mo:
+                    tiles["signed_month"] += 1
+                    per["signed_month"] += 1
+                if when >= wk:
+                    tiles["signed_week"] += 1
+                if when == today.isoformat():
+                    tiles["signed_today"] += 1
+        by_type.append(per)
+    urgent.sort(key=lambda u: str(u.get("erp_date") or ""))
+    return {"ok": True, "role": role, "tiles": tiles, "by_type": by_type, "urgent": urgent}
 
 
 def _root_id(acfg):
