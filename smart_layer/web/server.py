@@ -356,11 +356,15 @@ class App:
         dc = self._mapping().approvals.get(doc_type)
         if not dc or (role not in ("full", "owner") and not engine.can_send(dc, role)):
             return None
+        import time as _t
         key = f"{doc_type}:{erp_no}"
+        now = _t.monotonic()
+        ttl = 120.0                                        # short TTL so a corrected ERP doc refreshes its thumbnail
         with self.lock:
-            hit = getattr(self, "_thumb_cache", {}).get(key)
-        if hit is not None:
-            return hit
+            cache = getattr(self, "_thumb_cache", {})
+            hit = cache.get(key)
+            if hit and now - hit[0] < ttl:
+                return hit[1]
         pdf = self.approvals_pdf(doc_type, erp_no)
         png = _render_thumb(pdf) if pdf else None
         if png is not None:
@@ -369,7 +373,7 @@ class App:
                     self._thumb_cache = {}
                 if len(self._thumb_cache) > 200:
                     self._thumb_cache.clear()
-                self._thumb_cache[key] = png
+                self._thumb_cache[key] = (now, png)
         return png
 
     def approvals_signed_view(self, doc_type, erp_no, role):
@@ -1899,8 +1903,9 @@ def handler(app):
         _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary")
         # 0.25.4: an accountant (sender) login reaches ONLY the portal shell, its own prefs, and the approvals +
         # stock-count APIs - never the owner's financial GET routes (/api/data, reports, finance, ...). Server-side.
-        _ACCT_GET_PREFIXES = ("/api/approvals/", "/api/stock-count/", "/api/ui/")
-        _ACCT_GET_EXACT = ("/", "/api/whoami", "/api/licence")
+        # note: "/api/stock-count" (no slash) matches /api/stock-count, /api/stock-counts and /api/stock-count/<...>
+        _ACCT_GET_PREFIXES = ("/api/approvals/", "/api/stock-count", "/api/ui/")
+        _ACCT_GET_EXACT = ("/", "/api/whoami", "/api/licence", "/api/closing-stock")
 
         def _accountant_may_get(self, path):
             return path in self._ACCT_GET_EXACT or path.startswith(self._ACCT_GET_PREFIXES)
@@ -1946,6 +1951,20 @@ def handler(app):
                 return str(app.cfg["company"].get("name") or "Smart Layer")
             except Exception:
                 return "Smart Layer"
+
+        def _current_user(self):
+            """The authenticated user name: the login session's user, else the basic-auth user (scripts). Used as the
+            author of comments / sends / decisions in logins mode, so a client can't sign an action as someone else."""
+            ident = app.session_identity(self._cookie("sl_session"))
+            if ident and ident.get("user"):
+                return str(ident["user"])[:60]
+            h = self.headers.get("Authorization", "")
+            if h.startswith("Basic "):
+                try:
+                    return base64.b64decode(h[6:]).decode("utf-8").split(":", 1)[0][:60]
+                except (ValueError, UnicodeDecodeError):
+                    return ""
+            return ""
 
         def do_GET(self):
             p0 = self.path.partition("?")[0]
@@ -2115,7 +2134,9 @@ def handler(app):
                     b = json.loads(self.rfile.read(n) or b"{}")
                     dt = str(b.get("type", ""))[:40]
                     no = str(b.get("no", ""))[:120]
-                    who = str(b.get("who", "")).strip()[:60]
+                    # the author is the SIGNED-IN user (server-side) whenever logins are in use, so a request body can't
+                    # sign a comment / decision as someone else; only legacy shared-password mode trusts the body's who.
+                    who = self._current_user() if app.logins else str(b.get("who", "")).strip()[:60]
                     if self.path == "/api/approvals/send":
                         return self._send(200, app.approvals_send(dt, no, who, role, final=b.get("final", True)))
                     if self.path == "/api/approvals/comment":             # sender reply / owner note (role-checked in flow)

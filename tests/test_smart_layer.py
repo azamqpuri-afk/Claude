@@ -1133,6 +1133,35 @@ def test_v0254_login_session_and_signout(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v0254_comment_author_is_session_user_not_body(env, monkeypatch):
+    # 0.25.4 MUST-FIX: in logins mode the author of a comment is the authenticated user (server-side), NOT the request
+    # body's `who` - so the accountant can't post a comment signed as the owner.
+    import json as _json
+    from smart_layer import licence, weblogin
+    monkeypatch.setattr(licence, "status", lambda cfg: licence.Status("demo", "demo"))   # bypass the licence gate
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins", "approvals", "erp")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"acc": {"role": "accountant", "password": weblogin.hash_password("p")}}
+    cfg.data["approvals"] = {"live_types": ["GP_YARN"]}
+    cfg.data["erp"] = {**cfg.data.get("erp", {}), "mapping": str(ROOT / "mappings" / "dost_textiles_oracle.toml")}
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_server.handler(web_server.App(cfg)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        body = _json.dumps({"type": "GP_YARN", "no": "IGP_YARN-1-20261212", "who": "owner",   # spoofed author
+                            "text": "is the rate right?"}).encode()
+        req = urllib.request.Request(url + "/api/approvals/comment", data=body,
+                                     headers={**_auth("acc", "p"), "Content-Type": "application/json"})
+        resp = _json.loads(urllib.request.urlopen(req).read())
+        assert resp["ok"] and resp["thread"][-1]["who"] == "acc"              # the logged-in user, not "owner"
+        assert resp["thread"][-1]["role"] == "accountant" and resp["thread"][-1]["kind"] == "reply"
+    finally:
+        httpd.shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
 def test_v0254_empty_logins_keeps_shared_password(env):
     # backward compatibility: while [logins] is empty the shared [serve] password still works (an update locks no one out).
     cfg, _ = env
@@ -2823,6 +2852,11 @@ def test_v0254_accountant_get_is_confined(env):
         assert code("/api/finance/banks", _auth("acc", "p")) == 403
         assert code("/api/approvals/overview", _auth("acc", "p")) == 200      # its own section: allowed
         assert code("/api/whoami", _auth("acc", "p")) == 200
+        # its stock-count GET routes must NOT be blocked by the confinement (peer MUST-FIX 1): allowed through (not
+        # 403); a missing voucher may 404, which still proves the gate let it past.
+        assert code("/api/stock-counts", _auth("acc", "p")) == 200
+        assert code("/api/stock-count?id=1", _auth("acc", "p")) != 403
+        assert code("/api/closing-stock", _auth("acc", "p")) != 403
         assert code("/api/data", _auth("owner", "o")) == 200                  # the owner still reaches everything
     finally:
         shutdown()

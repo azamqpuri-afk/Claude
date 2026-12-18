@@ -200,7 +200,7 @@ def board(con, cfg, mapping, role):
         backfill = [r for r in rows if r.get("pre_start") and r.get("state") == "pending"]
         name = doctype_name(dc, doc_type)
         for r in (live_rows + backfill):                  # enrich each card: a readable title + its comment digest
-            r["name"] = name
+            r["name"] = row_name(dc, doc_type, r)         # per-row doc_name (GP_YARN/FAB_GP) else the type name
             r["title"] = card_title(dc, doc_type, r)
             r["comments"] = engine.comment_digest(con, doc_type, r["erp_no"])
         out.append({"doc_type": doc_type, "name": name, "category": str(dc.get("category") or ""),
@@ -215,11 +215,17 @@ def doctype_name(dc, doc_type):
     return str((dc or {}).get("name") or str(doc_type).replace("_", " ").title())
 
 
+def row_name(dc, doc_type, row):
+    """The display name for ONE document: the per-row doc_name from the list SQL when present (e.g. GP_YARN rows are
+    'Yarn Received' / 'Yarn Outward' / ...), else the doc type's mapping name, else a tidied key."""
+    return str((row or {}).get("doc_name") or "").strip() or doctype_name(dc, doc_type)
+
+
 def card_title(dc, doc_type, row):
-    """A full readable card title from generic fields: '<type name> - <printed no> - <date> - <summary>'. The date is
-    kept ISO here; the UI (and the dd/mm/yyyy pass) formats it. Missing parts are simply left out."""
+    """A full readable card title from generic fields: '<name> - <printed no> - <date> - <summary>'. The date is kept
+    ISO here; the UI (and the dd/mm/yyyy pass) formats it. Missing parts are simply left out."""
     no = str(row.get("doc_no") or row.get("printed_no") or _printed_no(row.get("erp_no")) or "").strip()
-    parts = [doctype_name(dc, doc_type)]
+    parts = [row_name(dc, doc_type, row)]
     if no:
         parts.append(no)
     if row.get("erp_date"):
