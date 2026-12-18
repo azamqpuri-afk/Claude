@@ -350,30 +350,40 @@ class App:
             con.close()
 
     def approvals_thumb(self, doc_type, erp_no, role):
-        """A small PNG of page 1 of the ERP print, for the card (rendered with pypdfium2, cached per doc). Role-checked:
-        the owner any type, a sender only its own doc types. None when unavailable."""
+        """A small PNG of page 1 of the ERP print, for a card. Each render is one rwservlet report run, so it is cached
+        on DISK (persists across restarts) keyed by the doc + its snapshot hash, with a ~1h refresh for unsigned docs.
+        Role-checked: the owner any type, a sender only its own doc types. None when unavailable. The UI only requests
+        thumbnails for the small set of waiting/pending/sent-back cards, so this never sweeps the whole month."""
+        import hashlib
+        import time as _t
+        from pathlib import Path
         from ..approvals import engine
         dc = self._mapping().approvals.get(doc_type)
         if not dc or (role not in ("full", "owner") and not engine.can_send(dc, role)):
             return None
-        import time as _t
-        key = f"{doc_type}:{erp_no}"
-        now = _t.monotonic()
-        ttl = 120.0                                        # short TTL so a corrected ERP doc refreshes its thumbnail
-        with self.lock:
-            cache = getattr(self, "_thumb_cache", {})
-            hit = cache.get(key)
-            if hit and now - hit[0] < ttl:
-                return hit[1]
+        con = self._astore()
+        try:
+            cur = engine.current(con, doc_type, erp_no)
+        finally:
+            con.close()
+        marker = (cur or {}).get("snapshot_hash") or "live"          # stable once signed; "live" (TTL'd) before that
+        key = hashlib.sha1(f"{doc_type}|{erp_no}|{marker}".encode()).hexdigest()[:20]
+        try:
+            cdir = Path(self.cfg.path(self.cfg["store"]["path"])).parent / "thumb_cache"
+            cdir.mkdir(parents=True, exist_ok=True)
+            fp = cdir / f"{key}.png"
+            fresh_for = 3600 if marker == "live" else None          # a signed doc's thumbnail never goes stale
+            if fp.exists() and (fresh_for is None or (_t.time() - fp.stat().st_mtime) < fresh_for):
+                return fp.read_bytes()
+        except Exception:
+            fp = None
         pdf = self.approvals_pdf(doc_type, erp_no)
         png = _render_thumb(pdf) if pdf else None
-        if png is not None:
-            with self.lock:
-                if not hasattr(self, "_thumb_cache"):
-                    self._thumb_cache = {}
-                if len(self._thumb_cache) > 200:
-                    self._thumb_cache.clear()
-                self._thumb_cache[key] = (now, png)
+        if png is not None and fp is not None:
+            try:
+                fp.write_bytes(png)
+            except Exception:
+                pass
         return png
 
     def approvals_signed_view(self, doc_type, erp_no, role):
@@ -1903,8 +1913,9 @@ def handler(app):
         _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary")
         # 0.25.4: an accountant (sender) login reaches ONLY the portal shell, its own prefs, and the approvals +
         # stock-count APIs - never the owner's financial GET routes (/api/data, reports, finance, ...). Server-side.
-        # note: "/api/stock-count" (no slash) matches /api/stock-count, /api/stock-counts and /api/stock-count/<...>
-        _ACCT_GET_PREFIXES = ("/api/approvals/", "/api/stock-count", "/api/ui/")
+        # note: "/api/stock-count" (no slash) matches /api/stock-count, /api/stock-counts and /api/stock-count/<...>;
+        # /static/ holds the page's own JS/CSS assets (not sensitive) so the shell can load for the accountant too.
+        _ACCT_GET_PREFIXES = ("/api/approvals/", "/api/stock-count", "/api/ui/", "/static/")
         _ACCT_GET_EXACT = ("/", "/api/whoami", "/api/licence", "/api/closing-stock")
 
         def _accountant_may_get(self, path):

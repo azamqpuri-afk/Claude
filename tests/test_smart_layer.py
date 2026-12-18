@@ -2861,6 +2861,7 @@ def test_v0254_accountant_get_is_confined(env):
         assert code("/api/stock-counts", _auth("acc", "p")) == 200
         assert code("/api/stock-count?id=1", _auth("acc", "p")) != 403
         assert code("/api/closing-stock", _auth("acc", "p")) != 403
+        assert code("/static/chart.min.js", _auth("acc", "p")) != 403        # page assets must load for the shell
         assert code("/api/data", _auth("owner", "o")) == 200                  # the owner still reaches everything
     finally:
         shutdown()

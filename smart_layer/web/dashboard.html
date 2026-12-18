@@ -3675,6 +3675,12 @@ function initClosing(){
     $("#cl-xlsx").onclick=function(){ location.href="api/closing-stock?fmt=xlsx&month="+$("#cl-month").value; };
     $("#cl-new").onclick=clNewCount;
   }
+  if(ACCOUNTANT_SHELL){                                 // the accountant only does the stock count (no owner closing view)
+    var cbtn = $("#cl-sub").querySelector('button[data-cl="close"]'); if(cbtn) cbtn.style.display="none";
+    clSetView("counts");
+    loadCounts();
+    return;                                             // skip loadClosing() - its /api/closing GETs are 403 for him
+  }
   loadClosing(); loadCounts();
 }
 function clSetView(v){ $("#cl-sub").querySelectorAll("button").forEach(function(b){ b.setAttribute("aria-selected", b.dataset.cl===v); }); $("#cl-closeview").hidden=v!=="close"; $("#cl-countsview").hidden=v!=="counts"; }
@@ -3875,6 +3881,8 @@ function tickCountdown(){
 async function autoRefresh(){
   if(STATIC_DATA) return;
   countdown = REFRESH_SECS;
+  apprRefreshBadge();                                                    // keep the Approvals waiting-count live on any tab
+  if(curTab==="approvals" && !document.hidden){ loadApprovals(); }       // and refresh the open Approvals list
   if(document.hidden || drawerOpen() || curTab!=="overview"){ return; }   // skip quietly; the timer re-arms
   var since=lastCursor, pk=prevKpis, pf=prevFindingIds;
   await load($("#day").value||undefined, true);                          // silent: keeps tab + scroll
@@ -4024,7 +4032,8 @@ $("#askForm").onsubmit=async(e)=>{
 };
 
 // ===== 0.25.4 Approvals portal (in-dashboard) =====================================================
-var APPR = {board: [], ov: null, role: "full", type: "", state: "", month: ""};
+var APPR = {board: [], ov: null, role: "full", type: "", state: "", month: "", page: 0};
+var ACCOUNTANT_SHELL = false;                        // true for an accountant login: skip the owner dashboard loads
 
 function apprDMY(iso){                                // dd/mm/yyyy for display (commit 3 centralises this)
   var s = String(iso||"").slice(0,10), m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -4061,12 +4070,18 @@ function loadApprovals(){
     APPR.ov = res[0]; var b = res[1] || {};
     APPR.role = (b.role || APPR.ov && APPR.ov.role || "full");
     APPR.board = b.board || [];
+    if(!APPR._inited){                                 // sensible default filter (keeps the list - and thumbnails - small)
+      APPR._inited = true;
+      APPR.state = (APPR.role==="full"||APPR.role==="owner") ? "waiting" : "mine";
+      var s0 = document.getElementById("appr-state"); if(s0) s0.value = (APPR.state==="mine" ? "" : APPR.state);
+    }
     var sel = document.getElementById("appr-type");
     if(sel){
       var opts = '<option value="">All types</option>';
       APPR.board.forEach(function(t){ opts += '<option value="'+esc(t.doc_type)+'">'+esc(t.name||t.doc_type)+'</option>'; });
       sel.innerHTML = opts; sel.value = APPR.type;
     }
+    APPR.page = 0;
     renderApprOverview(); renderApprList(); updateApprBadge();
   });
 }
@@ -4141,11 +4156,13 @@ function renderApprOverview(){
 function apprStateMatch(state, want){
   if(!want) return true;
   if(want==="waiting") return state==="final" || state==="sent_back" || state==="pending_approve";
+  if(want==="mine") return state==="pending" || state==="sent_back";     // the sender's default: his to act on
   return state===want;
 }
 
-function renderApprList(){
-  var host = document.getElementById("appr-list"); if(!host) return;
+var APPR_PAGE_SIZE = 30;                               // keep the rendered list (and its thumbnails) small
+
+function apprFilteredRows(){
   var rows = apprAllRows().filter(function(r){
     if(APPR.type && r._type!==APPR.type) return false;
     if(!apprStateMatch(r.state, APPR.state)) return false;
@@ -4153,23 +4170,39 @@ function renderApprList(){
     return true;
   });
   rows.sort(function(a,b){ return String(b.erp_date||"").localeCompare(String(a.erp_date||"")); });
+  return rows;
+}
+
+function renderApprList(){
+  var host = document.getElementById("appr-list"); if(!host) return;
+  var rows = apprFilteredRows();
   var sub = document.getElementById("appr-sub"); if(sub) sub.textContent = rows.length + " document(s)";
   if(!rows.length){ host.innerHTML = '<p class="cnote">Nothing here. Change the filters above.</p>'; return; }
-  host.innerHTML = rows.map(apprCard).join("");
-  rows.forEach(function(r){ wireApprCard(r); });
+  var shown = rows.slice(0, (APPR.page+1)*APPR_PAGE_SIZE);
+  host.innerHTML = shown.map(apprCard).join("")
+    + (rows.length > shown.length ? '<div style="text-align:center;margin:10px"><button class="btn ghost" id="appr-more">Load more ('
+        + (rows.length - shown.length) + ' left)</button></div>' : "");
+  shown.forEach(function(r){ wireApprCard(r); });
+  var more = document.getElementById("appr-more");
+  if(more) more.onclick = function(){ APPR.page++; renderApprList(); };
 }
 
 function apprCardId(r){ return "ac_" + String(r._type+"_"+r.erp_no).replace(/[^A-Za-z0-9_]/g,"_"); }
 
+// a thumbnail is one rwservlet report run, so only the small set of to-act-on cards gets one
+function apprWantsThumb(state){ return state==="final" || state==="pending" || state==="sent_back" || state==="pending_approve"; }
+
 function apprCard(r){
-  var id = apprCardId(r), owner = (APPR.role==="full"||APPR.role==="owner");
+  var id = apprCardId(r);
   var badge = '<span style="background:'+(APPR_STATE_COLOUR[r.state]||"#667")+';color:#fff;border-radius:999px;padding:1px 9px;font-size:11px">'
     + esc(APPR_STATE_LABEL[r.state]||r.state) + '</span>';
   var urgent = r.urgent ? ' <span style="color:#b42318;font-weight:700">● urgent</span>' : '';
   var c = r.comments || {}, cline = c.last ? ('<div class="muted" style="margin-top:6px;font-size:12px">💬 '
       + esc((c.last.who||"")+": "+(c.last.text||"")).slice(0,120) + (c.count>1?(" · "+c.count+" comments"):"") + '</div>') : '';
-  var thumb = '<img alt="" loading="lazy" src="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)
-      + '" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onerror="this.style.display=\'none\'">';
+  var thumb = apprWantsThumb(r.state)
+    ? ('<img alt="" loading="lazy" src="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)
+       + '" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onerror="this.style.display=\'none\'">')
+    : '<div style="width:54px;height:72px;border:1px solid #e3e6ea;border-radius:6px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;color:#aab">📄</div>';
   return '<div class="card" id="'+id+'" style="margin-bottom:10px"><div class="pad" style="display:flex;gap:12px">'
     + thumb
     + '<div style="flex:1;min-width:0">'
@@ -4178,6 +4211,7 @@ function apprCard(r){
     +   '<div style="font-weight:600;margin:4px 0">'+esc(r.title || (r._tname+" "+r.erp_no))+'</div>'
     +   cline
     +   '<div class="appr-actions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"></div>'
+    +   '<div class="appr-undo" style="display:none;margin-top:8px"></div>'
     +   '<div class="appr-thread" style="display:none;margin-top:8px;border-top:1px solid #eee;padding-top:8px"></div>'
     + '</div></div></div>';
 }
@@ -4188,29 +4222,29 @@ function wireApprCard(r){
   var card = document.getElementById(apprCardId(r)); if(!card) return;
   var act = card.querySelector(".appr-actions"), owner = (APPR.role==="full"||APPR.role==="owner");
   var html = apprBtn("Preview");
-  if(r.state==="approved") html += apprBtn("View signed");
-  if(r.comments && r.comments.count) html += apprBtn("Comments ("+r.comments.count+")");
-  else html += apprBtn("Comment");
+  if(r.state==="approved" || r.state==="withdrawn") html += apprBtn("View signed");
+  html += apprBtn((r.comments && r.comments.count) ? ("Comments ("+r.comments.count+")") : "Comment");
   if(owner){
     if(r.state==="final" || r.state==="sent_back"){ html += apprBtn("Approve","primary") + apprBtn("Send back"); }
     if(r.state==="pending_approve"){ html += apprBtn("Undo","primary"); }
     if(r.state==="approved"){ html += apprBtn("Withdraw"); }
   } else {
     if(r.state==="pending" || r.state==="sent_back"){ html += apprBtn("Send for approval","primary"); }
+    if(r.state==="final"){ html += apprBtn("Take back"); }         // the sender un-marks a Final still waiting
   }
   act.innerHTML = html;
-  var btns = act.querySelectorAll("button");
-  btns.forEach(function(b){
+  act.querySelectorAll("button").forEach(function(b){
     var t = b.textContent;
     b.onclick = function(){
       if(t==="Preview") window.open("api/approvals/pdf?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank");
       else if(t==="View signed") window.open("api/approvals/signed?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank");
-      else if(t.indexOf("Comment")===0 || t.indexOf("Comments")===0) apprToggleThread(r, card);
-      else if(t==="Approve") apprApprove(r);
+      else if(t.indexOf("Comment")===0) apprToggleThread(r, card);
+      else if(t==="Approve") apprApprove(r, card);
       else if(t==="Send back") apprSendBack(r);
       else if(t==="Undo") apprAction("api/approvals/undo", r, {});
       else if(t==="Withdraw") apprWithdraw(r);
       else if(t==="Send for approval") apprAction("api/approvals/send", r, {final:true});
+      else if(t==="Take back") apprAction("api/approvals/send", r, {final:false});
     };
   });
 }
@@ -4242,23 +4276,96 @@ function apprToggleThread(r, card){
     });
 }
 
-function apprApprove(r){
-  var note = prompt("Approve "+(r.title||r.erp_no)+"?\n\nOptional note (kept in the thread, NOT printed on the document):", "");
-  if(note===null) return;                            // cancelled
-  apprAction("api/approvals/approve", r, {note:note});
+// a small centred modal built in JS (no extra page markup). `bodyHtml` is inserted; `close()` is passed to onReady.
+function apprModal(title, bodyHtml, onReady){
+  var ov = document.createElement("div");
+  ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:9999";
+  ov.innerHTML = '<div style="background:var(--panel,#fff);color:inherit;max-width:420px;width:92%;border-radius:14px;'
+    + 'padding:18px;box-shadow:0 8px 40px rgba(0,0,0,.25)"><h3 style="margin:0 0 10px;font-size:17px">'+esc(title)+'</h3>'
+    + '<div class="appr-modal-body">'+bodyHtml+'</div></div>';
+  document.body.appendChild(ov);
+  function close(){ if(ov.parentNode) ov.parentNode.removeChild(ov); }
+  ov.addEventListener("click", function(e){ if(e.target===ov) close(); });
+  onReady(ov.querySelector(".appr-modal-body"), close);
+}
+
+function apprApprove(r, card){
+  apprModal("Approve — " + (r.title||r.erp_no),
+    '<label style="font-size:13px;color:#667">Optional note (kept in the comment thread, NOT printed on the document)</label>'
+    + '<textarea class="m-note" rows="2" style="width:100%;box-sizing:border-box;margin-top:6px;padding:8px;border-radius:8px;border:1px solid #cdd3da"></textarea>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn ghost m-cancel">Cancel</button><button class="btn primary m-ok">Approve</button></div>',
+    function(body, close){
+      body.querySelector(".m-cancel").onclick = close;
+      body.querySelector(".m-ok").onclick = function(){
+        var note = body.querySelector(".m-note").value || ""; close();
+        apprPost("api/approvals/approve", {type:r._type, no:r.erp_no, note:note}).then(function(j){
+          if(j && j.ok!==false) apprShowUndo(r, card); else alert((j&&j.error)||"Could not approve.");
+        });
+      };
+    });
+}
+
+// after Approve, show the 10-second Undo bar on the card itself (the real sign happens server-side after the window)
+function apprShowUndo(r, card){
+  card = card || document.getElementById(apprCardId(r));
+  var bar = card && card.querySelector(".appr-undo");
+  if(!bar){ loadApprovals(); return; }
+  var left = 10;
+  bar.style.display = "";
+  function tick(){
+    bar.innerHTML = '<div style="display:flex;align-items:center;gap:10px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:6px 10px">'
+      + '<span>Approving… signs in <b>'+left+'s</b></span><span class="spacer" style="flex:1"></span>'
+      + '<button class="btn ghost m-undo" style="padding:2px 12px">Undo</button></div>';
+    bar.querySelector(".m-undo").onclick = function(){
+      clearInterval(iv); apprAction("api/approvals/undo", r, {});
+    };
+  }
+  tick();
+  var iv = setInterval(function(){ left--; if(left<=0){ clearInterval(iv); loadApprovals(); } else tick(); }, 1000);
 }
 
 function apprWithdraw(r){
-  var reason = prompt("Withdraw this signed document? A reason is required:", "");
-  if(!reason) return;
-  apprAction("api/approvals/withdraw", r, {reason:reason});
+  apprModal("Withdraw — " + (r.title||r.erp_no),
+    '<label style="font-size:13px;color:#667">Reason (required)</label>'
+    + '<textarea class="m-reason" rows="2" style="width:100%;box-sizing:border-box;margin-top:6px;padding:8px;border-radius:8px;border:1px solid #cdd3da"></textarea>'
+    + '<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13px"><input type="checkbox" class="m-tos"> Also send it back to the sender</label>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn ghost m-cancel">Cancel</button><button class="btn primary m-ok">Withdraw</button></div>',
+    function(body, close){
+      body.querySelector(".m-cancel").onclick = close;
+      body.querySelector(".m-ok").onclick = function(){
+        var reason = (body.querySelector(".m-reason").value||"").trim();
+        if(!reason){ alert("A reason is required to withdraw."); return; }
+        var tos = body.querySelector(".m-tos").checked; close();
+        apprAction("api/approvals/withdraw", r, {reason:reason, to_sender:tos});
+      };
+    });
 }
 
 function apprSendBack(r){
-  var kind = confirm("Send back for a CORRECTION (OK) — the sender must fix it in the ERP and re-send.\n\nCancel = just a QUESTION (the sender only answers).") ? "correction" : "question";
-  var reason = prompt("Comment to the sender ("+(kind==="correction"?"correction needed":"question")+") — required:", "");
-  if(!reason){ if(reason==="") alert("A comment is required to send back."); return; }
-  apprAction("api/approvals/sendback", r, {kind:kind, reason:reason});
+  apprModal("Send back — " + (r.title||r.erp_no),
+    '<p style="margin:0 0 8px;font-size:13px;color:#667">Why are you sending it back?</p>'
+    + '<div style="display:flex;gap:8px"><button class="btn m-kind" data-k="correction" aria-selected="true">Correction needed</button>'
+    + '<button class="btn ghost m-kind" data-k="question">Question</button></div>'
+    + '<p style="margin:12px 0 4px;font-size:12px;color:#889" class="m-hint">The sender must fix it in the ERP and re-send.</p>'
+    + '<textarea class="m-reason" rows="3" placeholder="Comment to the sender (required)" style="width:100%;box-sizing:border-box;padding:8px;border-radius:8px;border:1px solid #cdd3da"></textarea>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn ghost m-cancel">Cancel</button><button class="btn primary m-ok">Send back</button></div>',
+    function(body, close){
+      var kind = "correction";
+      body.querySelectorAll(".m-kind").forEach(function(btn){
+        btn.onclick = function(){
+          kind = btn.dataset.k;
+          body.querySelectorAll(".m-kind").forEach(function(x){ x.className = "btn" + (x===btn?"":" ghost"); x.setAttribute("aria-selected", x===btn); });
+          body.querySelector(".m-hint").textContent = (kind==="correction")
+            ? "The sender must fix it in the ERP and re-send." : "The sender only needs to answer — no re-send.";
+        };
+      });
+      body.querySelector(".m-cancel").onclick = close;
+      body.querySelector(".m-ok").onclick = function(){
+        var reason = (body.querySelector(".m-reason").value||"").trim();
+        if(!reason){ alert("A comment is required to send back."); return; }
+        close(); apprAction("api/approvals/sendback", r, {kind:kind, reason:reason});
+      };
+    });
 }
 
 function apprAction(path, r, extra){
@@ -4279,29 +4386,41 @@ function apprAction(path, r, extra){
     });
   };
   fetch('api/whoami').then(function(r){ return r.ok ? r.json() : null; }).then(function(w){
-    if (!w) return;
+    w = w || {};
     var who = document.getElementById('whoami'), out = document.getElementById('signoutBtn');
     var label = {full:'Owner', accountant:'Accounts', production:'Production', floor:'Floor'}[w.role] || w.role || '';
     if (w.user && who){ who.textContent = '👤 ' + w.user + (label ? (' · ' + label) : ''); who.style.display = ''; }
     if (out){ out.style.display = ''; out.onclick = function(){ location.href = '/logout'; }; }
     APPR.role = w.role || 'full';
     var apprTab = document.getElementById('tab-approvals');
-    if (w.role === 'full' || w.role === 'owner'){
-      if (apprTab) apprTab.style.display = '';                 // the owner sees Approvals among the tabs
-    } else if (w.role === 'accountant'){
-      // the accountant sees ONLY Approvals (+ stock count via Closing); hide the owner tabs and land on Approvals
+    if (w.role === 'accountant'){
+      // the accountant sees ONLY Approvals (+ stock count via Closing); hide owner tabs, land on Approvals, and do
+      // NOT run the owner dashboard load (its GETs are 403 for him) so no error banners show.
+      ACCOUNTANT_SHELL = true;
+      document.body.setAttribute('data-role', 'accountant');
       document.querySelectorAll('#tabs button').forEach(function(b){
         b.style.display = (b.dataset.tab === 'approvals' || b.dataset.tab === 'closing') ? '' : 'none';
       });
       if (apprTab) apprTab.style.display = '';
+      try { licenceInfo(); } catch(e){}
       setTab('approvals');
+    } else {
+      if (apprTab) apprTab.style.display = '';                 // the owner sees Approvals among the tabs
+      licenceInfo(); load();
+      if (!STATIC_DATA){ startAutoRefresh(); apprRefreshBadge(); }
     }
-  }).catch(function(){});
+  }).catch(function(){ licenceInfo(); load(); if(!STATIC_DATA) startAutoRefresh(); });
 })();
 
-licenceInfo();
-load();
-if(!STATIC_DATA) startAutoRefresh();
+// the owner's waiting badge must be live without opening the tab: fetch the overview on load and each refresh
+function apprRefreshBadge(){
+  if (STATIC_DATA || ACCOUNTANT_SHELL) return;
+  fetch('api/approvals/overview').then(function(r){ return r.ok ? r.json() : null; }).then(function(ov){
+    if (ov){ APPR.ov = ov; updateApprBadge(); }
+  }).catch(function(){});
+}
+
+if (STATIC_DATA){ licenceInfo(); load(); }
 </script>
 </body>
 </html>
