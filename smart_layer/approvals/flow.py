@@ -192,7 +192,11 @@ def board(con, cfg, mapping, role):
         if not (owner or engine.can_send(dc, role)):
             continue
         rows = engine.queue(con, acfg, doc_type, engine.run_list(con, dc), dc)
-        live_rows = [r for r in rows if not r.get("pre_start")]
+        # pre_start only groups the SENDER's untouched backlog. Once a pre-start doc is acted on (Final, sent back,
+        # approved, changed, withdrawn, awaiting), it must show on the live board for everyone (esp. the owner) - else
+        # it would vanish from both lists. So live = anything not pre_start OR any pre_start row past 'pending';
+        # backfill = only the still-'pending' pre_start rows (shown once so the sender can send them).
+        live_rows = [r for r in rows if not r.get("pre_start") or r.get("state") != "pending"]
         backfill = [r for r in rows if r.get("pre_start") and r.get("state") == "pending"]
         out.append({"doc_type": doc_type, "category": str(dc.get("category") or "accounts"),
                     "send_role": dc.get("send_role"), "urgent": engine.is_urgent(dc),

@@ -2723,6 +2723,30 @@ def test_v0250_approvals_board_roles_and_backfill():
     assert gp2["backfill"] == [] and {r["erp_no"] for r in gp2["rows"]} == {"IGP_YARN-700-20261205"}
 
 
+def test_v0254_prestart_doc_marked_final_stays_on_board():
+    # 0.25.4 bug fix: a doc dated before start_date used to vanish from BOTH lists once the sender marked it Final
+    # (live rows excluded every pre_start row; backfill kept only 'pending'). It must now show on the live board.
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) "
+                "VALUES ('2026-11-01','500','IGP_YARN','B',2)")
+    con.commit()
+    cfg = config.Config({"approvals": {"start_date": "2026-12-01", "backfill_from": "2026-10-01",
+                                       "live_types": ["GP_YARN"]}}, ROOT)
+    no = "IGP_YARN-500-20261101"
+    gp = {x["doc_type"]: x for x in flow.board(con, cfg, m, "accountant")}["GP_YARN"]
+    assert no in {r["erp_no"] for r in gp["backfill"]}                      # pre-start + pending -> backfill only
+    assert no not in {r["erp_no"] for r in gp["rows"]}
+
+    ap.mark_final(con, "GP_YARN", no, "2026-11-01", "acc")                  # sender marks the backlog doc Final
+    for role in ("owner", "accountant"):
+        gp = {x["doc_type"]: x for x in flow.board(con, cfg, m, role)}["GP_YARN"]
+        rows = {r["erp_no"]: r for r in gp["rows"]}
+        assert no in rows and rows[no]["state"] == "final", role            # now on the live board, not vanished
+        assert no not in {r["erp_no"] for r in gp["backfill"]}              # and gone from the sender backlog
+
+
 def test_v0250_approvals_test_folder_override():
     # 0.25 safety: while [approvals].test_folder_id is set, signed PDFs file there, leaving the owner's real tree alone.
     from io import BytesIO
