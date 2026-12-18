@@ -1167,6 +1167,25 @@ def test_v0254_login_rate_limit(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v0254_remove_login_lockout_guard(tmp_path):
+    # remove-login refuses to delete the last 'full' login while other logins remain (avoids owner lockout) unless --force.
+    from smart_layer import cli, weblogin
+    cfgtext = ('[company]\nname="T"\n[erp]\ndriver="sqlite"\npath="d.db"\nmapping="m.toml"\n[store]\npath="s.db"\n'
+               f'[logins.owner]\nrole="full"\npassword="{weblogin.hash_password("o")}"\n'
+               f'[logins.acc]\nrole="accountant"\npassword="{weblogin.hash_password("a")}"\n')
+    p = tmp_path / "config.toml"
+    p.write_text(cfgtext, encoding="utf-8")
+
+    class _Args:
+        def __init__(self, user, force=False):
+            self.user, self.force = user, force
+    assert cli.cmd_remove_login(config.load(p), _Args("owner")) == 1          # refused: last full + others exist
+    assert "owner" in weblogin.load_logins(config.load(p))                    # still there
+    assert cli.cmd_remove_login(config.load(p), _Args("owner", force=True)) == 0   # --force removes it
+    assert "owner" not in weblogin.load_logins(config.load(p))
+    assert cli.cmd_remove_login(config.load(p), _Args("acc")) == 0            # removing a non-last-full is fine
+
+
 def test_v0254_weblogin_unit():
     from smart_layer import weblogin
     import tomllib

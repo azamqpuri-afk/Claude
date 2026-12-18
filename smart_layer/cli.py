@@ -852,6 +852,18 @@ def cmd_remove_login(cfg, args):
         print(f"{path} not found.")
         return 1
     text = read_text_any(path)
+    current = weblogin.load_logins(cfg)
+    if user.lower() not in current:
+        print(f"No login named '{user}' - nothing changed.")
+        return 1
+    # guard against lockout: removing the last 'full' (owner) login while other logins remain disables full access
+    fulls = [u for u, e in current.items() if e["role"] == "full"]
+    if current[user.lower()]["role"] == "full" and fulls == [user.lower()] and len(current) > 1 \
+            and not getattr(args, "force", False):
+        print(f"Refusing: '{user}' is the only owner (full) login, and other logins exist - removing it would lock "
+              f"everyone out of full access (the shared password is disabled while logins exist). Add another "
+              f"full login first, or pass --force if you really mean to.")
+        return 1
     new_text, removed = weblogin.remove_login_text(text, user)
     if not removed:
         print(f"No login named '{user}' - nothing changed.")
@@ -1065,6 +1077,7 @@ def main(argv=None):
     sub.add_parser("list-logins")                         # 0.25.4: list dashboard logins (names + roles only)
     rl = sub.add_parser("remove-login")
     rl.add_argument("user")
+    rl.add_argument("--force", action="store_true", help="allow removing the last owner (full) login (risks lockout)")
     args = p.parse_args(argv)
     args.config = _resolve_config(args.config)
     if args.cmd == "schema":
