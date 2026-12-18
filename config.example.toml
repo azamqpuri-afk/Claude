@@ -30,7 +30,20 @@ history_days = 400
 [serve]
 host = "0.0.0.0"
 port = 8080
-password = "${DASHBOARD_PASSWORD}"
+password = "${DASHBOARD_PASSWORD}"      # shared password - used ONLY while [logins] below is empty
+# Per-user logins (recommended). Each person gets their own name + password and a role, so (for example) the
+# accountant can send documents for approval but cannot approve them. Create them with the CLI - never type hashes
+# by hand:   SmartLayer.exe set-login owner --role full   then   set-login ACCOUNT --role accountant
+# Roles: full (owner - approves everything), accountant (send for approval + stock count), production (folding
+# screen), floor (view-only shed display). Once ANY login exists the shared password above stops working, so add
+# the owner (--role full) first. list-logins shows names + roles; remove-login <name> deletes one.
+# owner_user = "owner"                  # which login is the owner, for setup messages
+# login_max_per_window = 10             # block an IP after this many failed logins ...
+# login_window_min = 10                 # ... within this many minutes
+# [logins] entries are written here by set-login, e.g.:
+# [logins.owner]
+# role = "full"
+# password = "pbkdf2_sha256$..."        # a salted hash, never the real password
 
 [notify]
 channels = ["console", "ntfy"]

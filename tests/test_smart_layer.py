@@ -1022,6 +1022,176 @@ def test_vAU_floor_role_is_view_only(env):
                 cfg.data[k] = v
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None                                           # don't follow 3xx, so the test can inspect it
+
+
+def _auth(user, pw):
+    return {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()}
+
+
+def _serve_code(cfg):
+    """Spin up the dashboard server and return (code(path, headers, data), shutdown)."""
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_server.handler(web_server.App(cfg)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def code(path, headers=None, data=None):
+        try:
+            req = urllib.request.Request(url + path, headers=headers or {}, data=data)
+            return urllib.request.urlopen(req).getcode()
+        except urllib.error.HTTPError as e:
+            return e.code
+    return code, httpd.shutdown
+
+
+def test_v0254_per_login_credentials_block_escalation(env):
+    # 0.25.4: with [logins] set, the role comes from the matched login, the shared password is dead, and no user name
+    # can become the owner. Reproduces + closes the bug: the accountant could type username "owner" + shared password.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"password": "shared-pass", "login_max_per_window": 0}   # rate limit off for this test
+    cfg.data["logins"] = {
+        "owner": {"role": "full", "password": weblogin.hash_password("owner-pw")},
+        "ACCOUNT": {"role": "accountant", "password": weblogin.hash_password("acct-pw")},
+    }
+    code, shutdown = _serve_code(cfg)
+    jpost = lambda h: ({**h, "Content-Type": "application/json"}, b"{}")
+    try:
+        assert code("/api/data", _auth("owner", "owner-pw")) == 200           # owner (full) reaches owner data
+        assert code("/api/data", _auth("Owner", "owner-pw")) == 200           # user name is case-insensitive
+        # the accountant cannot perform owner approvals actions (POST gating requires full)
+        h, b = jpost(_auth("ACCOUNT", "acct-pw"))
+        assert code("/api/approvals/approve", h, b) == 403
+        assert code("/api/approvals/withdraw", h, b) == 403
+        # ESCALATION CLOSED: the accountant's password under the name "owner" is rejected (wrong password for owner)
+        assert code("/api/data", _auth("owner", "acct-pw")) == 401
+        # an unknown user, and the now-dead shared password under any name, are rejected
+        assert code("/api/data", _auth("ghost", "owner-pw")) == 401
+        assert code("/api/data", _auth("owner", "shared-pass")) == 401
+        assert code("/api/data", _auth("anyone", "shared-pass")) == 401
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
+def test_v0254_login_session_and_signout(env):
+    # 0.25.4: the browser flow - POST /login sets an HttpOnly session cookie, the cookie grants the role (no Basic
+    # popup), /logout clears it, and Basic auth still works for scripts.
+    from smart_layer import weblogin
+    import urllib.parse
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"owner": {"role": "full", "password": weblogin.hash_password("owner-pw")}}
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_server.handler(web_server.App(cfg)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def req(path, headers=None, data=None, redirect=True):
+        op = urllib.request.build_opener() if redirect else urllib.request.build_opener(_NoRedirect())
+        try:
+            r = op.open(urllib.request.Request(url + path, headers=headers or {}, data=data))
+            return r.getcode(), r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+    try:
+        # no session: a browser page load is redirected to /login (not a 401 Basic popup)
+        c, h, _ = req("/", redirect=False)
+        assert c == 303 and h.get("Location") == "/login"
+        # a page with no session: /api returns a plain 401 with NO WWW-Authenticate (so no Basic popup)
+        c, h, _ = req("/api/data", redirect=False)
+        assert c == 401 and h.get("WWW-Authenticate") is None
+        # wrong password on the login form -> 401, no cookie
+        form = urllib.parse.urlencode({"user": "owner", "password": "nope"}).encode()
+        c, h, _ = req("/login", {"Content-Type": "application/x-www-form-urlencoded"}, form, redirect=False)
+        assert c == 401 and "sl_session=" not in (h.get("Set-Cookie") or "")
+        # correct login -> 303 to / with an HttpOnly SameSite=Strict session cookie
+        form = urllib.parse.urlencode({"user": "owner", "password": "owner-pw"}).encode()
+        c, h, _ = req("/login", {"Content-Type": "application/x-www-form-urlencoded"}, form, redirect=False)
+        assert c == 303 and h.get("Location") == "/"
+        setc = h.get("Set-Cookie") or ""
+        assert "sl_session=" in setc and "HttpOnly" in setc and "SameSite=Strict" in setc
+        token = setc.split("sl_session=", 1)[1].split(";", 1)[0]
+        cookie = {"Cookie": f"sl_session={token}"}
+        # the cookie now grants the owner role with no Authorization header
+        assert req("/api/data", cookie)[0] == 200
+        assert req("/api/whoami", cookie)[2].decode().count("owner") >= 1
+        # logout clears the session; the cookie no longer works
+        c, h, _ = req("/logout", cookie, redirect=False)
+        assert c == 303 and h.get("Location") == "/login" and "Max-Age=0" in (h.get("Set-Cookie") or "")
+        assert req("/api/data", cookie, redirect=False)[0] == 401
+        # Basic auth still works for scripts (same [logins] check, no full fallback)
+        assert req("/api/data", _auth("owner", "owner-pw"))[0] == 200
+        assert req("/api/data", _auth("owner", "nope"), redirect=False)[0] == 401
+    finally:
+        httpd.shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
+def test_v0254_empty_logins_keeps_shared_password(env):
+    # backward compatibility: while [logins] is empty the shared [serve] password still works (an update locks no one out).
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"password": "s3cret-pass"}
+    cfg.data["logins"] = {}
+    code, shutdown = _serve_code(cfg)
+    try:
+        assert code("/api/data", _auth("owner", "s3cret-pass")) == 200        # shared password still grants full
+        assert code("/api/data", _auth("owner", "wrong")) == 401
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
+def test_v0254_login_rate_limit(env):
+    # repeated failed logins from one IP are blocked, even once the right password is given.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"login_max_per_window": 2, "login_window_min": 10}
+    cfg.data["logins"] = {"owner": {"role": "full", "password": weblogin.hash_password("owner-pw")}}
+    code, shutdown = _serve_code(cfg)
+    try:
+        assert code("/api/data", _auth("owner", "bad1")) == 401               # fail 1
+        assert code("/api/data", _auth("owner", "bad2")) == 401               # fail 2 -> now at the limit
+        assert code("/api/data", _auth("owner", "owner-pw")) == 401           # blocked despite correct password
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
+def test_v0254_weblogin_unit():
+    from smart_layer import weblogin
+    import tomllib
+    h = weblogin.hash_password("secret")
+    assert h.startswith("pbkdf2_sha256$") and weblogin.verify_password("secret", h)
+    assert not weblogin.verify_password("nope", h) and not weblogin.verify_password("secret", "garbage")
+    assert weblogin.resolve({"owner": {"user": "owner", "role": "full", "hash": h}}, "OWNER", "secret") == "full"
+    assert weblogin.resolve({"owner": {"user": "owner", "role": "full", "hash": h}}, "owner", "nope") is None
+    assert weblogin.resolve({}, "ghost", "x") is None                         # unknown user, no entries
+    # config rewrite preserves other sections, is case-insensitive, and validates
+    text = "[serve]\npassword = \"x\"\n\n[dashboard]\nanimations = true\n"
+    t = weblogin.set_login_text(text, "owner", "full", h)
+    t = weblogin.set_login_text(t, "ACCOUNT", "accountant", weblogin.hash_password("a"))
+    d = tomllib.loads(t)
+    assert d["serve"]["password"] == "x" and d["dashboard"]["animations"] is True
+    assert set(d["logins"]) == {"owner", "ACCOUNT"} and d["logins"]["owner"]["role"] == "full"
+    t2, removed = weblogin.remove_login_text(t, "account")                    # case-insensitive removal
+    assert removed and set(tomllib.loads(t2).get("logins", {})) == {"owner"}
+    try:
+        weblogin.set_login_text(text, "owner", "superuser", h)                # bad role rejected
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+
+
 def test_urgent_alerts_are_a_subset_and_pushed_once(env):
     cfg, con = env
     store.set_state(con, "audit_pushed", [])

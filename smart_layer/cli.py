@@ -25,7 +25,7 @@ import os
 import sys
 from datetime import date, timedelta
 
-from . import PRODUCT, __version__, config, erp, notify, schema, store
+from . import PRODUCT, __version__, config, erp, notify, schema, store, weblogin
 
 
 def _open_erp(cfg):
@@ -785,6 +785,86 @@ def cmd_set_password(cfg, args):
     return 0
 
 
+def _config_path(cfg):
+    """The config.toml this run was loaded from (for set-login / remove-login to edit it in place)."""
+    return cfg.source_path if cfg.source_path else (cfg.base_dir / "config.toml")
+
+
+def cmd_set_login(cfg, args):
+    """0.25.4: create or update a dashboard login — a role plus a salted password hash written into config.toml under
+    [logins.<user>]. The password is typed twice (hidden) and never stored or printed in plain text. The config is
+    backed up and validated (tomllib) before and after the edit. Once any login exists the shared [serve] password is
+    disabled, so the first login must include the owner (--role full) or nobody has full access."""
+    import getpass
+    from .config import read_text_any
+    user, role = args.user.strip(), args.role
+    if not weblogin.valid_username(user):
+        print("The user name may use letters, digits, space and _.@- (max 64 characters).")
+        return 1
+    path = _config_path(cfg)
+    if not path.exists():
+        print(f"{path} not found - run setup first.")
+        return 1
+    text = read_text_any(path)
+    existing = weblogin.load_logins(cfg)
+    pw = getpass.getpass(f"Password for dashboard login '{user}' (role {role}; typing is hidden): ")
+    if not pw:
+        print("No password entered - nothing changed.")
+        return 1
+    if getpass.getpass("Re-enter to confirm: ") != pw:
+        print("The two entries did not match - nothing changed.")
+        return 1
+    try:
+        new_text = weblogin.set_login_text(text, user, role, weblogin.hash_password(pw))
+    except ValueError as e:
+        print(f"Could not set the login: {e}")
+        return 1
+    backup = path.with_suffix(path.suffix + ".bak")
+    backup.write_text(text, encoding="utf-8")             # keep the previous config.toml as .bak before writing
+    path.write_text(new_text, encoding="utf-8")
+    print(f"Dashboard login '{user}' set to role '{role}'. (Previous config saved to {backup.name}.)")
+    has_full = role == "full" or any(e["role"] == "full" for u, e in existing.items() if u != user.lower())
+    if not has_full:
+        print("WARNING: no 'full' (owner) login exists yet. The shared password is now disabled, so add the owner "
+              "login before relying on this:  SmartLayer.exe set-login owner --role full")
+    print("The dashboard uses it on its next start. Device tokens (floor / folding) are unaffected.")
+    return 0
+
+
+def cmd_list_logins(cfg, args):
+    """0.25.4: list the dashboard logins (names + roles only - never the hashes)."""
+    rows = weblogin.list_logins(cfg)
+    if not rows:
+        print("No per-user logins set. The shared [serve] password is in use (set one with set-login).")
+        return 0
+    print(f"{len(rows)} dashboard login(s):")
+    for user, role in rows:
+        print(f"  {user:<24} {role}")
+    return 0
+
+
+def cmd_remove_login(cfg, args):
+    """0.25.4: remove a dashboard login from config.toml (backed up + validated first)."""
+    from .config import read_text_any
+    user = args.user.strip()
+    path = _config_path(cfg)
+    if not path.exists():
+        print(f"{path} not found.")
+        return 1
+    text = read_text_any(path)
+    new_text, removed = weblogin.remove_login_text(text, user)
+    if not removed:
+        print(f"No login named '{user}' - nothing changed.")
+        return 1
+    backup = path.with_suffix(path.suffix + ".bak")
+    backup.write_text(text, encoding="utf-8")
+    path.write_text(new_text, encoding="utf-8")
+    print(f"Removed dashboard login '{user}'. (Previous config saved to {backup.name}.)")
+    if not weblogin.load_logins(config.load(path)):
+        print("No logins remain - the shared [serve] password is active again.")
+    return 0
+
+
 def cmd_licence(cfg, args):
     from . import licence
     if args.action == "install":
@@ -979,6 +1059,12 @@ def main(argv=None):
     at = sub.add_parser("approvals-test")                 # 0.25.2: sign one doc into test_folder_id (live check)
     at.add_argument("doc_type")
     at.add_argument("erp_no")
+    sl = sub.add_parser("set-login")                      # 0.25.4: per-user dashboard login (role + hashed password)
+    sl.add_argument("user")
+    sl.add_argument("--role", required=True, choices=list(weblogin.ROLES))
+    sub.add_parser("list-logins")                         # 0.25.4: list dashboard logins (names + roles only)
+    rl = sub.add_parser("remove-login")
+    rl.add_argument("user")
     args = p.parse_args(argv)
     args.config = _resolve_config(args.config)
     if args.cmd == "schema":
@@ -1059,6 +1145,7 @@ def main(argv=None):
             "status": cmd_status, "grants": cmd_grants, "licence": cmd_licence,
             "install-mapping": cmd_install_mapping,
             "approvals-consent": cmd_approvals_consent, "approvals-test": cmd_approvals_test,
+            "set-login": cmd_set_login, "list-logins": cmd_list_logins, "remove-login": cmd_remove_login,
             "set-password": cmd_set_password}[args.cmd](cfg, args)
 
 

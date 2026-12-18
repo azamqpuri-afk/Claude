@@ -255,7 +255,16 @@ DEFAULTS = {
     "reconcile": {},                      # see smart_layer/reports/reconcile.py
     "licence": {},                        # file = "license.key" (next to config.toml)
     "sources": {},                        # extra databases, e.g. [sources.scoreboard] for a loom monitoring system
-    "serve": {"host": "127.0.0.1", "port": 8080},
+    "serve": {"host": "127.0.0.1", "port": 8080,
+              # 0.25.4 per-login credentials: each dashboard login is a [logins.<name>] entry (role + salted hash,
+              # written by `set-login`). While [logins] is empty the single shared `password` below still works
+              # (so an update locks no one out); once ANY login exists the shared password is disabled and every
+              # request must match a [logins] entry. owner_user names the full (owner) login for setup messages.
+              "owner_user": "owner",
+              "login_max_per_window": 10,          # block an IP after this many failed logins within the window
+              "login_window_min": 10,              # ... measured over this many minutes
+              "session_hours": 12},                # a dashboard login's idle timeout (cookie session); refreshed on use
+    "logins": {},                                  # {name: {role = "full|accountant|production|floor", password = "<hash>"}}
     "dashboard": {"animations": True,         # Overview "what changed" animations on each auto-refresh
                   "show_amounts": True,        # show money amounts (turn off for a shared office screen)
                   "refresh_seconds": 300,      # auto-refresh the dashboard this often (aligned to the live sync)

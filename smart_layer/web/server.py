@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote_plus as _unquote
 
-from .. import store
+from .. import store, weblogin
 from . import data
 
 PAGE = Path(__file__).with_name("dashboard.html")
@@ -58,6 +58,27 @@ def _verify_html(data, too_many=False):
              "</style></head><body><div class=card>") + inner +
             "<p class=foot>Document approval status - verified by Smart Layer.</p></div></body></html>").encode("utf-8")
 
+def _login_html(company="Smart Layer", error=False):
+    import html
+    err = '<p class="err">Wrong name or password.</p>' if error else ""
+    return (("<!doctype html><html lang=en><head><meta charset=utf-8>"
+             "<meta name=viewport content='width=device-width,initial-scale=1'>"
+             "<title>Sign in</title><style>"
+             "body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f5f6f8;color:#1a1a1a}"
+             ".card{max-width:360px;margin:12vh auto;background:#fff;border-radius:14px;padding:28px 24px;"
+             "box-shadow:0 2px 16px rgba(0,0,0,.08)}h1{font-size:19px;margin:0 0 4px}.sub{color:#778;font-size:13px;margin:0 0 18px}"
+             "label{display:block;font-size:13px;color:#556;margin:12px 0 4px}"
+             "input{width:100%;box-sizing:border-box;padding:11px;border:1px solid #cdd3da;border-radius:9px;font-size:16px}"
+             "button{width:100%;margin-top:18px;padding:12px;border:0;border-radius:9px;background:#0d7a68;color:#fff;"
+             "font-size:16px;font-weight:600;cursor:pointer}.err{color:#b42318;font-size:13px;margin:10px 0 0}"
+             "</style></head><body><div class=card>"
+             f"<h1>{html.escape(company)}</h1><p class=sub>Sign in to continue</p>"
+             '<form method=post action="/login" autocomplete=off>'
+             '<label for=u>User</label><input id=u name=user autocapitalize=none autocorrect=off autofocus>'
+             '<label for=p>Password</label><input id=p name=password type=password>'
+             f'<button type=submit>Sign in</button>{err}</form>'
+             "</div></body></html>").encode("utf-8"))
+
 ENTITY_LABELS = {
     "items": "Store items", "stock_balances": "Stock balances", "store_receipts": "Store receipts (GRN)",
     "store_issues": "Store issues", "parties": "Parties", "accounts": "Accounts", "ledger_entries": "Ledger entries",
@@ -85,12 +106,75 @@ class App:
                                                      + (cfg["dashboard"].get("production_users") or [])))
         self.production_token = str(cfg["folding"].get("token") or "")
         self.accountant_users = set(str(u) for u in ((cfg["stock_count"] or {}).get("accountant_users") or []))
+        # 0.25.4 per-login credentials: each [logins.<name>] has a role + salted hash. While this is empty the legacy
+        # shared password + user-name roles apply; once non-empty the shared password is disabled and only these count.
+        self.logins = weblogin.load_logins(cfg)
+        self.owner_user = str(cfg["serve"].get("owner_user") or "owner")
+        try:
+            self.login_max = int(cfg["serve"].get("login_max_per_window", 10) or 0)
+        except (TypeError, ValueError):
+            self.login_max = 10
+        try:
+            self.login_window = float(cfg["serve"].get("login_window_min", 10) or 10) * 60.0
+        except (TypeError, ValueError):
+            self.login_window = 600.0
+        self._login_fails = {}                              # ip -> [monotonic timestamps] of failed logins (rate limit)
+        try:
+            self.session_ttl = float(cfg["serve"].get("session_hours", 12) or 12) * 3600.0
+        except (TypeError, ValueError):
+            self.session_ttl = 12 * 3600.0
+        self._auth_sessions = {}                            # 0.25.4: cookie token -> {"user","role","last"} (login sessions)
         self.sessions = {}
         self.lock = threading.Lock()
         self._syncing = False
         self._sync_info = {"running": False, "kind": None, "finished_at": None, "error": None}
         self._amap = None                                   # 0.25 Approvals: cached doctype-registry mapping
         self._verify_hits = {}                              # 0.25 Approvals: per-IP rate limit for the public /verify page
+
+    def login_blocked(self, ip):
+        """True when `ip` has too many recent failed logins (brute-force guard)."""
+        if not self.login_max:
+            return False
+        import time as _t
+        with self.lock:
+            xs = [t for t in self._login_fails.get(ip, []) if t > _t.monotonic() - self.login_window]
+            self._login_fails[ip] = xs
+            return len(xs) >= self.login_max
+
+    def record_login_fail(self, ip, user):
+        """Record a failed login for the rate limit and log it as user + ip + time — never the password."""
+        import time as _t
+        with self.lock:
+            self._login_fails.setdefault(ip, []).append(_t.monotonic())
+        print(f"[login] failed user={str(user)[:40]!r} ip={ip} at {date.today().isoformat()}", flush=True)
+
+    def new_session(self, user, role):
+        """Open a login session and return its opaque cookie token."""
+        import secrets
+        import time as _t
+        token = secrets.token_urlsafe(32)
+        with self.lock:
+            self._auth_sessions[token] = {"user": user, "role": role, "last": _t.monotonic()}
+        return token
+
+    def session_identity(self, token):
+        """{'user','role'} for a live session token (refreshing its idle clock), or None when missing/expired."""
+        import time as _t
+        if not token:
+            return None
+        with self.lock:
+            s = self._auth_sessions.get(token)
+            if not s:
+                return None
+            if _t.monotonic() - s["last"] > self.session_ttl:
+                self._auth_sessions.pop(token, None)
+                return None
+            s["last"] = _t.monotonic()                      # sliding idle timeout
+            return {"user": s["user"], "role": s["role"]}
+
+    def drop_session(self, token):
+        with self.lock:
+            self._auth_sessions.pop(token, None)
 
     # ---- 0.25 Approvals ------------------------------------------------------------------------
     def _mapping(self):
@@ -1654,9 +1738,13 @@ def handler(app):
             return None
 
         def _role(self):
-            """Item AU: 'full' (the owner's dashboard) or 'floor' (view-only shed display), or None when unauthorised.
-            A floor device token (query ?floor_token= or the sl_floor cookie) grants the floor role with NO password;
-            a basic-auth user listed in [dashboard] floor_users is floor; any other valid password is a full login."""
+            """The caller's role: 'full' (owner), 'accountant', 'production', 'floor', or None when unauthorised.
+
+            Device tokens (floor / production) grant their role with no password. Otherwise, from 0.25.4, when any
+            [logins] entry exists EVERY request must match one (user name case-insensitive, salted-hash password) and
+            the role is that entry's role — the old shared password is disabled, so an unknown name can no longer
+            become the owner. While [logins] is empty the legacy behaviour applies (shared [serve] password, with the
+            role taken from the floor/production/accountant user lists, defaulting to full)."""
             tok = app.floor_token
             qs = self.path.partition("?")[2]
             q = dict(p.split("=", 1) for p in qs.split("&") if "=" in p)
@@ -1672,13 +1760,26 @@ def handler(app):
                 ck = self._cookie("sl_prod")
                 if ck and hmac.compare_digest(ck, app.production_token):
                     return "production"
+            if app.logins:                                    # 0.25.4: a browser login session (cookie from /login)
+                ident = app.session_identity(self._cookie("sl_session"))
+                if ident:
+                    return ident["role"]
             h = self.headers.get("Authorization", "")
             if h.startswith("Basic "):
+                ip = self.client_address[0] if self.client_address else "?"
                 try:
                     user, pw = base64.b64decode(h[6:]).decode("utf-8").split(":", 1)
                 except (ValueError, UnicodeDecodeError):
                     return None
-                if app.password and not hmac.compare_digest(pw, app.password):
+                if app.login_blocked(ip):                     # too many recent failures from this IP: refuse
+                    return None
+                if app.logins:                                # 0.25.4: per-login mode (shared password disabled)
+                    role = weblogin.resolve(app.logins, user, pw)
+                    if role is None:
+                        app.record_login_fail(ip, user)
+                    return role
+                if app.password and not hmac.compare_digest(pw, app.password):   # legacy shared-password mode
+                    app.record_login_fail(ip, user)
                     return None
                 if user in app.floor_users:
                     return "floor"
@@ -1687,7 +1788,7 @@ def handler(app):
                 if user in app.accountant_users:                  # 0.24: the accountant who does the stock count
                     return "accountant"
                 return "full"
-            return "full" if not app.password else None
+            return "full" if (not app.password and not app.logins) else None
 
         _FLOOR_PATHS = ("/floor", "/api/floor")
         _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary")
@@ -1708,13 +1809,51 @@ def handler(app):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        def _redirect(self, location, cookie=None):
+            self.send_response(303)
+            self.send_header("Location", location)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _deny_or_login(self, p0):
+            """Per-login mode: send a browser page-load to the login page; answer /api and scripts with a plain 401
+            (no WWW-Authenticate, so no Basic popup — the page's own fetch handles it). Legacy mode: the Basic popup."""
+            if app.logins:
+                if not p0.startswith("/api/"):
+                    return self._redirect("/login")
+                self.send_response(401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._deny()
+
+        def _company(self):
+            try:
+                return str(app.cfg["company"].get("name") or "Smart Layer")
+            except Exception:
+                return "Smart Layer"
+
         def do_GET(self):
             p0 = self.path.partition("?")[0]
             if p0 == "/verify" or p0.startswith("/verify/"):            # 0.25: the ONE page reachable with no login
                 return self._verify(p0[len("/verify/"):] if p0.startswith("/verify/") else "")
+            if p0 == "/login":                                          # 0.25.4: login page (replaces the Basic popup)
+                if app.logins and app.session_identity(self._cookie("sl_session")):
+                    return self._redirect("/")                          # already signed in
+                return self._emit(200, _login_html(self._company()), "text/html; charset=utf-8", {})
+            if p0 == "/logout":                                         # 0.25.4: clear the session, back to login
+                app.drop_session(self._cookie("sl_session"))
+                return self._redirect("/login", cookie="sl_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+            if p0 == "/approvals":                                      # old bookmark -> the portal's Approvals section
+                return self._redirect("/#approvals")
             role = self._role()
             if role is None:
-                return self._deny()
+                return self._deny_or_login(p0)
+            if p0 == "/api/whoami":                                     # 0.25.4: who is signed in (for the header)
+                ident = app.session_identity(self._cookie("sl_session")) or {}
+                return self._emit(200, {"user": ident.get("user"), "role": role}, "application/json; charset=utf-8", {})
             path, _, query = self.path.partition("?")
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
@@ -1798,10 +1937,33 @@ def handler(app):
             self.end_headers()
             self.wfile.write(body)
 
+        def _login_post(self):
+            """0.25.4: validate a login-form POST, open a session, set the cookie and go to the portal."""
+            ip = self.client_address[0] if self.client_address else "?"
+            if app.login_blocked(ip):
+                return self._emit(429, _login_html(self._company(), error=True), "text/html; charset=utf-8",
+                                  {"Retry-After": "60"})
+            try:
+                n = min(int(self.headers.get("Content-Length", 0)), 4000)
+                body = self.rfile.read(n).decode("utf-8", "replace")
+            except (ValueError, OSError):
+                body = ""
+            form = {k: _unquote(v) for seg in body.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+            user, pw = form.get("user", "").strip(), form.get("password", "")
+            role = weblogin.resolve(app.logins, user, pw) if app.logins else None
+            if role is None:
+                app.record_login_fail(ip, user)
+                return self._emit(401, _login_html(self._company(), error=True), "text/html; charset=utf-8", {})
+            token = app.new_session(user, role)
+            cookie = f"sl_session={token}; Path=/; HttpOnly; SameSite=Strict"   # no Secure: dashboard is http on the LAN
+            return self._redirect("/", cookie=cookie)
+
         def do_POST(self):
+            if self.path.partition("?")[0] == "/login":      # 0.25.4: sign in (unauthenticated by definition)
+                return self._login_post()
             role = self._role()
             if role is None:
-                return self._deny()
+                return self._deny_or_login(self.path.partition("?")[0])
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action":   # 0.24: the folder posts only his actions

@@ -509,6 +509,8 @@
     <button class="hbtn" id="styleBtn" title="Look &amp; feel" aria-expanded="false">✨</button>
     <button class="hbtn" id="licBtn" title="Licence">🔑</button>
     <button class="hbtn" id="themeBtn">🌙 <span>Dark</span></button>
+    <span class="hbtn" id="whoami" style="display:none;cursor:default"></span>
+    <button class="hbtn" id="signoutBtn" style="display:none" title="Sign out">⎋ Sign out</button>
   </header>
   <div class="schemeMenu" id="styleMenu"><h4>Look &amp; feel</h4></div>
   <div class="banner" id="licBanner"></div>
@@ -3986,6 +3988,25 @@ $("#askForm").onsubmit=async(e)=>{
   try{ var r=await fetch("api/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q,session})}); var j=await r.json(); wait.remove(); say(j.answer||j.error||"No answer.","bot",j.queries); }
   catch(err){ wait.remove(); say("Could not reach the server.","bot"); }
 };
+
+// 0.25.4: cookie login sessions. Send an expired/No session to the login page, and wire the header sign-out + who.
+(function(){
+  if (STATIC_DATA) return;                       // a saved static dashboard has no live server
+  var _f = window.fetch;
+  window.fetch = function(){
+    return _f.apply(this, arguments).then(function(r){
+      if (r && r.status === 401 && location.pathname.indexOf('/login') < 0){ location.href = '/login'; }
+      return r;
+    });
+  };
+  fetch('api/whoami').then(function(r){ return r.ok ? r.json() : null; }).then(function(w){
+    if (!w) return;
+    var who = document.getElementById('whoami'), out = document.getElementById('signoutBtn');
+    var label = {full:'Owner', accountant:'Accounts', production:'Production', floor:'Floor'}[w.role] || w.role || '';
+    if (w.user && who){ who.textContent = '👤 ' + w.user + (label ? (' · ' + label) : ''); who.style.display = ''; }
+    if (out){ out.style.display = ''; out.onclick = function(){ location.href = '/logout'; }; }
+  }).catch(function(){});
+})();
 
 licenceInfo();
 load();
