@@ -30,17 +30,43 @@ def _ymd(doc_date):
     return re.sub(r"\D", "", str(doc_date or "")[:10])
 
 
-def signed_name(prefix, approval_id, drive_code, doc_date):
-    """The signed file name and its stable doc tail. Name = '<prefix>(<id>) - SIGNED - <code>-<yyyymmdd>.pdf'; the
-    tail '<code>-<yyyymmdd>' is what the monthly checker parses and what identifies the doc across re-signs (the
-    prefix/version change, the tail does not)."""
+def _dmy(doc_date):
+    """'2026-11-30' -> '30-11-2026' (the owner's file-name date format); '' if it can't be read."""
+    d = _ymd(doc_date)
+    return f"{d[6:8]}-{d[4:6]}-{d[:4]}" if len(d) == 8 else ""
+
+
+def _sanitize(s):
+    """Make a string safe inside a Drive file name: drop path separators and control chars, collapse spaces."""
+    s = re.sub(r"[\\/\r\n\t]+", " ", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip()[:120]
+
+
+def _doc_base(display, printed_no, doc_date):
+    """The human stem of a signed file: '<display name> - <printed no> - dd-mm-yyyy' (missing parts dropped)."""
+    parts = [p for p in (_sanitize(display), _sanitize(printed_no), _dmy(doc_date)) if p]
+    return " - ".join(parts) or "document"
+
+
+def signed_name(display, printed_no, doc_date, drive_code, version=1):
+    """The signed file name (human-readable) and its stable identity tail. 0.25.4: the NAME is
+    '<display> - <printed no> - dd-mm-yyyy[ (vN)].pdf' (vN for a re-approval, N>=2); the TAIL '<drive_code>-<yyyymmdd>'
+    is the stable identity kept in the Drive file DESCRIPTION (not the name), so verify/lookup and re-sign matching do
+    not depend on the display name."""
+    base = _doc_base(display, printed_no, doc_date)
+    ver = f" (v{int(version)})" if int(version or 1) > 1 else ""
     tail = f"{drive_code}-{_ymd(doc_date)}"
-    return f"{prefix}({approval_id}) - SIGNED - {tail}.pdf", tail
+    return f"{base}{ver}.pdf", tail
 
 
-def withdrawn_name(prefix, approval_id, drive_code, doc_date):
-    """The name a signed copy is renamed to when withdrawn: '<prefix>(<id>) - WITHDRAWN - <code>-<yyyymmdd>.pdf'."""
-    return f"{prefix}({approval_id}) - WITHDRAWN - {drive_code}-{_ymd(doc_date)}.pdf"
+def withdrawn_name(display, printed_no, doc_date):
+    """A signed copy's name once withdrawn: '<display> - <printed no> - dd-mm-yyyy - WITHDRAWN.pdf'."""
+    return f"{_doc_base(display, printed_no, doc_date)} - WITHDRAWN.pdf"
+
+
+def replaced_name(display, printed_no, doc_date, prior_version):
+    """A superseded prior version's name when archived on re-sign: '... (v<prior> - replaced).pdf'."""
+    return f"{_doc_base(display, printed_no, doc_date)} (v{int(prior_version or 1)} - replaced).pdf"
 
 
 def unique_name(existing, name):
@@ -55,11 +81,18 @@ def unique_name(existing, name):
     return f"{stem}-{i}{ext}"
 
 
-def _is_prior_version(file_name, tail):
-    """True when file_name is a signed copy of the same document (same ' - SIGNED - <tail>'), ignoring the prefix and
-    any '-2'/'-3' collision suffix - i.e. an older version to archive on re-sign."""
+def _is_prior_version(f, tail):
+    """True when a Drive child `f` is a signed copy of the same document (identity `tail`). 0.25.4: the tail lives in
+    the file DESCRIPTION; for files written by the old scheme it is still in the name (' - SIGNED - <tail>'), so both
+    are matched. Accepts a dict (preferred) or, for the old callers/tests, a bare name string."""
+    if isinstance(f, dict):
+        if str(f.get("description") or "").strip() == tail:
+            return True
+        name = str(f.get("name") or "")
+    else:
+        name = str(f)
     m = f" - SIGNED - {tail}"
-    return (m + ".pdf") in file_name or re.search(re.escape(m) + r"-\d+\.pdf$", file_name) is not None
+    return (m + ".pdf") in name or re.search(re.escape(m) + r"-\d+\.pdf$", name) is not None
 
 
 # ---- Drive wrapper (thin; the only Google-touching surface) ----------------------------------
@@ -79,7 +112,8 @@ class Drive:
         return str(s).replace("\\", "\\\\").replace("'", "\\'")
 
     def children(self, parent_id, name=None, folders_only=False):
-        """List non-trashed children of a folder, optionally by exact name / folders only. Returns [{id, name, mimeType}]."""
+        """List non-trashed children of a folder. Returns [{id, name, mimeType, description}]; description carries a
+        signed file's stable identity tail (0.25.4), kept out of the human file name."""
         q = f"'{self._q_escape(parent_id)}' in parents and trashed=false"
         if name is not None:
             q += f" and name='{self._q_escape(name)}'"
@@ -88,7 +122,7 @@ class Drive:
         out, page = [], None
         while True:
             resp = self.svc.files().list(q=q, pageSize=200, pageToken=page,
-                                         fields="nextPageToken, files(id, name, mimeType)",
+                                         fields="nextPageToken, files(id, name, mimeType, description)",
                                          supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
             out.extend(resp.get("files", []))
             page = resp.get("nextPageToken")
@@ -111,10 +145,12 @@ class Drive:
             except Exception as e:
                 print(f"[approvals] folder share (Viewer) failed: {type(e).__name__}"[:120], flush=True)
 
-    def upload(self, parent_id, name, data, mime="application/pdf"):
+    def upload(self, parent_id, name, data, mime="application/pdf", description=None):
         from googleapiclient.http import MediaIoBaseUpload
         media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mime, resumable=False)
         meta = {"name": name, "parents": [parent_id]}
+        if description:
+            meta["description"] = description               # the stable identity tail, kept out of the file name
         f = self.svc.files().create(body=meta, media_body=media, fields="id", supportsAllDrives=True).execute()
         return f["id"]
 
@@ -160,12 +196,14 @@ def ensure_child_folder(drive, parent_id, name):
     return find_child_folder(drive, parent_id, name) or drive.create_folder(parent_id, name)
 
 
-def file_signed_pdf(drive, root_id, drive_folder, data, name, tail, *, archive_folder="Archive", replace=False):
-    """File the signed PDF into Approved/<drive_folder>. On a re-sign (replace=True) the prior signed copies of the
-    same document (matched by `tail`) are first moved to Approved/<archive_folder>/<drive_folder>, so the new file
-    takes the clean name; on a first sign a name collision gets a '-2'/'-3' suffix. Returns {file_id, name, folder_id,
-    archived:[...]}. Raises DriveError if the type's Approved subfolder does not exist (it must be created by the
-    owner, per his decision to file into the EXISTING tree)."""
+def file_signed_pdf(drive, root_id, drive_folder, data, name, tail, *, archive_folder="Archive", replace=False,
+                    replaced_as=None):
+    """File the signed PDF into Approved/<drive_folder>, with the identity `tail` stored in the file's description. On a
+    re-sign (replace=True) the prior signed copies of the same document (matched by `tail`, in the description or the
+    old name scheme) are moved to Approved/<archive_folder>/<drive_folder> and, when `replaced_as` is given, renamed to
+    it ('... (vN - replaced).pdf'); the new file then takes the clean name. On a first sign a name collision gets a
+    '-2'/'-3' suffix. Returns {file_id, name, folder_id, archived:[...]}. Raises DriveError if the type's Approved
+    subfolder does not exist (it must be created by the owner, who files into the EXISTING tree)."""
     folder_id = find_child_folder(drive, root_id, drive_folder)
     if not folder_id:
         raise DriveError(f"Approved subfolder not found: {drive_folder!r} (it must exist under the Approved root)")
@@ -173,18 +211,25 @@ def file_signed_pdf(drive, root_id, drive_folder, data, name, tail, *, archive_f
     names = {f["name"] for f in existing}
     archived = []
     if replace:
-        priors = [f for f in existing if _is_prior_version(f["name"], tail)]
+        priors = [f for f in existing if _is_prior_version(f, tail)]
         if priors:
             arch_root = ensure_child_folder(drive, root_id, archive_folder)
             arch_dir = ensure_child_folder(drive, arch_root, drive_folder)
-            for f in priors:
+            arch_existing = {f["name"] for f in drive.children(arch_dir)}
+            for i, f in enumerate(priors):
                 drive.move(f["id"], arch_dir, folder_id)
-                archived.append(f["name"])
+                if replaced_as:
+                    rn = unique_name(arch_existing, replaced_as if i == 0 else unique_name({replaced_as}, replaced_as))
+                    drive.rename(f["id"], rn)
+                    arch_existing.add(rn)
+                    archived.append(rn)
+                else:
+                    archived.append(f["name"])
                 names.discard(f["name"])
         final = name
     else:
         final = unique_name(names, name)
-    file_id = drive.upload(folder_id, final, data)
+    file_id = drive.upload(folder_id, final, data, description=tail)
     return {"file_id": file_id, "name": final, "folder_id": folder_id, "archived": archived}
 
 

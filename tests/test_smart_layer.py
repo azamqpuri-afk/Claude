@@ -2596,10 +2596,10 @@ class _FakeDrive:
         self.files = {}
         self._n = 0
 
-    def _add(self, name, parent, folder, data=None):
+    def _add(self, name, parent, folder, data=None, description=None):
         self._n += 1
         fid = f"id{self._n}"
-        self.files[fid] = {"name": name, "parent": parent, "folder": folder, "data": data}
+        self.files[fid] = {"name": name, "parent": parent, "folder": folder, "data": data, "description": description}
         return fid
 
     def children(self, parent_id, name=None, folders_only=False):
@@ -2611,14 +2611,15 @@ class _FakeDrive:
                 continue
             if folders_only and not f["folder"]:
                 continue
-            out.append({"id": fid, "name": f["name"], "mimeType": "folder" if f["folder"] else "pdf"})
+            out.append({"id": fid, "name": f["name"], "mimeType": "folder" if f["folder"] else "pdf",
+                        "description": f.get("description")})
         return out
 
     def create_folder(self, parent_id, name):
         return self._add(name, parent_id, True)
 
-    def upload(self, parent_id, name, data, mime="application/pdf"):
-        return self._add(name, parent_id, False, data)
+    def upload(self, parent_id, name, data, mime="application/pdf", description=None):
+        return self._add(name, parent_id, False, data, description=description)
 
     def move(self, file_id, add_parent, remove_parent):
         self.files[file_id]["parent"] = add_parent
@@ -2633,35 +2634,37 @@ class _FakeDrive:
         self.files[file_id]["data"] = data
 
 
-def test_v0250_approvals_drive_naming_and_filing():
-    # 0.25: the signed PDF files into Approved/<drive_folder> with the agreed name; a first-sign collision gets a
-    # '-2'; a re-sign archives the prior copy to Archive/<drive_folder> and takes the clean name. Pure + fake Drive.
+def test_v0254_approvals_drive_naming_and_filing():
+    # 0.25.4: the signed PDF files into Approved/<drive_folder> with a human name (type - no - dd-mm-yyyy); its stable
+    # identity tail lives in the Drive file DESCRIPTION; a re-sign archives the prior copy as "(vN - replaced)" and the
+    # new one takes "(v2)"; withdrawn is "... - WITHDRAWN.pdf". Pure helpers + fake Drive.
     from smart_layer.approvals import drive as dv
-    name, tail = dv.signed_name("SL", 7, "OGP-603", "2026-11-30")
-    assert name == "SL(7) - SIGNED - OGP-603-20261130.pdf" and tail == "OGP-603-20261130"
-    assert dv.unique_name(set(), name) == name
-    assert dv.unique_name({name}, name) == "SL(7) - SIGNED - OGP-603-20261130-2.pdf"
-    assert dv.unique_name({name, "SL(7) - SIGNED - OGP-603-20261130-2.pdf"}, name).endswith("-3.pdf")
-    assert dv._is_prior_version("document(9) - SIGNED - OGP-603-20261130.pdf", "OGP-603-20261130")
-    assert dv._is_prior_version("x - SIGNED - OGP-603-20261130-2.pdf", "OGP-603-20261130")
-    assert not dv._is_prior_version("x - SIGNED - OGP-604-20261130.pdf", "OGP-603-20261130")
+    name, tail = dv.signed_name("Fabric Outward", "603", "2026-11-30", "OGP-603")
+    assert name == "Fabric Outward - 603 - 30-11-2026.pdf" and tail == "OGP-603-20261130"
+    assert dv.signed_name("Fabric Outward", "603", "2026-11-30", "OGP-603", version=2)[0] \
+        == "Fabric Outward - 603 - 30-11-2026 (v2).pdf"
+    assert dv.withdrawn_name("Fabric Outward", "603", "2026-11-30") == "Fabric Outward - 603 - 30-11-2026 - WITHDRAWN.pdf"
+    assert dv.replaced_name("Fabric Outward", "603", "2026-11-30", 1) == "Fabric Outward - 603 - 30-11-2026 (v1 - replaced).pdf"
+    assert "/" not in dv.signed_name("A/B", "6/0", "2026-11-30", "X")[0]          # sanitised for Drive
+    # identity match: by description (new) and by the old " - SIGNED - <tail>" name (migration)
+    assert dv._is_prior_version({"name": "anything.pdf", "description": "OGP-603-20261130"}, "OGP-603-20261130")
+    assert dv._is_prior_version({"name": "old(9) - SIGNED - OGP-603-20261130.pdf"}, "OGP-603-20261130")
+    assert not dv._is_prior_version({"name": "x.pdf", "description": "OGP-604-20261130"}, "OGP-603-20261130")
 
     d = _FakeDrive()
     root = "ROOT"
     ogp = d.create_folder(root, "OGP (Outward Fabric)")                 # the owner's existing subfolder
     r1 = dv.file_signed_pdf(d, root, "OGP (Outward Fabric)", b"%PDF-1", name, tail)
     assert r1["name"] == name and r1["folder_id"] == ogp and r1["archived"] == []
-    r2 = dv.file_signed_pdf(d, root, "OGP (Outward Fabric)", b"%PDF-2", name, tail)   # first-sign collision
-    assert r2["name"].endswith("-2.pdf")
-    # re-sign (new version): prior copies move to Archive/OGP..., the new one takes the clean name
-    name3, _ = dv.signed_name("SL", 12, "OGP-603", "2026-11-30")
-    r3 = dv.file_signed_pdf(d, root, "OGP (Outward Fabric)", b"%PDF-3", name3, tail, replace=True)
-    assert set(r3["archived"]) == {name, r2["name"]} and r3["name"] == name3
-    arch_root = dv.find_child_folder(d, root, "Archive")
-    arch_dir = dv.find_child_folder(d, arch_root, "OGP (Outward Fabric)")
-    assert {f["name"] for f in d.children(arch_dir)} == {name, r2["name"]}        # both old copies archived
-    assert {f["name"] for f in d.children(ogp)} == {name3}                        # only the new one remains live
-    # a missing Approved subfolder is a hard error (owner files into the EXISTING tree)
+    assert d.files[r1["file_id"]]["description"] == tail                          # identity stored in the description
+    # re-sign to v2: the prior copy is archived as "(v1 - replaced)", the new one is "(v2)"
+    name2, _ = dv.signed_name("Fabric Outward", "603", "2026-11-30", "OGP-603", version=2)
+    repl = dv.replaced_name("Fabric Outward", "603", "2026-11-30", 1)
+    r2 = dv.file_signed_pdf(d, root, "OGP (Outward Fabric)", b"%PDF-2", name2, tail, replace=True, replaced_as=repl)
+    assert r2["name"] == name2 and r2["archived"] == [repl]
+    arch_dir = dv.find_child_folder(d, dv.find_child_folder(d, root, "Archive"), "OGP (Outward Fabric)")
+    assert {f["name"] for f in d.children(arch_dir)} == {repl}                    # prior archived + renamed
+    assert {f["name"] for f in d.children(ogp)} == {name2}                        # only the new one remains live
     with pytest.raises(dv.DriveError):
         dv.file_signed_pdf(d, root, "No Such Folder", b"%PDF", name, tail)
 
@@ -2689,7 +2692,8 @@ def test_v0250_approvals_approve_path_and_change_detection():
     ap.mark_final(con, "GP_YARN", "IGP_YARN-622-20261202", "2026-12-02", "accountant", urgent=False)
     r = flow.approve(con, cfg, m, "GP_YARN", "IGP_YARN-622-20261202", "owner",
                      fetch_fn=lambda dc, base, row: (erp_pdf, "http://x"), drive_obj=d, signature=sig)
-    assert r["state"] == "approved" and r["pdf_name"].startswith("SL(") and r["pdf_name"].endswith("20261202.pdf")
+    # 0.25.4 name: human "<type> - <no> - dd-mm-yyyy.pdf" (identity tail is in the Drive description, not the name)
+    assert r["state"] == "approved" and r["pdf_name"].endswith("02-12-2026.pdf") and "622" in r["pdf_name"]
     assert r["snapshot_hash"] and '"snapshot_hash"' in r["qr_payload"]
     assert any(f["name"] == r["pdf_name"] for f in d.children(d.children(root, folders_only=True)[0]["id"]))  # filed in the subfolder
 
@@ -3020,7 +3024,7 @@ def test_v0250_approvals_undo_withdraw_and_status():
     assert d.children(sub) == []                                         # moved out of the live folder
     arch_root = next(f["id"] for f in d.children(root, folders_only=True) if f["name"] == "Archive")
     arch = next(f["id"] for f in d.children(arch_root, folders_only=True) if f["name"] == "OGP Yarn")
-    wfile = next(f for f in d.children(arch) if " - WITHDRAWN - " in f["name"])
+    wfile = next(f for f in d.children(arch) if f["name"].endswith(" - WITHDRAWN.pdf"))
     assert d.files[wfile["id"]]["data"][:5] == b"%PDF-"                 # archived copy restamped with the WITHDRAWN mark
     cur2 = ap.current(con, "GP_YARN", "OGP_YARN-900-20261205")
     assert cur2["state"] == "final" and cur2["version"] == 2            # fresh version waiting for re-approval

@@ -165,10 +165,13 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
         raise ApprovalError("no [approvals].approved_folder_id configured")
     folder = str(row.get("drive_folder") or "")
     code = str(row.get("drive_code") or f"{doc_type}-{erp_no}")
-    name, tail = drivemod.signed_name(acfg.get("file_prefix") or "SL", cur["id"], code, erp_date)
+    display = row_name(doctype_cfg, doc_type, row)                   # per-row doc_name / type name
+    printed = str(row.get("doc_no") or row.get("printed_no") or _printed_no(erp_no) or "")
+    name, tail = drivemod.signed_name(display, printed, erp_date, code, version=version)
+    replaced_as = drivemod.replaced_name(display, printed, erp_date, version - 1) if version > 1 else None
     res = drivemod.file_signed_pdf(dv, root_id, folder, signed, name, tail,
                                    archive_folder=(acfg.get("archive_folder") or "Archive"),
-                                   replace=(version > 1))
+                                   replace=(version > 1), replaced_as=replaced_as)
 
     # 4. record the snapshot + Drive ref, finalise this version
     return engine.record_approval(con, doc_type, erp_no, snap_hash, snap_json,
@@ -384,7 +387,9 @@ def withdraw(con, cfg, mapping, doc_type, erp_no, reason, who, *, to_sender=Fals
     folder = str(row.get("drive_folder") or "")
     code = str(row.get("drive_code") or f"{doc_type}-{erp_no}")
     erp_date = str(cur["erp_date"] or row.get("erp_date") or "")[:10]
-    wname = drivemod.withdrawn_name(acfg.get("file_prefix") or "SL", cur["id"], code, erp_date)
+    display = row_name(doctype_cfg, doc_type, row)
+    printed = str(row.get("doc_no") or row.get("printed_no") or _printed_no(erp_no) or "")
+    wname = drivemod.withdrawn_name(display, printed, erp_date)
 
     dv = drive_obj
     if dv is None:
