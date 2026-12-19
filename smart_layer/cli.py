@@ -205,6 +205,11 @@ def cmd_folding(cfg, args):
         from .folding import migrate
         print(migrate.import_piece_log(con, cfg, args.import_sheet))
         return 0
+    if getattr(args, "reclassify", False):
+        # re-run the checks over the readings already in the store (no photo reads, no Gemini) - used on upgrade so a
+        # smarter check re-classifies the existing rolls at once, without waiting for the next read tick.
+        print("Reclassified rolls (no reads):", folding.refresh(con, cfg))
+        return 0
     if getattr(args, "retry_failed", False):
         n = folding.run.retry_failed(con, getattr(args, "since", None))
         since = getattr(args, "since", None)
@@ -1036,6 +1041,8 @@ def main(argv=None):
     fo.add_argument("--retry-failed", action="store_true", dest="retry_failed",
                     help="re-queue photos marked 'failed' so the next tick reads them again (e.g. after a model change)")
     fo.add_argument("--since", help="with --retry-failed: only photos captured on or after this date (YYYY-MM-DD)")
+    fo.add_argument("--reclassify", action="store_true", dest="reclassify",
+                    help="re-run the checks over the existing readings and rebuild the rolls (no photo reads / no Gemini)")
     ga = sub.add_parser("gate")                           # 0.24 Gate: run the pipeline / seed demo
     ga.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo gate reads")
     mg = sub.add_parser("morning")

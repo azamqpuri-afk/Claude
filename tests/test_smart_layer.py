@@ -4079,6 +4079,39 @@ def test_v0240_folding_parse():
     assert parse.is_rejected({"circled": True}) and parse.is_rejected({"grade": "C"})
     assert not parse.is_rejected({"grade": "A"})
     assert parse.parse_time("2-45 PM") == 14 * 60 + 45 and parse.parse_time("09:07 AM") == 9 * 60 + 7
+    # 0.25.4 total_length: a TOTAL/FRESH/REJECTION box is a SUM, so NO dropped-separator heuristic - garbage stays literal
+    assert parse.total_length("274-12") == 274 + 12 / 16 and parse.total_length("520") == 520
+    assert parse.total_length("1230") == 1230 and parse.total_length("4726") == 4726   # garbage stays big (seen as unread)
+    assert parse.total_length("") is None and parse.total_length("x") is None
+
+
+def test_v0254_smarter_sum_check():
+    # 0.25.4: the smarter form-sum check, built from the four real shapes the ERP assistant found on the live store.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    cfg = _fold_cfg(valid_looms=[5, 7, 9, 11])
+    cols = "photo_hash, form_ix, loom, cut_date, cut_time, side, quality, written_total, written_fresh, rejection, pieces_json, ok"
+    def add(h, loom, wt, wf, rj, pj):
+        con.execute(f"INSERT INTO folding_readings ({cols}) VALUES (?,0,?,'2026-12-01','9:00 AM','','Q',?,?,?,?,1)",
+                    (h, loom, wt, wf, rj, pj))
+    # 1) single-side form with a garbage TOTAL box, no FRESH/REJ -> info 'total_unread', NOT a problem
+    add("a", 5, "1230", None, None, '[{"length":"133-12"}]')                 # pieces=133.75, box 1230 = garbage
+    # 2) only the TOTAL box misread; FRESH + REJECTION add up exactly -> info 'total_misread', NOT a problem
+    add("b", 7, "105", "90", "20", '[{"length":"100"},{"length":"10"}]')      # pieces=110 == 90+20
+    # 3) off by 0.25 m (<= sum_minor_m) -> info 'form_sum_minor', NOT a problem
+    add("c", 9, "100-4", None, None, '[{"length":"100"}]')                    # pieces=100, box=100.25
+    # 4) an unreadable piece length -> owner problem 'piece_unreadable' (separate from form_sum)
+    add("d", 11, "100", None, None, '[{"length":"xx"},{"length":"100"}]')
+    rs = {r["loom"]: r for r in rolls.assemble(con, cfg, date(2026, 12, 2))}
+    assert "form_sum" not in rs[5]["flags"] and "total_unread" in rs[5]["info"]
+    assert "form_sum" not in rs[7]["flags"] and "total_misread" in rs[7]["info"]
+    assert "form_sum" not in rs[9]["flags"] and "form_sum_minor" in rs[9]["info"]
+    assert "piece_unreadable" in rs[11]["flags"] and "piece_unreadable" in rs[11]["owner_flags"]
+    # a genuinely mismatched TOTAL box (readable, well inside the 0.5x-2x band, off by > sum_minor_m) is still a problem
+    con.execute("DELETE FROM folding_readings")
+    add("e", 5, "150", None, None, '[{"length":"100"}]')                      # 100 vs 150: real gap -> form_sum
+    r = rolls.assemble(con, cfg, date(2026, 12, 2))[0]
+    assert "form_sum" in r["flags"] and "form_sum" in r["owner_flags"]
 
 
 def test_v0240_folding_rolls_and_checks():

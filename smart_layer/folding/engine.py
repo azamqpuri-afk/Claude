@@ -213,8 +213,10 @@ FLAG_LABELS = {
     "form_sum": "pieces ≠ TOTAL box", "erp_mismatch": "forms ≠ ERP", "scoreboard_low": "ERP below scoreboard",
     "last_cut": "last-cut mismatch", "duplicate": "duplicate form", "missing_roll": "cut with no form",
     "no_erp": "no ERP entry yet", "no_forms": "ERP roll, no forms", "sides_missing": "a side form missing",
-    "dispute": "folder dispute",
+    "dispute": "folder dispute", "piece_unreadable": "a piece length unreadable",
 }
 
 # non-blocking annotations shown on a roll (never a review item): a form's date differed, or a cut time looks swapped.
-INFO_LABELS = {"date_differs": "date differs on a form", "cut_time": "cut time?"}
+INFO_LABELS = {"date_differs": "date differs on a form", "cut_time": "cut time?",
+               "form_sum_minor": "pieces ≈ TOTAL box (minor)", "total_misread": "TOTAL box misread (FRESH+REJ agree)",
+               "total_unread": "TOTAL box unreadable"}

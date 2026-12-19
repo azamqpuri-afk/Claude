@@ -43,6 +43,28 @@ def piece_length(s, base=16):
     return None
 
 
+def total_length(s, base=16):
+    """Metres from a TOTAL / FRESH / REJECTION box: like piece_length, but a box is a SUM of pieces, so it can run
+    well past a single piece - we never apply the dropped-separator heuristic to it. '274-12' -> 274.75, '520' -> 520,
+    garbage like '1230' or '1349504923' stays its literal value (so the sum check can see it is wildly off). None/''
+    -> None; an unparseable string -> None (an unread box)."""
+    if s is None:
+        return None
+    t = str(s).strip().replace(" ", "").strip("-.·=")
+    if not t:
+        return None
+    m = _SEP.match(t)
+    if m:
+        whole, frac = int(m.group(1)), int(m.group(2))
+        if frac >= base:
+            return float(whole)
+        return whole + frac / float(base)
+    m = _WHOLE.match(t)
+    if m:
+        return float(int(t))
+    return None
+
+
 _SIDE_MAP = {"PS": "P.S", "RS": "R.S", "TK": "TK", "TC": "TK"}
 
 
