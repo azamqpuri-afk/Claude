@@ -4522,8 +4522,9 @@ function apprSendBack(r){
 
 function apprSendForApproval(r){
   // the sender marks a doc Final; the owner chose "urgent + sender-marked", so offer an Urgent tick here. A doc that
-  // is already urgent by its type/row shows the box ticked and disabled (sending can never clear a type-urgent doc).
-  var typeUrgent = !!r.urgent;
+  // is INHERENTLY urgent (by its list-row rule or type) shows the box ticked and disabled — sending can never clear
+  // it. A doc merely sender-marked urgent on a previous send stays untickable-clearable (uses type_urgent, not urgent).
+  var typeUrgent = !!r.type_urgent;
   apprModal("Send for approval — " + (r.title||r.erp_no),
     '<p style="margin:0 0 10px;font-size:13px;color:#667">Send this document to the owner for signing.</p>'
     + '<label style="display:flex;gap:8px;align-items:center;font-size:14px">'

@@ -309,6 +309,9 @@ def queue(con, acfg, doc_type, docs, doctype_cfg=None):
         out.append({**d, "doc_type": doc_type, "erp_no": erp_no, "erp_date": erp_date,
                     "state": (r["state"] if r else "pending"), "version": (r["version"] if r else 0),
                     "urgent": bool(r["urgent"]) if r else urgent_default,
+                    # type_urgent = inherently urgent by the list-row CASE or the type default (NOT a prior sender mark);
+                    # the sender UI uses this to lock the Urgent tick on docs that are always urgent.
+                    "type_urgent": bool(d.get("urgent")) or urgent_default,
                     "pre_start": bool(start and erp_date and erp_date < start),
                     "signed_at": (r["decided_at"] if r else None), "pdf_name": (r["pdf_name"] if r else None),
                     "reason": (r["reason"] if r else None), "error": (r["error"] if r else None), "live": live})

@@ -87,7 +87,7 @@ def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True
         if cur and cur["state"] in ("approved", "pending_approve"):
             raise ApprovalError(f"{doc_type} {erp_no} is already approved - withdraw it first to re-send")
         r = engine.mark_final(con, doc_type, erp_no, erp_date, who, urgent=urgent)
-        notify_final(con, cfg, doc_type, erp_no, row)
+        notify_final(con, cfg, doc_type, erp_no, {**row, "urgent": urgent})   # push on the EFFECTIVE flag (sender-marked too)
         return r
     return engine.mark_pending(con, doc_type, erp_no, erp_date, who, urgent=urgent)
 

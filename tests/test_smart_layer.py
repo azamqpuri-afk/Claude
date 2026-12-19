@@ -3035,10 +3035,14 @@ def test_v0255_sender_can_mark_urgent_but_cannot_clear_type_urgent():
     con.commit()
     cfg = config.Config({"approvals": {"start_date": "2026-12-01", "live_types": ["GP_YARN"]}}, ROOT)
     igp, ogp = "IGP_YARN-910-20261205", "OGP_YARN-911-20261206"
+    push_count = lambda key: con.execute("SELECT COUNT(*) FROM push_outbox WHERE dedup_key=?",
+                                         (f"appr-final-GP_YARN-{key}",)).fetchone()[0]
 
-    # a non-urgent type: sender ticks Urgent -> the doc becomes urgent (and would push + show on the Urgent tab)
+    # a non-urgent type: sender ticks Urgent -> the doc becomes urgent AND an immediate high-priority push is queued
+    # (the bug: notify_final previously read the list row's type flag, so a sender-marked doc got NO push)
     r = flow.send_for_approval(con, cfg, m, "GP_YARN", igp, "Rauf", "accountant", urgent=True)
     assert r["urgent"] == 1
+    assert push_count(igp) == 1                               # the sender-marked IGP pushed the owner right away
     # the same doc re-sent WITHOUT the tick -> sender's own mark drops (row is not type-urgent)
     r = flow.send_for_approval(con, cfg, m, "GP_YARN", igp, "Rauf", "accountant", urgent=False)
     assert r["urgent"] == 0
@@ -3048,6 +3052,12 @@ def test_v0255_sender_can_mark_urgent_but_cannot_clear_type_urgent():
     # a type-urgent doc can NEVER be cleared by the sender (OR with the type flag)
     assert flow.send_for_approval(con, cfg, m, "GP_YARN", ogp, "Rauf", "accountant", urgent=False)["urgent"] == 1
     assert flow.send_for_approval(con, cfg, m, "GP_YARN", ogp, "Rauf", "accountant")["urgent"] == 1
+
+    # type_urgent (drives the locked Urgent tick in the sender UI) reflects the INHERENT urgency, not a sender mark:
+    # the OGP is inherently urgent (list-row rule), the IGP is not - even though the IGP was sender-marked urgent once.
+    dc = m.approvals["GP_YARN"]
+    rows = {d["erp_no"]: d for d in ap.queue(con, cfg["approvals"], "GP_YARN", ap.run_list(con, dc), dc)}
+    assert rows[ogp]["type_urgent"] is True and rows[igp]["type_urgent"] is False
 
 
 def test_v0255_urgent_deeplink_manifest_and_login_next(env):
