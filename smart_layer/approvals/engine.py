@@ -135,10 +135,15 @@ def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, p
 
 def send_back(con, doc_type, erp_no, reason, who, kind="correction", role="full"):
     """The owner sent it back. kind = 'correction' (fix in the ERP and re-send) or 'question' (the sender only needs
-    to answer). The reason is kept on the row (compat) AND added to the permanent comment thread with its kind."""
+    to answer). The reason is kept on the row (compat) AND added to the permanent comment thread with its kind.
+
+    Only a doc still awaiting the owner (final / pending_approve / changed) can be sent back. A doc already
+    'sent_back' is NOT sent back again (that would pile up duplicate comment rows); the caller is told instead."""
     r = current(con, doc_type, erp_no)
     if not r:
         return None
+    if r["state"] not in ("final", "pending_approve", "changed"):
+        return {"blocked": True, "state": r["state"]}      # already returned / signed / withdrawn - nothing to do
     kind = kind if kind in ("correction", "question") else "correction"
     now = _now()
     with con:
@@ -322,15 +327,19 @@ def run_list(con, doctype_cfg):
 
 
 def summary(rows):
-    """Owner-screen buckets: waiting (final/sent_back), signed (approved), changed; plus still-pending."""
-    c = {"waiting": 0, "signed": 0, "changed": 0, "pending": 0}
+    """Owner-screen buckets: waiting (final/pending_approve), returned (sent_back), signed (approved), changed; plus
+    still-pending. A sent-back doc leaves 'waiting' the moment it is returned - it is the SENDER's to act on, not the
+    owner's - and lands in its own 'returned' bucket until the sender re-sends."""
+    c = {"waiting": 0, "returned": 0, "signed": 0, "changed": 0, "pending": 0}
     for r in rows:
         s = r.get("state")
         if s == "approved":
             c["signed"] += 1
         elif s == "changed":
             c["changed"] += 1
-        elif s in ("final", "sent_back"):
+        elif s == "sent_back":
+            c["returned"] += 1
+        elif s in ("final", "pending_approve"):
             c["waiting"] += 1
         else:
             c["pending"] += 1

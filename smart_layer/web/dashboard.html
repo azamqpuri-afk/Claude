@@ -552,7 +552,8 @@
       <select id="appr-type" title="Document type" style="padding:6px;border-radius:8px"></select>
       <select id="appr-state" title="Status" style="padding:6px;border-radius:8px">
         <option value="">All status</option><option value="waiting">Waiting for you</option>
-        <option value="pending">With sender</option><option value="sent_back">Sent back</option>
+        <option value="urgent">Urgent</option><option value="returned">Returned for correction</option>
+        <option value="pending">With sender</option>
         <option value="approved">Signed</option><option value="changed">Changed</option>
         <option value="withdrawn">Withdrawn</option>
       </select>
@@ -4148,8 +4149,14 @@ function apprDMYtime(iso){
   var s = String(iso||""), m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
   return m ? (m[3]+"/"+m[2]+"/"+m[1]+" "+m[4]) : apprDMY(iso);
 }
+function apprDaysSince(iso){                            // whole days between the given date and today (>=0), or null
+  var s = String(iso||"").slice(0,10); if(!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  var d = Math.floor((Date.now() - new Date(s+"T00:00:00").getTime())/86400000);
+  return d >= 0 ? d : 0;
+}
+function apprDaysWord(n){ return n===0 ? "today" : (n===1 ? "1 day" : (n+" days")); }
 var APPR_STATE_LABEL = {pending:"With sender", final:"Waiting for you", pending_approve:"Approving…",
-  sent_back:"Sent back", approved:"Signed", changed:"Changed after signing", withdrawn:"Withdrawn"};
+  sent_back:"Returned for correction", approved:"Signed", changed:"Changed after signing", withdrawn:"Withdrawn"};
 var APPR_STATE_COLOUR = {final:"#b54708", pending_approve:"#b54708", sent_back:"#b42318", approved:"#1a7f37",
   changed:"#b54708", withdrawn:"#777", pending:"#667"};
 
@@ -4211,11 +4218,12 @@ function renderApprOverview(){
   var ov = APPR.ov, host = document.getElementById("appr-tiles");
   if(!ov || !host){ if(host) host.innerHTML=""; return; }
   var t = ov.tiles || {};
+  var returned = (t.returned!=null) ? t.returned : ((t.sent_back_correction||0)+(t.sent_back_question||0));
   var tiles = [
     ["Waiting for you", t.waiting||0, "waiting", (t.waiting>0?"accent":"")],
-    ["Urgent", t.waiting_urgent||0, "waiting", (t.waiting_urgent>0?"accent":"")],
+    ["Urgent", t.waiting_urgent||0, "urgent", (t.waiting_urgent>0?"accent":"")],
     ["With sender", t.pending||0, "pending", ""],
-    ["Sent back", (t.sent_back_correction||0)+(t.sent_back_question||0), "sent_back", ""],
+    ["Returned for correction", returned, "returned", (returned>0?"accent":"")],
     ["Changed", t.changed||0, "changed", (t.changed>0?"accent":"")],
     ["Signed this month", t.signed_month||0, "approved", ""]
   ];
@@ -4260,7 +4268,10 @@ function renderApprOverview(){
 
 function apprStateMatch(state, want){
   if(!want) return true;
-  if(want==="waiting") return state==="final" || state==="sent_back" || state==="pending_approve";
+  // Waiting = still the owner's to sign (a sent-back doc has left waiting → it is under "Returned").
+  if(want==="waiting") return state==="final" || state==="pending_approve";
+  if(want==="returned") return state==="sent_back";                      // the owner's "Returned for correction" view
+  if(want==="urgent") return state==="final" || state==="pending_approve"; // + the urgent flag, applied in apprFilteredRows
   if(want==="mine") return state==="pending" || state==="sent_back";     // the sender's default: his to act on
   return state===want;
 }
@@ -4271,6 +4282,7 @@ function apprFilteredRows(){
   var rows = apprAllRows().filter(function(r){
     if(APPR.type && r._type!==APPR.type) return false;
     if(!apprStateMatch(r.state, APPR.state)) return false;
+    if(APPR.state==="urgent" && !r.urgent) return false;   // urgent tab: urgent-flagged OR sender-marked only
     if(APPR.month && String(r.erp_date||"").slice(0,7)!==APPR.month) return false;
     return true;
   });
@@ -4304,6 +4316,13 @@ function apprCard(r){
   var urgent = r.urgent ? ' <span style="color:#b42318;font-weight:700">● urgent</span>' : '';
   var c = r.comments || {}, cline = c.last ? ('<div class="muted" style="margin-top:6px;font-size:12px">💬 '
       + esc((c.last.who||"")+": "+(c.last.text||"")).slice(0,120) + (c.count>1?(" · "+c.count+" comments"):"") + '</div>') : '';
+  var rnote = '';
+  if(r.state==="sent_back"){                            // Returned view: when it was sent back + how long it has waited
+    var rd = apprDaysSince(r.signed_at), ks = (c.sendback_kind==="question"?"Question":"Correction");
+    rnote = '<div class="muted" style="margin-top:4px;font-size:12px">↩ '+esc(ks)
+      + (r.signed_at?(' · returned '+apprDMY(r.signed_at)):'')
+      + (rd!=null?(' · '+apprDaysWord(rd)+' ago'):'') + '</div>';
+  }
   var thumb = apprWantsThumb(r.state)
     ? ('<img alt="" loading="lazy" src="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)
        + '" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onerror="this.style.display=\'none\'">')
@@ -4314,6 +4333,7 @@ function apprCard(r){
     +   '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+badge+urgent
     +     '<span class="spacer" style="flex:1"></span><span class="muted">'+apprDMY(r.erp_date)+'</span></div>'
     +   '<div style="font-weight:600;margin:4px 0">'+esc(r.title || (r._tname+" "+r.erp_no))+'</div>'
+    +   rnote
     +   cline
     +   '<div class="appr-actions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"></div>'
     +   '<div class="appr-undo" style="display:none;margin-top:8px"></div>'
@@ -4330,7 +4350,9 @@ function wireApprCard(r){
   if(r.state==="approved" || r.state==="withdrawn") html += apprBtn("View signed");
   html += apprBtn((r.comments && r.comments.count) ? ("Comments ("+r.comments.count+")") : "Comment");
   if(owner){
-    if(r.state==="final" || r.state==="sent_back"){ html += apprBtn("Approve","primary") + apprBtn("Send back"); }
+    // Only a doc still waiting for the owner can be approved or sent back. A returned (sent_back) doc is the sender's
+    // to re-send — the owner may only read/comment on it here (no Approve, no second Send back).
+    if(r.state==="final"){ html += apprBtn("Approve","primary") + apprBtn("Send back"); }
     if(r.state==="pending_approve"){ html += apprBtn("Undo","primary"); }
     if(r.state==="approved"){ html += apprBtn("Withdraw"); }
   } else {
@@ -4466,8 +4488,9 @@ function apprSendBack(r){
       });
       body.querySelector(".m-cancel").onclick = close;
       body.querySelector(".m-ok").onclick = function(){
-        var reason = (body.querySelector(".m-reason").value||"").trim();
+        var btn = this, reason = (body.querySelector(".m-reason").value||"").trim();
         if(!reason){ alert("A comment is required to send back."); return; }
+        btn.disabled = true; btn.textContent = "Sending…";      // guard: no double send-back from a double tap
         close(); apprAction("api/approvals/sendback", r, {kind:kind, reason:reason});
       };
     });

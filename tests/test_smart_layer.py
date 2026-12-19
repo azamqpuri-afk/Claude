@@ -2887,6 +2887,41 @@ def test_v0254_overview_counts(env):
     assert any(t["doc_type"] == "GP_YARN" and t["waiting"] >= 1 for t in ov["by_type"])
 
 
+def test_v0254_returned_leaves_waiting_and_double_sendback_guarded():
+    # 0.25.4 "Returned for correction": a sent-back doc LEAVES the owner's Waiting (it is the sender's to re-send) and
+    # lands in its own Returned bucket; a second send-back of an already-returned doc is rejected (no duplicate rows).
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) VALUES (?,?,?,?,?)",
+                    [("2026-12-05", "801", "IGP_YARN", "A", 1), ("2026-12-06", "802", "IGP_YARN", "B", 2)])
+    con.commit()
+    cfg = config.Config({"approvals": {"start_date": "2026-12-01", "live_types": ["GP_YARN"]}}, ROOT)
+    a, b = "IGP_YARN-801-20261205", "IGP_YARN-802-20261206"
+    ap.mark_final(con, "GP_YARN", a, "2026-12-05", "Rauf")        # stays waiting for the owner
+    ap.mark_final(con, "GP_YARN", b, "2026-12-06", "Rauf")
+    flow.sendback(con, cfg, m, "GP_YARN", b, "fix bags", "owner", kind="correction")
+
+    # summary buckets: the returned doc is OUT of waiting, in 'returned'
+    q = ap.queue(con, cfg["approvals"], "GP_YARN", ap.run_list(con, m.approvals["GP_YARN"]), m.approvals["GP_YARN"])
+    s = ap.summary(q)
+    assert s["waiting"] == 1 and s["returned"] == 1
+
+    # overview tiles mirror that, plus the kind split
+    ov = flow.overview(con, cfg, m, "owner")
+    assert ov["tiles"]["waiting"] == 1 and ov["tiles"]["returned"] == 1
+    assert ov["tiles"]["sent_back_correction"] == 1
+
+    # a second send-back of an already-returned doc is refused with a clear message, and adds NO extra comment row
+    before = len(ap.comments(con, "GP_YARN", b))
+    with pytest.raises(flow.ApprovalError, match="already returned"):
+        flow.sendback(con, cfg, m, "GP_YARN", b, "again", "owner", kind="correction")
+    assert len(ap.comments(con, "GP_YARN", b)) == before
+    # the engine itself reports the block rather than overwriting state
+    blocked = ap.send_back(con, "GP_YARN", b, "again", "owner")
+    assert blocked == {"blocked": True, "state": "sent_back"}
+
+
 def test_v0254_accountant_get_is_confined(env):
     # 0.25.4 server-side: a sender login reaches only its own sections on GET (approvals/stock-count), never owner data.
     from smart_layer import weblogin

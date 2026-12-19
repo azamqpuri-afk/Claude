@@ -96,7 +96,7 @@ function post(path, body){
 }
 
 function stateLabel(s){
-  return { pending:["pend","Pending"], final:["wait","Waiting"], sent_back:["bad","Sent back"],
+  return { pending:["pend","Pending"], final:["wait","Waiting"], sent_back:["bad","Returned"],
            approved:["ok","Signed"], changed:["chg","Changed"], withdrawn:["bad","Withdrawn"],
            pending_approve:["pend","Approving..."] }[s] || ["pend", s]; }
 
@@ -149,7 +149,10 @@ function render(){
     var rows = t.rows || [], back = t.backfill || [];
     var html = "";
     if (OWNER){
-      html += section("Waiting", rows.filter(function(d){ return d.state === "final" || d.state === "sent_back"; }), t);
+      // Waiting = still the owner's to sign. A sent-back doc has LEFT Waiting (it is the sender's to re-send) and
+      // shows under "Returned for correction" instead - so the owner never sends the same doc back twice.
+      html += section("Waiting", rows.filter(function(d){ return d.state === "final" || d.state === "pending_approve"; }), t);
+      html += section("Returned for correction", rows.filter(function(d){ return d.state === "sent_back"; }), t);
       html += section("Changed after signing", rows.filter(function(d){ return d.state === "changed"; }), t);
       html += section("Signed", rows.filter(function(d){ return d.state === "approved"; }), t);
     } else {

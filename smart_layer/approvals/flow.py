@@ -269,6 +269,10 @@ def sendback(con, cfg, mapping, doc_type, erp_no, reason, who, kind="correction"
     r = engine.send_back(con, doc_type, erp_no, str(reason)[:500], who, kind=kind, role="full")
     if not r:
         raise ApprovalError(f"{doc_type} {erp_no}: nothing to send back")
+    if isinstance(r, dict) and r.get("blocked"):
+        if r.get("state") == "sent_back":
+            raise ApprovalError(f"{doc_type} {erp_no}: already returned — waiting for the sender to re-send")
+        raise ApprovalError(f"{doc_type} {erp_no}: cannot be sent back now (state {r.get('state')})")
     return r
 
 
@@ -279,15 +283,18 @@ def overview(con, cfg, mapping, role):
     b = board(con, cfg, mapping, role)
     today = date.today()
     wk, mo = (today - timedelta(days=7)).isoformat(), today.replace(day=1).isoformat()
-    tiles = {"waiting": 0, "waiting_urgent": 0, "pending": 0, "sent_back_correction": 0, "sent_back_question": 0,
-             "changed": 0, "signed_today": 0, "signed_week": 0, "signed_month": 0, "withdrawn": 0}
+    tiles = {"waiting": 0, "waiting_urgent": 0, "returned": 0, "pending": 0, "sent_back_correction": 0,
+             "sent_back_question": 0, "changed": 0, "signed_today": 0, "signed_week": 0, "signed_month": 0,
+             "withdrawn": 0}
     by_type, urgent = [], []
     for t in b:
         per = {"doc_type": t["doc_type"], "name": t["name"], "waiting": 0, "pending": 0, "signed_month": 0,
                "oldest_waiting": None}
         for r in t["rows"]:
             s, when = r.get("state"), str(r.get("signed_at") or "")[:10]
-            if s in ("final", "sent_back", "pending_approve"):
+            # Waiting = still the owner's to sign (final / in the undo window). A sent-back doc has LEFT waiting: it is
+            # the sender's to re-send, and shows under Returned instead.
+            if s in ("final", "pending_approve"):
                 tiles["waiting"] += 1
                 per["waiting"] += 1
                 if r.get("urgent"):
@@ -298,6 +305,7 @@ def overview(con, cfg, mapping, role):
                 if od and (per["oldest_waiting"] is None or od < per["oldest_waiting"]):
                     per["oldest_waiting"] = od
             if s == "sent_back":
+                tiles["returned"] += 1
                 kind = (r.get("comments") or {}).get("sendback_kind")
                 tiles["sent_back_question" if kind == "question" else "sent_back_correction"] += 1
             elif s == "pending":
