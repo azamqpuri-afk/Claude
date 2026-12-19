@@ -966,6 +966,8 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({"&":"&
 function rs(v){ if(v==null||isNaN(v)) return "–"; var a=Math.abs(v), s=v<0?"−":""; if(a>=1e7) return s+(a/1e7).toFixed(2)+" cr"; if(a>=1e5) return s+(a/1e5).toFixed(2)+" lac"; return s+Math.round(a).toLocaleString("en-PK"); }
 function num(v){ return v==null||isNaN(v)?"–":Math.round(v).toLocaleString("en-PK"); }
 function dshort(d){ if(!d) return "–"; var p=String(d).slice(0,10).split("-"); if(p.length<3) return d; return p[2]+"/"+p[1]+"/"+p[0]; }   /* 0.25.4: dd/mm/yyyy everywhere */
+function dmyToday(){ var d=new Date(); var z=function(n){return (n<10?"0":"")+n;}; return z(d.getDate())+"/"+z(d.getMonth()+1)+"/"+d.getFullYear(); }   /* 0.25.4 */
+function dmyToIso(s){ var m=/^\s*(\d{1,2})\/(\d{1,2})\/(\d{4})\s*$/.exec(String(s||"")); if(!m) return null; var dd=+m[1],mm=+m[2],yy=+m[3]; if(mm<1||mm>12||dd<1||dd>31) return null; var iso=yy+"-"+(mm<10?"0":"")+mm+"-"+(dd<10?"0":"")+dd; var t=new Date(iso+"T00:00:00"); if(isNaN(t)||t.getDate()!==dd||t.getMonth()+1!==mm) return null; return iso; }   /* 0.25.4: dd/mm/yyyy -> ISO, null if invalid */
 function mlabel(m){ var M=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; var p=String(m).split("-"); return M[+p[1]-1]+" "+p[0].slice(2); }
 function table(cols, rows, nums){
   nums = nums || [];
@@ -1862,8 +1864,10 @@ async function startLiveFloor(){
 /* ---------- 0.24 Folding: the Rolls view (owner) ---------- */
 var FOLD_LABELS = {form_sum:"pieces ≠ TOTAL", erp_mismatch:"forms ≠ ERP", scoreboard_low:"ERP below scoreboard",
   last_cut:"last-cut mismatch", duplicate:"duplicate", missing_roll:"cut with no form", no_erp:"no ERP yet",
-  no_forms:"ERP, no forms", sides_missing:"a side missing", dispute:"folder dispute"};
-var FOLD_INFO = {date_differs:"date differs on a form", cut_time:"cut time?", side_estimated:"side form estimated"};   // non-blocking notes on a roll
+  no_forms:"ERP, no forms", sides_missing:"a side missing", dispute:"folder dispute",
+  piece_unreadable:"a piece length unreadable"};
+var FOLD_INFO = {date_differs:"date differs on a form", cut_time:"cut time?", side_estimated:"side form estimated",
+  form_sum_minor:"pieces ≈ TOTAL (minor)", total_misread:"TOTAL box misread (FRESH+REJ agree)", total_unread:"TOTAL box unreadable"};   // non-blocking notes on a roll
 async function loadFolding(){
   var probonly = $("#fold-probonly") && $("#fold-probonly").checked;
   var sum={counts:{},total_m:0,by_quality:[]}, data={rolls:[]};
@@ -1880,7 +1884,7 @@ async function loadFolding(){
     var info=(r.info||[]).map(function(f){return '<span class="tag" style="font-size:10px;opacity:.7">'+esc(FOLD_INFO[f]||f)+'</span>';}).join(" ");
     var diff=r.diff_m, dc=(diff!=null&&Math.abs(diff)>2)?'style="color:var(--amber)"':"";
     var st=r.status==="accepted"?'<span class="tag ok">accepted</span>':(r.status==="pending"?'<span class="tag mid">pending</span>':'<span class="tag low">needs you</span>');
-    return '<tr class="fr edrow" data-roll="'+esc(r.roll_id)+'"><td>'+esc(r.loom)+'</td><td class="muted">'+esc(r.cut_date)+(r.cut_time?' '+esc(r.cut_time):'')+'</td>'+
+    return '<tr class="fr edrow" data-roll="'+esc(r.roll_id)+'"><td>'+esc(r.loom)+'</td><td class="muted">'+dshort(r.cut_date)+(r.cut_time?' '+esc(r.cut_time):'')+'</td>'+
       '<td>'+esc(r.quality||"—")+'</td><td class="num">'+num(r.forms_total_m)+(r.est_total_m!=null?' <span style="color:var(--amber)">(est '+num(r.est_total_m)+')</span>':"")+'</td><td class="num">'+num(r.erp_total_m)+'</td>'+
       '<td class="num" '+dc+'>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</td><td class="num muted">'+num(r.scoreboard_m)+'</td><td>'+st+' '+flags+' '+info+'</td></tr>';
   }).join("");
@@ -2745,7 +2749,7 @@ function loadGatePhotoCheck(){
     var rows=all.map(function(c){
       var fl=(c.diffs||[]).map(function(d){return '<span class="tag low" style="font-size:10px">'+esc(GATE_DIFF[d]||d)+'</span>';}).join(" ");
       var st=c.status==="ok"?'<span class="tag ok">OK</span>':(c.status==="unmatched"?'<span class="tag mid">no ERP pass</span>':'<span class="tag low">check</span>');
-      return '<tr><td>'+esc((c.direction||"").toUpperCase())+'</td><td>'+esc(c.ge_no||c.gp_no||"")+'</td><td class="muted">'+esc(c.gp_date||"")+'</td>'+
+      return '<tr><td>'+esc((c.direction||"").toUpperCase())+'</td><td>'+esc(c.ge_no||c.gp_no||"")+'</td><td class="muted">'+dshort(c.gp_date||"")+'</td>'+
         '<td>'+esc(c.party||"—")+(c.party&&c.erp_party&&c.diffs.indexOf("party")>=0?' <span class="muted">vs '+esc(c.erp_party)+'</span>':'')+'</td>'+
         '<td>'+esc(c.vehicle||"—")+(c.diffs.indexOf("vehicle")>=0&&c.erp_vehicle?' <span class="muted">vs '+esc(c.erp_vehicle)+'</span>':'')+'</td>'+
         '<td class="num">'+(c.read_qty==null?"—":num(c.read_qty))+(c.diffs.indexOf("qty")>=0&&c.erp_qty!=null?' <span class="muted">vs '+num(c.erp_qty)+'</span>':'')+'</td>'+
@@ -3326,8 +3330,8 @@ async function renderLedger(){
     var rows=(j.rows||[]).map(function(r){
       var info=(r.info||[]).map(function(x){ return `<span class="tag" style="opacity:.7;font-size:10px">${esc((typeof FOLD_INFO!=="undefined"&&FOLD_INFO[x])||x)}</span>`; }).join(" ");
       var form=r.forms_m!=null?(num(r.forms_m)+(r.cut_time?` <span class="muted">${esc(r.cut_time)}</span>`:"")+((r.sides&&r.sides.length)?` <span class="muted">${esc(r.sides.join("+"))}</span>`:"")):"–";
-      var erp=r.erp_m!=null?(num(r.erp_m)+(r.erp_date&&r.erp_date!==r.date?` <span class="muted">${esc(r.erp_date)}</span>`:"")):"–";
-      var dcell=esc(r.date)+(r.cut_note?` <span class="muted">(cut ${esc(r.cut_note)})</span>`:"");
+      var erp=r.erp_m!=null?(num(r.erp_m)+(r.erp_date&&r.erp_date!==r.date?` <span class="muted">${dshort(r.erp_date)}</span>`:"")):"–";
+      var dcell=dshort(r.date)+(r.cut_note?` <span class="muted">(cut ${esc(r.cut_note)})</span>`:"");
       return `<tr><td class="muted">${dcell}</td><td class="num">${r.scb_m!=null?num(r.scb_m):"–"}</td><td>${form}</td><td>${erp}</td><td>${(markmap[r.mark]||esc(r.mark))} ${info}</td><td class="num">${r.run_erp_scb>=0?"+":""}${num(r.run_erp_scb)}</td><td class="num">${r.run_forms_erp>=0?"+":""}${num(r.run_forms_erp)}</td></tr>`;
     }).join("");
     var tt=j.totals||{};
@@ -3717,9 +3721,10 @@ async function loadCounts(){
   }catch(e){ $("#cl-counts-body").innerHTML='<p class="muted">Could not load.</p>'; }
 }
 function clNewCount(){
-  var cd=prompt("Count date (YYYY-MM-DD):", new Date().toISOString().slice(0,10)); if(!cd) return;
+  var cd=prompt("Count date (dd/mm/yyyy):", dmyToday()); if(!cd) return;
+  var iso=dmyToIso(cd); if(!iso){ alert("Please enter the date as dd/mm/yyyy, e.g. "+dmyToday()+"."); return; }
   var who=prompt("Counter's name:","")||"";
-  clPost("api/stock-count/create",{count_date:cd,counter:who,note:""},function(j){ if(j&&j.id){ loadCounts(); openVoucher(j.id); } });
+  clPost("api/stock-count/create",{count_date:iso,counter:who,note:""},function(j){ if(j&&j.id){ loadCounts(); openVoucher(j.id); } });
 }
 async function openVoucher(id){ try{ clCur=await (await fetch("api/stock-count?id="+id)).json(); }catch(e){ return; } renderVoucher(); $("#cl-voucher").scrollIntoView({behavior:"smooth",block:"nearest"}); }
 function clVar(){

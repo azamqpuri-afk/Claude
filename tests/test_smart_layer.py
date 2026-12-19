@@ -1293,6 +1293,20 @@ def test_v0254_templates_have_no_stray_month_date_display():
         # the old dshort returned `(+p[2])+" "+M[+p[1]-1]+...` (day + month name) — guard that day-month form only
         # (mlabel's month-only "Nov 26" label is fine for chart month axes)
         assert '(+p[2])+" "+M[' not in txt, page
+        # a date-valued field must reach the owner through dshort()/dmy(), never raw esc() in rendered text. esc() is
+        # still correct INSIDE a data-* attribute (we keep those ISO for sorting), so only flag esc(...) that is NOT
+        # the value of a data-* attribute. Catches the esc(r.<date>) leaks a literal-text grep misses.
+        import re as _re
+        bad = []
+        for m in _re.finditer(r"esc\(([^()]*)\)", txt):
+            arg = m.group(1)
+            if not _re.search(r"(?:date(?![A-Za-z])|_at\b)", arg):       # a date-valued field ('updated' is not one)
+                continue
+            before = txt[max(0, m.start() - 48):m.start()]
+            if _re.search(r'data-[\w-]+="\$?\{?$', before):              # the value of a data-* attribute -> ISO is fine
+                continue
+            bad.append(arg)
+        assert not bad, f"{page}: date field shown via raw esc() (use dshort/dmy): {bad}"
 
 
 def test_server_reports_menu_and_download(env):
