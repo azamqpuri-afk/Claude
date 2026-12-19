@@ -9,7 +9,7 @@ The pure parts (parse, rolls, engine) need no external library; the intake (driv
 Google libraries lazily and only when the module is enabled, so the app runs normally without them installed.
 """
 
-from . import engine, parse, rolls, run       # noqa: F401  (convenience re-exports; run pulls drive+ocr lazily)
+from . import edits, engine, parse, rolls, run   # noqa: F401  (convenience re-exports; run pulls drive+ocr lazily)
 
 enabled = engine.enabled
 refresh = engine.refresh

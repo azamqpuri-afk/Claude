@@ -4151,6 +4151,85 @@ def test_v0254_single_side_form_not_estimated():
     assert r["status"] == "accepted"
 
 
+def test_v0254_edit_folding_reading_and_manual_lock():
+    # 0.25.4 (B): the owner edits a reading -> audited in folding_edits, marked source='manual', and a later machine
+    # re-read NEVER overwrites it.
+    from smart_layer.folding import edits, run as frun
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, status) VALUES ('p1','reread')")
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                "written_total, forms_total_m, pieces_json, ok, source) "
+                "VALUES ('p1',0,5,'2026-12-01','2:00 PM','P.S','Q90','100',100,?,1,'ocr')",
+                (json.dumps([{"length": "100"}]),))
+    rid = con.execute("SELECT id FROM folding_readings WHERE photo_hash='p1' AND form_ix=0").fetchone()[0]
+    # edit: fix the TOTAL box and a piece length (pieces 100 -> 95 + 10 = 105)
+    res = edits.apply_edit(con, rid, {"written_total": "105", "pieces": [{"length": "95"}, {"length": "10"}]},
+                           who="owner", role="full", base=16)
+    assert res["ok"] and set(res["changed"]) == {"written_total", "pieces"}
+    r = edits.reading(con, rid)
+    assert r["manual"] and r["written_total"] == "105" and r["forms_total_m"] == 105 and len(r["pieces"]) == 2
+    fields = {e["field"] for e in r["history"]}
+    assert fields == {"written_total", "pieces"} and r["history"][0]["who"] == "owner"   # one audit row per field
+    assert any(e["field"] == "written_total" and e["old"] == "100" and e["new"] == "105" for e in r["history"])
+    # a machine re-read of the SAME photo must not touch the manual row (same form_ix is skipped)
+    frun._store_forms(con, "p1", {"model": "m", "forms": [
+        {"loom_no": 5, "cut_date": "2026-12-01", "side": "P.S", "written_total": "999",
+         "pieces": [{"length": "1"}]}]}, 16)
+    r2 = edits.reading(con, rid)
+    assert r2["manual"] and r2["written_total"] == "105" and r2["forms_total_m"] == 105   # survived the re-read
+    # a NEW form on the same photo (form_ix 1) still gets stored by the re-read
+    frun._store_forms(con, "p1", {"model": "m", "forms": [
+        {"loom_no": 5, "cut_date": "2026-12-01", "side": "P.S", "written_total": "999", "pieces": [{"length": "1"}]},
+        {"loom_no": 5, "cut_date": "2026-12-01", "side": "TK", "written_total": "50", "pieces": [{"length": "50"}]}]}, 16)
+    ocr_rows = con.execute("SELECT form_ix FROM folding_readings WHERE photo_hash='p1' AND source='ocr'").fetchall()
+    assert [x[0] for x in ocr_rows] == [1] and con.execute(
+        "SELECT source FROM folding_readings WHERE photo_hash='p1' AND form_ix=0").fetchone()[0] == "manual"
+
+
+def test_v0254_force_reread_suggests_without_storing(monkeypatch):
+    # 0.25.4 (B): an owner Re-read forces one stronger-model read EVEN IF the photo was already 'reread', and returns a
+    # suggestion WITHOUT storing it or changing the photo status (roll-31 case: a prior reread no longer blocks it).
+    from smart_layer.folding import edits, ocr, run as frun
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO folding_photos (hash, status) VALUES ('p9','reread')")
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, side, written_total, "
+                "forms_total_m, pieces_json, ok, source) VALUES ('p9',0,9,'2026-12-01','P.S','100',100,?,1,'ocr')",
+                (json.dumps([{"length": "100"}]),))
+    monkeypatch.setattr(frun, "_photo_bytes", lambda *a, **k: b"IMG")
+    monkeypatch.setattr(ocr, "read_photo", lambda *a, **k: {"ok": True, "called": True, "model": "strong",
+        "forms": [{"loom_no": 9, "cut_date": "2026-12-01", "side": "P.S", "written_total": "110",
+                   "pieces": [{"length": "60"}, {"length": "50"}]}]})
+    sug = edits.force_reread(con, _fold_cfg(), "p9")
+    assert sug["ok"] and sug["model"] == "strong" and len(sug["forms"]) == 1
+    assert sug["forms"][0]["written_total"] == "110" and sug["forms"][0]["forms_total_m"] == 110
+    # nothing stored, photo status unchanged, original reading intact
+    assert con.execute("SELECT COUNT(*) FROM folding_readings WHERE photo_hash='p9'").fetchone()[0] == 1
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='p9'").fetchone()[0] == "reread"
+    assert con.execute("SELECT written_total FROM folding_readings WHERE photo_hash='p9'").fetchone()[0] == "100"
+
+
+def test_v0254_reading_edit_is_owner_only(env):
+    # 0.25.4 (B): the edit screen + save/reread are the owner's alone - a sender (accountant) login gets 403.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"acc": {"role": "accountant", "password": weblogin.hash_password("p")},
+                          "owner": {"role": "full", "password": weblogin.hash_password("o")}}
+    code, shutdown = _serve_code(cfg)
+    jp = lambda h: ({**h, "Content-Type": "application/json"}, b'{"id":1,"changes":{}}')
+    try:
+        assert code("/api/folding/forms?loom=5&date=2026-12-01", _auth("acc", "p")) == 403
+        assert code("/api/folding/reading?id=1", _auth("acc", "p")) == 403
+        h, d = jp(_auth("acc", "p"))
+        assert code("/api/folding/reading/save", h, d) == 403
+        assert code("/api/folding/forms?loom=5&date=2026-12-01", _auth("owner", "o")) == 200   # owner reaches it
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
 def test_v0240_folding_rolls_and_checks():
     from smart_layer.folding import engine, rolls
     con = store.open_store(":memory:")

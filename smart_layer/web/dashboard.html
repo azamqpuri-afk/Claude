@@ -1903,10 +1903,110 @@ async function foldRoll(rid, tr){
   var grid=(j.pieces||[]).map(function(p){return '<span class="gchip'+(p.rejected?' ':'')+'">'+(p.side?esc(p.side)+" ":"")+num(p.length_m)+(p.grade?" "+esc(p.grade):"")+'</span>';}).join(" ");
   var det=document.createElement("tr"); det.className="fdet";
   det.innerHTML='<td colspan="8" style="background:var(--field)"><div style="padding:8px 4px"><b>Pieces</b><div style="margin:6px 0">'+(grid||'<span class="muted">none</span>')+'</div>'+
-    '<div class="tools" style="gap:8px"><button class="btn gb-acc">Accept as-is</button><button class="btn ghost gb-rr">Re-read photos</button><span class="muted fmsg" style="font-size:12px"></span></div></div></td>';
+    '<div class="tools" style="gap:8px"><button class="btn gb-acc">Accept as-is</button><button class="btn ghost gb-rr">Re-read photos</button><button class="btn ghost gb-ed">✎ Edit readings</button><span class="muted fmsg" style="font-size:12px"></span></div></div></td>';
   tr.after(det);
   det.querySelector(".gb-acc").onclick=function(){ foldAct(rid,"accept",det); };
   det.querySelector(".gb-rr").onclick=function(){ foldAct(rid,"reread",det); };
+  det.querySelector(".gb-ed").onclick=function(){ var pr=String(rid).split("|"); fedOpen(pr[0], pr[1]); };
+}
+// ---- 0.25.4 (B): owner edit of a folding reading (photo beside the editable fields) ------------
+function fedModal(title, bodyHtml, onReady){
+  var ov=document.createElement("div");
+  ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:flex-start;justify-content:center;z-index:9999;padding:3vh 12px;overflow:auto";
+  ov.innerHTML='<div style="background:var(--panel,#fff);color:inherit;max-width:820px;width:97%;border-radius:14px;padding:18px;box-shadow:0 8px 40px rgba(0,0,0,.3)"><h3 style="margin:0 0 10px;font-size:17px">'+esc(title)+'</h3><div class="fed-body">'+bodyHtml+'</div></div>';
+  document.body.appendChild(ov);
+  function close(){ if(ov.parentNode) ov.parentNode.removeChild(ov); }
+  ov.addEventListener("click",function(e){ if(e.target===ov) close(); });
+  onReady(ov.querySelector(".fed-body"), close);
+}
+var FED_NOTE={dispute:"folder disputes this (says the ERP is right)",corrected:"folder marked this corrected",form_resent:"folder re-sent the form"};
+async function fedOpen(loom, cutDate){
+  var j={forms:[]}; try{ j=await (await fetch("api/folding/forms?loom="+encodeURIComponent(loom)+"&date="+encodeURIComponent(cutDate))).json(); }catch(e){}
+  var note=j.folder_note?'<div class="tag mid" style="display:inline-block;margin-bottom:8px">⚑ '+esc(FED_NOTE[j.folder_note.action]||j.folder_note.action)+(j.folder_note.who?" — "+esc(j.folder_note.who):"")+(j.folder_note.at?" · "+dshort(j.folder_note.at):"")+'</div>':'';
+  var rows=(j.forms||[]).map(function(f){
+    var badge=f.manual?' <span class="tag ok" style="font-size:10px">edited</span>':'';
+    var eb=f.edited_by?' <span class="muted" style="font-size:11px">by '+esc(f.edited_by)+(f.edited_at?" on "+dshort(f.edited_at):"")+'</span>':'';
+    return '<tr><td>'+esc(f.side||"—")+'</td><td class="num">'+num(f.forms_total_m)+'</td><td>'+badge+eb+'</td><td style="text-align:right"><button class="btn ghost fed-e" data-id="'+f.id+'">Edit</button></td></tr>';
+  }).join("");
+  fedModal("Forms — loom "+esc(loom)+" · "+dshort(cutDate),
+    note+(rows?'<table class="edtbl"><thead><tr><th>Side</th><th>Forms m</th><th></th><th></th></tr></thead><tbody>'+rows+'</tbody></table>':'<p class="muted">No forms found for this cut.</p>')
+    +'<p class="muted" style="font-size:12px;margin-top:8px">Only you can edit a reading. Editing locks it against any automatic re-read.</p>'
+    +'<div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="btn ghost fed-close">Close</button></div>',
+    function(body,close){
+      body.querySelector(".fed-close").onclick=close;
+      body.querySelectorAll(".fed-e").forEach(function(b){ b.onclick=function(){ close(); fedForm(b.dataset.id, loom, cutDate); }; });
+    });
+}
+function fedInp(label,key,val){ return '<label style="display:block;font-size:12px;color:#667;margin:6px 0 2px">'+esc(label)+'</label><input class="fed-f" data-k="'+key+'" value="'+esc(val==null?"":val)+'" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #cdd3da">'; }
+function fedPieceRow(p){ p=p||{};
+  return '<tr class="fed-pr"><td><input class="pr-len" value="'+esc(p.length==null?"":p.length)+'" style="width:84px;padding:5px;border-radius:6px;border:1px solid #cdd3da"></td>'
+    +'<td><input class="pr-grade" value="'+esc(p.grade==null?"":p.grade)+'" style="width:56px;padding:5px;border-radius:6px;border:1px solid #cdd3da"></td>'
+    +'<td style="text-align:center"><input type="checkbox" class="pr-circ"'+(p.circled?" checked":"")+'></td>'
+    +'<td><input class="pr-rej" value="'+esc(p.reject==null?"":p.reject)+'" style="width:52px;padding:5px;border-radius:6px;border:1px solid #cdd3da"></td>'
+    +'<td style="text-align:right"><button class="btn ghost pr-del" title="remove">✕</button></td></tr>'; }
+async function fedForm(id, loom, cutDate){
+  var r={}; try{ r=await (await fetch("api/folding/reading?id="+encodeURIComponent(id))).json(); }catch(e){}
+  if(!r || r.error){ fedModal("Edit reading","<p class=\"muted\">Could not load this reading.</p><div style=\"text-align:right\"><button class=\"btn ghost fed-close\">Close</button></div>",function(b,c){ b.querySelector(".fed-close").onclick=c; }); return; }
+  var dateShow=function(v){ return v?dshort(v):""; };
+  var fields='<div class="fed-fields">'
+    +fedInp("Loom","loom",r.loom)+fedInp("Cut date (dd/mm/yyyy)","cut_date",dateShow(r.cut_date))+fedInp("Cut time","cut_time",r.cut_time)
+    +fedInp("Side","side",r.side)+fedInp("Quality","quality",r.quality)
+    +fedInp("Last cut date (dd/mm/yyyy)","last_cut_date",dateShow(r.last_cut_date))+fedInp("Last cut time","last_cut_time",r.last_cut_time)
+    +fedInp("Written TOTAL","written_total",r.written_total)+fedInp("Written FRESH","written_fresh",r.written_fresh)+fedInp("Rejection","rejection",r.rejection)
+    +'</div>';
+  var pieces='<table class="edtbl" style="margin-top:4px"><thead><tr><th>Length (m-16ths)</th><th>Grade</th><th>Circled</th><th>Reject</th><th></th></tr></thead><tbody class="fed-pbody">'
+    +(r.pieces||[]).map(fedPieceRow).join("")+'</tbody></table><button class="btn ghost fed-addp" style="margin-top:6px">+ Add piece</button>';
+  var hist=(r.history||[]).length?'<div style="margin-top:10px;font-size:12px"><b>Edit history</b><ul style="margin:4px 0 0;padding-left:18px">'
+    +r.history.map(function(e){ return '<li>'+esc(e.field)+': '+esc(e.old==null?"—":e.old)+' → '+esc(e.new==null?"—":e.new)+' <span class="muted">— '+esc(e.who||"")+(e.at?" on "+dshort(e.at):"")+(e.kind&&e.kind!="edit"?" ("+esc(e.kind)+")":"")+'</span></li>'; }).join("")+'</ul></div>':'';
+  var man=r.manual?'<span class="tag ok" style="font-size:10px">edited — locked against auto re-read</span>':'';
+  var body='<div style="display:flex;gap:16px;flex-wrap:wrap">'
+    +'<div style="flex:1 1 300px;min-width:260px"><img src="api/folding/photo?hash='+encodeURIComponent(r.photo_hash||"")+'" alt="form photo" style="width:100%;border-radius:10px;border:1px solid #cdd3da;background:#f2f3f5" onerror="this.style.display=\'none\';this.after(Object.assign(document.createElement(\'p\'),{className:\'muted\',textContent:\'Photo not available.\'}))"></div>'
+    +'<div style="flex:1 1 320px;min-width:280px">'+man+fields+'<b style="display:block;margin-top:10px">Pieces</b>'+pieces+hist+'</div></div>'
+    +'<div class="fed-sugg"></div>'
+    +'<div style="display:flex;gap:8px;justify-content:space-between;margin-top:14px"><button class="btn ghost fed-rr">⟳ Re-read (stronger model)</button><span style="flex:1"></span><span class="muted fed-msg" style="font-size:12px;align-self:center"></span><button class="btn ghost fed-close">Cancel</button><button class="btn primary fed-save">Save</button></div>';
+  fedModal("Edit reading — loom "+esc(r.loom)+" "+esc(r.side||"")+" · "+dshort(r.cut_date), body, function(b,close){
+    b.querySelector(".fed-close").onclick=close;
+    b.querySelector(".fed-addp").onclick=function(){ var t=document.createElement("template"); t.innerHTML=fedPieceRow({}); var row=t.content.firstChild; b.querySelector(".fed-pbody").appendChild(row); wirePR(row); };
+    b.querySelectorAll(".fed-pr").forEach(wirePR);
+    function wirePR(row){ row.querySelector(".pr-del").onclick=function(){ row.remove(); }; }
+    function collect(){
+      var ch={}; b.querySelectorAll(".fed-f").forEach(function(i){ ch[i.dataset.k]=i.value; });
+      ch.pieces=Array.prototype.map.call(b.querySelectorAll(".fed-pr"),function(row){
+        return {length:row.querySelector(".pr-len").value, grade:row.querySelector(".pr-grade").value,
+                circled:row.querySelector(".pr-circ").checked, reject:row.querySelector(".pr-rej").value}; });
+      return ch;
+    }
+    function save(changes,msgOk){ var m=b.querySelector(".fed-msg"); m.textContent="Saving…";
+      fetch("api/folding/reading/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:r.id,changes:changes})})
+        .then(function(x){return x.json();}).then(function(j){ if(j.ok){ m.textContent=msgOk||"Saved."; setTimeout(function(){ close(); loadFolding(); fedOpen(loom,cutDate); },500); } else m.textContent=j.error||"Could not save."; })
+        .catch(function(){ m.textContent="Could not reach the server."; }); }
+    b.querySelector(".fed-save").onclick=function(){ save(collect()); };
+    b.querySelector(".fed-rr").onclick=function(){ var m=b.querySelector(".fed-msg"); m.textContent="Re-reading…";
+      fetch("api/folding/reading/reread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hash:r.photo_hash})})
+        .then(function(x){return x.json();}).then(function(j){ m.textContent=""; fedShowSuggestion(b,r,j,save); })
+        .catch(function(){ m.textContent="Could not reach the server."; }); };
+  });
+}
+function fedShowSuggestion(b, r, j, save){
+  var box=b.querySelector(".fed-sugg");
+  if(!j || !j.ok){ box.innerHTML='<p class="muted" style="margin-top:10px">Re-read failed: '+esc((j&&j.error)||"no result")+'</p>'; return; }
+  // match the suggested form to this reading by side when we can, else the first form
+  var forms=j.forms||[], s=forms.filter(function(f){ return (f.side||"")===(r.side||""); }); var f=(s[0]||forms[0]);
+  if(!f){ box.innerHTML='<p class="muted" style="margin-top:10px">The re-read returned no form.</p>'; return; }
+  var cmp=function(k,lbl){ var cur=r[k]==null?"":String(r[k]), nw=f[k]==null?"":String(f[k]); var ch=cur!==nw;
+    return '<tr'+(ch?' style="background:rgba(255,193,7,.14)"':'')+'><td>'+esc(lbl)+'</td><td>'+esc(cur||"—")+'</td><td>'+esc(nw||"—")+'</td></tr>'; };
+  var pc=function(a){ return (a||[]).map(function(p){return (p.length||"")+(p.grade?"/"+p.grade:"")+(p.circled?"◯":"");}).join(", "); };
+  var piecesChanged=pc(r.pieces)!==pc(f.pieces);
+  box.innerHTML='<div style="margin-top:12px;border-top:1px solid #e3e6ea;padding-top:10px"><b>Re-read suggestion</b> <span class="muted" style="font-size:12px">('+esc(j.model||"")+" — nothing is applied until you accept)</span>"
+    +'<table class="edtbl" style="margin-top:6px"><thead><tr><th>Field</th><th>Current</th><th>Re-read</th></tr></thead><tbody>'
+    +cmp("written_total","Written TOTAL")+cmp("written_fresh","Written FRESH")+cmp("rejection","Rejection")+cmp("cut_time","Cut time")+cmp("quality","Quality")
+    +'<tr'+(piecesChanged?' style="background:rgba(255,193,7,.14)"':'')+'><td>Pieces ('+num(f.forms_total_m)+' m)</td><td>'+esc(pc(r.pieces)||"—")+'</td><td>'+esc(pc(f.pieces)||"—")+'</td></tr>'
+    +'</tbody></table><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px"><button class="btn ghost fed-dismiss">Dismiss</button><button class="btn primary fed-accept">Accept re-read</button></div></div>';
+  box.querySelector(".fed-dismiss").onclick=function(){ box.innerHTML=""; };
+  box.querySelector(".fed-accept").onclick=function(){
+    save({loom:f.loom, cut_date:f.cut_date, cut_time:f.cut_time, side:f.side, quality:f.quality,
+          last_cut_date:f.last_cut_date, last_cut_time:f.last_cut_time, written_total:f.written_total,
+          written_fresh:f.written_fresh, rejection:f.rejection, pieces:f.pieces, _kind:"reread_accept"}, "Re-read accepted."); };
 }
 function foldAct(rid, action, det){
   var m=det.querySelector(".fmsg"); m.textContent="Saving…";

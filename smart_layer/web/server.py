@@ -1126,6 +1126,75 @@ class App:
         finally:
             con.close()
 
+    # ---- 0.25.4 owner edits to a folding reading ------------------------------------------------
+    def folding_forms(self, loom, cut_date):
+        """The per-form readings for a loom's cut (id, side, fields, pieces, who last edited) - the owner edit list."""
+        from .. import folding
+        cols = folding.edits._READ_COLS
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            out = []
+            for row in con.execute(
+                    f"SELECT {','.join(cols)} FROM folding_readings WHERE loom = ? AND cut_date = ? "
+                    "ORDER BY form_ix", (folding.edits._loom(loom), folding.edits._iso(cut_date))):
+                d = dict(zip(cols, row))
+                try:
+                    d["pieces"] = json.loads(d.pop("pieces_json") or "[]")
+                except (ValueError, TypeError):
+                    d["pieces"] = []
+                d["manual"] = (d.get("source") == "manual")
+                out.append(d)
+            lo, cd = folding.edits._loom(loom), folding.edits._iso(cut_date)
+            # the production folder's marker on this cut (dispute / corrected / form_resent), shown on the owner's screen
+            fa = con.execute("SELECT action, who, at FROM folding_actions WHERE roll_id LIKE ? "
+                             "AND action IN ('dispute','corrected','form_resent') ORDER BY id DESC LIMIT 1",
+                             (f"{lo}|{cd}|%",)).fetchone()
+            note = {"action": fa[0], "who": fa[1], "at": fa[2]} if fa else None
+            return {"loom": lo, "cut_date": cd, "forms": out, "folder_note": note}
+        finally:
+            con.close()
+
+    def folding_reading(self, reading_id):
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            r = folding.edits.reading(con, reading_id)
+            return r if r else {"error": "not found"}
+        finally:
+            con.close()
+
+    def folding_reading_save(self, reading_id, changes, who="", role=""):
+        """Apply the owner's corrections to a reading, then refresh so the roll/summary recompute. Owner only."""
+        from .. import folding
+        base = int(self.cfg["folding"].get("fraction_base", 16) or 16)
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            res = folding.edits.apply_edit(con, reading_id, changes or {}, who=who, role=role, base=base,
+                                           kind=(changes or {}).get("_kind") or "edit")
+            if res.get("ok") and res.get("changed"):
+                folding.engine.refresh(con, self.cfg)
+            return res
+        finally:
+            con.close()
+
+    def folding_reading_reread(self, photo_hash):
+        """Owner-forced re-read of a form photo with the stronger model; returns a suggestion (not stored). Owner only."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.edits.force_reread(con, self.cfg, str(photo_hash)[:80])
+        finally:
+            con.close()
+
+    def folding_photo(self, photo_hash):
+        """The raw form photo bytes for the owner's edit screen. Returns (bytes, mime) or (b'', '')."""
+        from ..folding import run as _frun
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return _frun._photo_bytes(con, self.cfg, str(photo_hash)[:80]), "image/jpeg"
+        finally:
+            con.close()
+
     # ---- 0.24 Gate ----------------------------------------------------------------------------
     def gate_checks(self, audience="all", day=None):
         from .. import gate
@@ -2047,6 +2116,19 @@ def handler(app):
                 if data is None:
                     return self._emit(404, {"error": "preview unavailable"}, "application/json; charset=utf-8", {})
                 return self._emit(200, data, "application/pdf", {"Content-Disposition": "inline"})
+            if path in ("/api/folding/forms", "/api/folding/reading", "/api/folding/photo"):   # 0.25.4: owner edit screen
+                if role not in ("full", "owner"):                       # editing a reading is the owner's alone
+                    return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                if path == "/api/folding/forms":
+                    return self._emit(200, app.folding_forms(prm.get("loom", ""), prm.get("date", "")),
+                                      "application/json; charset=utf-8", {})
+                if path == "/api/folding/reading":
+                    return self._emit(200, app.folding_reading(prm.get("id", "0")), "application/json; charset=utf-8", {})
+                data, mime = app.folding_photo(prm.get("hash", ""))      # /api/folding/photo
+                if not data:
+                    return self._emit(404, {"error": "no photo"}, "application/json; charset=utf-8", {})
+                return self._emit(200, data, mime, {"Cache-Control": "max-age=300"})
             self._emit(*get_response(app, path, query))
 
         def _verify(self, code):
@@ -2215,6 +2297,19 @@ def handler(app):
                     return self._send(200, app.save_folding_action(
                         str(body.get("roll_id", ""))[:120], str(body.get("action", ""))[:40],
                         str(body.get("who", "")).strip()[:60], role, str(body.get("detail", ""))[:500]))
+                except Exception as e:
+                    return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
+            if self.path in ("/api/folding/reading/save", "/api/folding/reading/reread"):   # 0.25.4: owner edits a reading
+                if role not in ("full", "owner"):
+                    return self._send(403, {"error": "only the owner can edit a reading"})
+                try:
+                    n = min(int(self.headers.get("Content-Length", 0)), 2000000)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    who = self._current_user() if app.logins else str(body.get("who", "")).strip()[:60]
+                    if self.path == "/api/folding/reading/reread":
+                        return self._send(200, app.folding_reading_reread(str(body.get("hash", ""))[:80]))
+                    changes = body.get("changes") if isinstance(body.get("changes"), dict) else body
+                    return self._send(200, app.folding_reading_save(body.get("id"), changes, who=who, role=role))
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path == "/api/gate/action":              # 0.24: owner action on a gate check (accept / dispute)
