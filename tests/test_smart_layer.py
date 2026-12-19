@@ -2950,6 +2950,125 @@ def test_v0254_accountant_get_is_confined(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v0255_production_reports_are_mapping_only_date_and_set_keyed():
+    # 0.25.5: the 5 production/shrinkage reports need NO engine change. A doc type keyed by DATE or by SET works
+    # because erp_no is an opaque key; the report params come straight from the (mapping-formatted) row columns, so a
+    # DD-MON-YY or DDMMYYYY date and a set/trans no are just column values, and blank ERP filters ride as const_params.
+    from smart_layer.approvals import reports, engine as ap
+    pdf = b"%PDF-1.4 fake"
+    seen = {}
+    def _get(url, timeout):
+        seen["url"] = url
+        return pdf
+
+    # a date-keyed daily pack (DATE1=DATE2=the production date, formatted in the list SQL), with blank ERP filters
+    daily = {"report": r"D:\\X\\WV_DAILY_PRD.rep", "params": ["DATE1", "DATE2"],
+             "const_params": {"P_FL": "", "P_TL": "", "P_SHED_NO": "", "P_UC": "01", "P_YC": "13"}}
+    row = {"erp_no": "2026-11-30", "DATE1": "30-NOV-26", "DATE2": "30-NOV-26", "expect": "DAILY PRODUCTION"}
+    data, url = reports.fetch_for_doctype(daily, "http://erp/rwservlet", row, _get=_get,
+                                          _text=lambda b: "DAILY PRODUCTION REPORT 30-NOV-26")
+    assert data == pdf
+    assert "DATE1=30-NOV-26" in url and "DATE2=30-NOV-26" in url    # the date format is the column value, verbatim
+    assert "P_FL=" in url and "P_UC=01" in url                      # blank filter + mill constant ride as const params
+
+    # a set-keyed shrinkage report (one per sizing set), keyed on the set number
+    shr = {"report": r"D:\\X\\SHARINKAGE_SET.rep", "params": ["P_SETNO", "P_TRANS_NO"], "const_params": {"P_UC": "01"}}
+    srow = {"erp_no": "260262", "P_SETNO": "260262", "P_TRANS_NO": "2489", "expect": "260262"}
+    _, surl = reports.fetch_for_doctype(shr, "http://erp/rwservlet", srow, _get=_get, _text=lambda b: "SET 260262")
+    assert "P_SETNO=260262" in surl and "P_TRANS_NO=2489" in surl
+
+    # and the engine queue keys cleanly on either opaque erp_no (a date, a set), with the report params carried through
+    q = ap.queue(con_mem(), {"start_date": "2026-01-01"}, "DAILY_PRD",
+                 [{"erp_no": "2026-11-30", "erp_date": "2026-11-30", "DATE1": "30-NOV-26", "DATE2": "30-NOV-26"}], daily)
+    assert q[0]["erp_no"] == "2026-11-30" and q[0]["DATE1"] == "30-NOV-26" and q[0]["state"] == "pending"
+
+
+def con_mem():
+    return store.open_store(":memory:")
+
+
+def test_v0255_production_login_reaches_approvals_sender(env):
+    # 0.25.5: a production login (role 'production') SENDS the production reports - it reaches the approvals sender
+    # sections + the portal shell, but NOT the owner's financial data, the accountant's stock-count, or owner actions.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins", "approvals")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"prod": {"role": "production", "password": weblogin.hash_password("p")}}
+    cfg.data["approvals"] = {"live_types": ["GP_YARN"]}
+    code, shutdown = _serve_code(cfg)
+    jpost = lambda: ({**_auth("prod", "p"), "Content-Type": "application/json"}, b"{}")
+    try:
+        assert code("/api/approvals/board", _auth("prod", "p")) == 200       # sender sections: allowed
+        assert code("/api/approvals/overview", _auth("prod", "p")) == 200
+        assert code("/", _auth("prod", "p")) == 200                          # portal shell + the Urgent deep link
+        assert code("/urgent", _auth("prod", "p")) == 200
+        assert code("/api/whoami", _auth("prod", "p")) == 200
+        assert code("/api/data", _auth("prod", "p")) == 403                  # owner financial data: still blocked
+        assert code("/api/stock-counts", _auth("prod", "p")) == 403          # accountant's section: not production's
+        h, b = jpost()
+        assert code("/api/approvals/approve", h, b) == 403                   # owner-only action: blocked for production
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
+def test_v0255_urgent_deeplink_manifest_and_login_next(env):
+    # 0.25.5: /urgent is a home-screen deep link; unauth → /login?next=/urgent; after login it lands back on /urgent.
+    # The manifest + apple-touch-icon load with NO auth (the phone fetches them when adding to the home screen).
+    from smart_layer import weblogin
+    import urllib.parse
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"owner": {"role": "full", "password": weblogin.hash_password("o")}}
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_server.handler(web_server.App(cfg)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def req(path, headers=None, data=None, redirect=True):
+        op = urllib.request.build_opener() if redirect else urllib.request.build_opener(_NoRedirect())
+        try:
+            r = op.open(urllib.request.Request(url + path, headers=headers or {}, data=data))
+            return r.getcode(), r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+    try:
+        # the manifest + icon are served with no auth, and the manifest names the home-screen app generically
+        c, h, body = req("/manifest.webmanifest", redirect=False)
+        assert c == 200 and "manifest" in (h.get("Content-Type") or "")
+        assert b"Urgent approvals" in body and b'"start_url": "/urgent"' in body
+        c, h, _ = req("/apple-touch-icon.png", redirect=False)
+        assert c == 200 and (h.get("Content-Type") or "").startswith("image/png")
+        # unauth /urgent bounces to the login page, preserving the target
+        c, h, _ = req("/urgent", redirect=False)
+        assert c == 303 and h.get("Location") == "/login?next=/urgent"
+        # the login form carries the next target as a hidden field
+        c, h, body = req("/login?next=/urgent", redirect=False)
+        assert c == 200 and b'name=next value="/urgent"' in body
+        # signing in returns the user to /urgent (not just /)
+        form = urllib.parse.urlencode({"user": "owner", "password": "o", "next": "/urgent"}).encode()
+        c, h, _ = req("/login", {"Content-Type": "application/x-www-form-urlencoded"}, form, redirect=False)
+        assert c == 303 and h.get("Location") == "/urgent"
+        # an off-site next is refused (open-redirect guard) - falls back to /
+        form = urllib.parse.urlencode({"user": "owner", "password": "o", "next": "//evil.example"}).encode()
+        c, h, _ = req("/login", {"Content-Type": "application/x-www-form-urlencoded"}, form, redirect=False)
+        assert c == 303 and h.get("Location") == "/"
+        # authed, /urgent serves the dashboard shell (same page as /)
+        setc = ""
+        form = urllib.parse.urlencode({"user": "owner", "password": "o"}).encode()
+        _, h, _ = req("/login", {"Content-Type": "application/x-www-form-urlencoded"}, form, redirect=False)
+        setc = h.get("Set-Cookie") or ""
+        token = setc.split("sl_session=", 1)[1].split(";", 1)[0]
+        c, _, body = req("/urgent", {"Cookie": f"sl_session={token}"})
+        assert c == 200 and b"appr-list" in body        # same SPA as "/", which the client opens on the Urgent tab
+    finally:
+        httpd.shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
 def test_v0254_thumb_cache_pruned_on_start(tmp_path):
     # 0.25.4: thumbnails older than 60 days are deleted on dashboard start (C: is small); recent ones are kept.
     import time as _time

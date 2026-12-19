@@ -20,7 +20,7 @@ import threading
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote_plus as _unquote
+from urllib.parse import quote as _quote, unquote_plus as _unquote
 
 from .. import store, weblogin
 from . import data
@@ -98,9 +98,10 @@ def _prune_thumb_cache(cfg, max_age_days=60):
         pass
 
 
-def _login_html(company="Smart Layer", error=False):
+def _login_html(company="Smart Layer", error=False, next_path=""):
     import html
     err = '<p class="err">Wrong name or password.</p>' if error else ""
+    nxt = ('<input type=hidden name=next value="' + html.escape(next_path, quote=True) + '">') if next_path else ""
     return (("<!doctype html><html lang=en><head><meta charset=utf-8>"
              "<meta name=viewport content='width=device-width,initial-scale=1'>"
              "<title>Sign in</title><style>"
@@ -114,6 +115,7 @@ def _login_html(company="Smart Layer", error=False):
              "</style></head><body><div class=card>"
              f"<h1>{html.escape(company)}</h1><p class=sub>Sign in to continue</p>"
              '<form method=post action="/login" autocomplete=off>'
+             f'{nxt}'
              '<label for=u>User</label><input id=u name=user autocapitalize=none autocorrect=off autofocus>'
              '<label for=p>Password</label><input id=p name=password type=password>'
              f'<button type=submit>Sign in</button>{err}</form>'
@@ -1579,8 +1581,18 @@ def get_response(app, path, query, check_licence=True):
     / download) or a dict (sent as JSON)."""
     from .. import licence, report_registry
     from ..reports import fmt as cell
-    if path in ("/", "/index.html"):
+    if path in ("/", "/index.html", "/urgent"):          # /urgent: a home-screen deep link straight to the Urgent tab
         return 200, PAGE.read_bytes(), "text/html; charset=utf-8", {}
+    if path == "/manifest.webmanifest":                  # "Add to Home Screen" → a named, standalone shortcut
+        man = {"name": "Urgent approvals", "short_name": "Approvals", "start_url": "/urgent", "scope": "/",
+               "display": "standalone", "background_color": "#f5f6f8", "theme_color": "#0d7a68",
+               "icons": [{"src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png"}]}
+        return 200, json.dumps(man).encode("utf-8"), "application/manifest+json; charset=utf-8", {}
+    if path == "/apple-touch-icon.png" or path == "/apple-touch-icon-precomposed.png":
+        ic = Path(__file__).with_name("apple-touch-icon.png")
+        if ic.exists():
+            return 200, ic.read_bytes(), "image/png", {"Cache-Control": "max-age=86400"}
+        return 404, {"error": "no icon"}, "application/json", {}
     if path.startswith("/static/"):
         return _static_response(path[len("/static/"):])
     if path == "/floor":                                 # item AU: the factory-floor display page (view-only)
@@ -2003,10 +2015,19 @@ def handler(app):
         # note: "/api/stock-count" (no slash) matches /api/stock-count, /api/stock-counts and /api/stock-count/<...>;
         # /static/ holds the page's own JS/CSS assets (not sensitive) so the shell can load for the accountant too.
         _ACCT_GET_PREFIXES = ("/api/approvals/", "/api/stock-count", "/api/ui/", "/static/")
-        _ACCT_GET_EXACT = ("/", "/api/whoami", "/api/licence", "/api/closing-stock")
+        _ACCT_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence", "/api/closing-stock")
+        # 0.25.5: a production login SENDS the production/shrinkage reports (role 'production', gated per doc type by
+        # send_role). It reaches its folding screen AND the approvals sender sections + the portal shell — never the
+        # owner's financial data or the accountant's stock-count.
+        _PROD_GET_PREFIXES = ("/api/approvals/", "/api/ui/", "/static/")
+        _PROD_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence")
 
         def _accountant_may_get(self, path):
             return path in self._ACCT_GET_EXACT or path.startswith(self._ACCT_GET_PREFIXES)
+
+        def _production_may_get(self, path):
+            return (path in self._PRODUCTION_PATHS or path in self._PROD_GET_EXACT
+                    or path.startswith(self._PROD_GET_PREFIXES))
 
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             raw = body if isinstance(body, bytes) else json.dumps(body, default=str).encode("utf-8")
@@ -2032,12 +2053,21 @@ def handler(app):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        def _safe_next(self, p0):
+            """A local, in-app path we may bounce back to after login: must start with a single '/' (no '//' or scheme),
+            so an attacker can't use ?next= to redirect off-site. Returns the path or '' if it is not acceptable."""
+            n = str(p0 or "")
+            return n if (n.startswith("/") and not n.startswith("//") and "://" not in n) else ""
+
         def _deny_or_login(self, p0):
-            """Per-login mode: send a browser page-load to the login page; answer /api and scripts with a plain 401
-            (no WWW-Authenticate, so no Basic popup — the page's own fetch handles it). Legacy mode: the Basic popup."""
+            """Per-login mode: send a browser page-load to the login page (carrying ?next= so we land back where the
+            user aimed, e.g. /urgent); answer /api and scripts with a plain 401 (no WWW-Authenticate, so no Basic popup
+            — the page's own fetch handles it). Legacy mode: the Basic popup."""
             if app.logins:
                 if not p0.startswith("/api/"):
-                    return self._redirect("/login")
+                    nxt = self._safe_next(p0)
+                    loc = "/login" + ("?next=" + _quote(nxt, safe="/") if nxt and nxt != "/" else "")
+                    return self._redirect(loc)
                 self.send_response(401)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -2068,10 +2098,15 @@ def handler(app):
             p0 = self.path.partition("?")[0]
             if p0 == "/verify" or p0.startswith("/verify/"):            # 0.25: the ONE page reachable with no login
                 return self._verify(p0[len("/verify/"):] if p0.startswith("/verify/") else "")
+            # the home-screen icon + manifest are fetched before sign-in, so serve them with no auth
+            if p0 in ("/manifest.webmanifest", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+                code, body, ctype, hdrs = get_response(app, p0, "")
+                return self._emit(code, body, ctype, hdrs)
             if p0 == "/login":                                          # 0.25.4: login page (replaces the Basic popup)
+                nxt = self._safe_next(_unquote((self.path.partition("?")[2] or "").partition("next=")[2].partition("&")[0]))
                 if app.logins and app.session_identity(self._cookie("sl_session")):
-                    return self._redirect("/")                          # already signed in
-                return self._emit(200, _login_html(self._company()), "text/html; charset=utf-8", {})
+                    return self._redirect(nxt or "/")                   # already signed in
+                return self._emit(200, _login_html(self._company(), next_path=nxt), "text/html; charset=utf-8", {})
             if p0 == "/logout":                                         # 0.25.4: clear the session, back to login
                 app.drop_session(self._cookie("sl_session"))
                 return self._redirect("/login", cookie="sl_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
@@ -2086,8 +2121,8 @@ def handler(app):
             path, _, query = self.path.partition("?")
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
-            if role == "production" and path not in self._PRODUCTION_PATHS:   # 0.24: the folder reaches only his screen
-                return self._emit(403, {"error": "folding screen only"}, "application/json; charset=utf-8", {})
+            if role == "production" and not self._production_may_get(path):   # folding screen + approvals sender only
+                return self._emit(403, {"error": "not available for this login"}, "application/json; charset=utf-8", {})
             if role == "accountant" and not self._accountant_may_get(path):   # 0.25.4: sender sees only its own sections
                 return self._emit(403, {"error": "not available for this login"}, "application/json; charset=utf-8", {})
             if path == "/api/approvals/overview":                       # 0.25.4: the Approvals overview (role-limited)
@@ -2212,13 +2247,15 @@ def handler(app):
                 body = ""
             form = {k: _unquote(v) for seg in body.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
             user, pw = form.get("user", "").strip(), form.get("password", "")
+            nxt = self._safe_next(form.get("next", ""))
             role = weblogin.resolve(app.logins, user, pw) if app.logins else None
             if role is None:
                 app.record_login_fail(ip, user)
-                return self._emit(401, _login_html(self._company(), error=True), "text/html; charset=utf-8", {})
+                return self._emit(401, _login_html(self._company(), error=True, next_path=nxt),
+                                  "text/html; charset=utf-8", {})
             token = app.new_session(user, role)
             cookie = f"sl_session={token}; Path=/; HttpOnly; SameSite=Strict"   # no Secure: dashboard is http on the LAN
-            return self._redirect("/", cookie=cookie)
+            return self._redirect(nxt or "/", cookie=cookie)
 
         def do_POST(self):
             if self.path.partition("?")[0] == "/login":      # 0.25.4: sign in (unauthenticated by definition)
@@ -2226,14 +2263,14 @@ def handler(app):
             role = self._role()
             if role is None:
                 return self._deny_or_login(self.path.partition("?")[0])
-            if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
-                return self._send(403, {"error": "floor display is view-only"})
-            if role == "production" and self.path != "/api/folding/action":   # 0.24: the folder posts only his actions
-                return self._send(403, {"error": "folding screen only"})
             _STOCK_WRITE = ("/api/stock-count/create", "/api/stock-count/save", "/api/stock-count/submit")
-            _APPR_SENDER = ("/api/approvals/send", "/api/approvals/comment")   # 0.25: sender (accountant) may post these
+            _APPR_SENDER = ("/api/approvals/send", "/api/approvals/comment")   # 0.25: sender (accountant/production) posts
             _APPR_OWNER = ("/api/approvals/approve", "/api/approvals/undo", "/api/approvals/withdraw",
                            "/api/approvals/sendback")                     # 0.25: owner-only actions
+            if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
+                return self._send(403, {"error": "floor display is view-only"})
+            if role == "production" and self.path not in ("/api/folding/action",) + _APPR_SENDER:   # folding + send
+                return self._send(403, {"error": "not available for this login"})
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER:
                 return self._send(403, {"error": "stock count / approvals send only"})
             if self.path in _APPR_SENDER + _APPR_OWNER:                   # 0.25 Approvals actions

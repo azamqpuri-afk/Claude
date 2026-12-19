@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Smart Layer</title>
 <meta name="description" content="Project Smart Layer by Azam Puri — the mill at a glance. Reads your ERP, changes nothing.">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0d7a68">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Urgent approvals">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script defer src="static/chart.min.js"></script>
 <style>
   :root{
@@ -375,6 +380,12 @@
   dialog::backdrop{background:rgba(0,0,0,.45)}
   textarea{width:100%;min-height:90px;border:1px solid var(--line);background:var(--field);color:var(--ink);border-radius:10px;padding:10px;font:inherit}
   .foot{color:var(--muted);font-size:12px;text-align:center;margin-top:26px;line-height:1.6}
+  /* 0.25.5: the Urgent tab is built for the owner's phone — big tap targets, one doc per row, no sideways scroll */
+  #appr-list.appr-phone .appr-actions{gap:8px}
+  #appr-list.appr-phone .appr-actions .btn{padding:10px 18px;font-size:15px;min-height:42px;flex:1 1 auto}
+  #appr-list.appr-phone .appr-actions .btn.primary{flex:1 1 100%}
+  #appr-list.appr-phone .card .pad{flex-wrap:wrap}
+  #appr-list{overflow-x:hidden}
   [hidden]{display:none!important}
   @media(max-width:900px){ .cols{grid-template-columns:1fr} .g3,.g4,.g5{grid-template-columns:repeat(2,1fr)} .ledger{grid-template-columns:1fr} .lkpi{grid-template-columns:repeat(2,1fr)} }
   @media(max-width:460px){ .g2,.g3,.g4,.g5{grid-template-columns:1fr} }
@@ -4155,6 +4166,14 @@ function apprDaysSince(iso){                            // whole days between th
   return d >= 0 ? d : 0;
 }
 function apprDaysWord(n){ return n===0 ? "today" : (n===1 ? "1 day" : (n+" days")); }
+function apprDeepLink(){                                // which approvals view the URL asks for, or "" for none
+  try{
+    var p = (location.pathname||"").replace(/\/+$/,""), h = (location.hash||"").toLowerCase();
+    if(p === "/urgent" || h === "#urgent") return "urgent";
+    if(p === "/approvals" || h === "#approvals") return "approvals";
+  }catch(e){}
+  return "";
+}
 var APPR_STATE_LABEL = {pending:"With sender", final:"Waiting for you", pending_approve:"Approving…",
   sent_back:"Returned for correction", approved:"Signed", changed:"Changed after signing", withdrawn:"Withdrawn"};
 var APPR_STATE_COLOUR = {final:"#b54708", pending_approve:"#b54708", sent_back:"#b42318", approved:"#1a7f37",
@@ -4184,7 +4203,8 @@ function loadApprovals(){
     APPR.board = b.board || [];
     if(!APPR._inited){                                 // sensible default filter (keeps the list - and thumbnails - small)
       APPR._inited = true;
-      APPR.state = (APPR.role==="full"||APPR.role==="owner") ? "waiting" : "mine";
+      var owner = (APPR.role==="full"||APPR.role==="owner");
+      APPR.state = (APPR._want && owner) ? APPR._want : (owner ? "waiting" : "mine");   // /urgent deep link lands here
       var s0 = document.getElementById("appr-state"); if(s0) s0.value = (APPR.state==="mine" ? "" : APPR.state);
     }
     var sel = document.getElementById("appr-type");
@@ -4292,6 +4312,7 @@ function apprFilteredRows(){
 
 function renderApprList(){
   var host = document.getElementById("appr-list"); if(!host) return;
+  host.classList.toggle("appr-phone", APPR.state==="urgent");   // bigger, thumb-friendly buttons on the Urgent tab
   var rows = apprFilteredRows();
   var sub = document.getElementById("appr-sub"); if(sub) sub.textContent = rows.length + " document(s)";
   if(!rows.length){ host.innerHTML = '<p class="cnote">Nothing here. Change the filters above.</p>'; return; }
@@ -4328,7 +4349,7 @@ function apprCard(r){
        + '" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onerror="this.style.display=\'none\'">')
     : '<div style="width:54px;height:72px;border:1px solid #e3e6ea;border-radius:6px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;color:#aab">📄</div>';
   return '<div class="card" id="'+id+'" style="margin-bottom:10px"><div class="pad" style="display:flex;gap:12px">'
-    + thumb
+    + '<div class="appr-thumb" style="cursor:pointer;flex:0 0 auto" title="Open the full PDF">' + thumb + '</div>'
     + '<div style="flex:1;min-width:0">'
     +   '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+badge+urgent
     +     '<span class="spacer" style="flex:1"></span><span class="muted">'+apprDMY(r.erp_date)+'</span></div>'
@@ -4345,6 +4366,8 @@ function apprBtn(label, cls){ return '<button class="btn '+(cls||"ghost")+'" sty
 
 function wireApprCard(r){
   var card = document.getElementById(apprCardId(r)); if(!card) return;
+  var th = card.querySelector(".appr-thumb");            // tap the thumbnail to open the full PDF (phone-friendly)
+  if(th) th.onclick = function(){ window.open("api/approvals/pdf?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank"); };
   var act = card.querySelector(".appr-actions"), owner = (APPR.role==="full"||APPR.role==="owner");
   var html = apprBtn("Preview");
   if(r.state==="approved" || r.state==="withdrawn") html += apprBtn("View signed");
@@ -4536,6 +4559,8 @@ function apprAction(path, r, extra){
       if (apprTab) apprTab.style.display = '';                 // the owner sees Approvals among the tabs
       licenceInfo(); load();
       if (!STATIC_DATA){ startAutoRefresh(); apprRefreshBadge(); }
+      var want = apprDeepLink();                               // /urgent (home-screen link) or #urgent / #approvals
+      if (want){ APPR._want = (want === 'urgent') ? 'urgent' : ''; setTab('approvals'); }
     }
   }).catch(function(){ licenceInfo(); load(); if(!STATIC_DATA) startAutoRefresh(); });
 })();
