@@ -236,12 +236,13 @@ class App:
         finally:
             con.close()
 
-    def approvals_send(self, doc_type, erp_no, who, role, final=True):
+    def approvals_send(self, doc_type, erp_no, who, role, final=True, urgent=None):
         from ..approvals import flow
         from .. import outbox
         con = self._astore()
         try:
-            r = flow.send_for_approval(con, self.cfg, self._mapping(), doc_type, erp_no, who, role, final=bool(final))
+            r = flow.send_for_approval(con, self.cfg, self._mapping(), doc_type, erp_no, who, role,
+                                       final=bool(final), urgent=(None if urgent is None else bool(urgent)))
             outbox.flush(con, self.cfg)
             return {"ok": True, "state": r["state"]}
         except flow.ApprovalError as e:
@@ -2016,18 +2017,18 @@ def handler(app):
         # /static/ holds the page's own JS/CSS assets (not sensitive) so the shell can load for the accountant too.
         _ACCT_GET_PREFIXES = ("/api/approvals/", "/api/stock-count", "/api/ui/", "/static/")
         _ACCT_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence", "/api/closing-stock")
-        # 0.25.5: a production login SENDS the production/shrinkage reports (role 'production', gated per doc type by
-        # send_role). It reaches its folding screen AND the approvals sender sections + the portal shell — never the
-        # owner's financial data or the accountant's stock-count.
-        _PROD_GET_PREFIXES = ("/api/approvals/", "/api/ui/", "/static/")
-        _PROD_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence")
+        # 0.25.5: a 'reports' login SENDS the production/shrinkage reports (gated per doc type by send_role). It reaches
+        # the approvals sender sections + the portal shell + the Urgent deep link — never the owner's financial data,
+        # the accountant's stock-count, or the folding kiosk's screen. The folding kiosk stays role 'production',
+        # folding-only (it must NOT reach approvals).
+        _REPORTS_GET_PREFIXES = ("/api/approvals/", "/api/ui/", "/static/")
+        _REPORTS_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence")
 
         def _accountant_may_get(self, path):
             return path in self._ACCT_GET_EXACT or path.startswith(self._ACCT_GET_PREFIXES)
 
-        def _production_may_get(self, path):
-            return (path in self._PRODUCTION_PATHS or path in self._PROD_GET_EXACT
-                    or path.startswith(self._PROD_GET_PREFIXES))
+        def _reports_may_get(self, path):
+            return path in self._REPORTS_GET_EXACT or path.startswith(self._REPORTS_GET_PREFIXES)
 
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             raw = body if isinstance(body, bytes) else json.dumps(body, default=str).encode("utf-8")
@@ -2121,7 +2122,9 @@ def handler(app):
             path, _, query = self.path.partition("?")
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
-            if role == "production" and not self._production_may_get(path):   # folding screen + approvals sender only
+            if role == "production" and path not in self._PRODUCTION_PATHS:   # the folding kiosk reaches only its screen
+                return self._emit(403, {"error": "folding screen only"}, "application/json; charset=utf-8", {})
+            if role == "reports" and not self._reports_may_get(path):         # 0.25.5: report sender = approvals sections
                 return self._emit(403, {"error": "not available for this login"}, "application/json; charset=utf-8", {})
             if role == "accountant" and not self._accountant_may_get(path):   # 0.25.4: sender sees only its own sections
                 return self._emit(403, {"error": "not available for this login"}, "application/json; charset=utf-8", {})
@@ -2269,8 +2272,10 @@ def handler(app):
                            "/api/approvals/sendback")                     # 0.25: owner-only actions
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
-            if role == "production" and self.path not in ("/api/folding/action",) + _APPR_SENDER:   # folding + send
-                return self._send(403, {"error": "not available for this login"})
+            if role == "production" and self.path != "/api/folding/action":   # the folding kiosk posts only its actions
+                return self._send(403, {"error": "folding screen only"})
+            if role == "reports" and self.path not in _APPR_SENDER:            # 0.25.5: report sender posts only sends
+                return self._send(403, {"error": "approvals send only"})
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER:
                 return self._send(403, {"error": "stock count / approvals send only"})
             if self.path in _APPR_SENDER + _APPR_OWNER:                   # 0.25 Approvals actions
@@ -2286,7 +2291,8 @@ def handler(app):
                     # sign a comment / decision as someone else; only legacy shared-password mode trusts the body's who.
                     who = self._current_user() if app.logins else str(b.get("who", "")).strip()[:60]
                     if self.path == "/api/approvals/send":
-                        return self._send(200, app.approvals_send(dt, no, who, role, final=b.get("final", True)))
+                        return self._send(200, app.approvals_send(dt, no, who, role, final=b.get("final", True),
+                                                                  urgent=b.get("urgent", None)))
                     if self.path == "/api/approvals/comment":             # sender reply / owner note (role-checked in flow)
                         return self._send(200, app.approvals_comment(dt, no, who, role, str(b.get("text", ""))[:2000]))
                     if role not in ("full", "owner"):                     # approve / undo / withdraw / send-back are the owner's

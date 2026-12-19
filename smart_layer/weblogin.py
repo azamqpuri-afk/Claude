@@ -17,7 +17,9 @@ import os
 import re
 import tomllib
 
-ROLES = ("full", "accountant", "production", "floor")      # full = the owner (approve / withdraw / everything)
+ROLES = ("full", "accountant", "reports", "production", "floor")   # full = the owner (approve / withdraw / everything)
+# 'reports' = a sender login for the production/shrinkage reports (sends via the approvals portal). 'production' is the
+# folding KIOSK device role (view-only roll differences) and must NOT reach approvals - the two are kept separate.
 _ALGO = "pbkdf2_sha256"
 _ITERATIONS = 210_000
 _USER_RE = re.compile(r"^[A-Za-z0-9_.@ -]{1,64}$")          # a sane login name; also safe to quote as a TOML key

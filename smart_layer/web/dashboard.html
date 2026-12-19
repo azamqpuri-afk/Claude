@@ -4170,7 +4170,8 @@ function apprDeepLink(){                                // which approvals view 
   try{
     var p = (location.pathname||"").replace(/\/+$/,""), h = (location.hash||"").toLowerCase();
     if(p === "/urgent" || h === "#urgent") return "urgent";
-    if(p === "/approvals" || h === "#approvals") return "approvals";
+    if(h === "#approvals") return "approvals";   // /approvals is redirected to /#approvals server-side
+
   }catch(e){}
   return "";
 }
@@ -4393,7 +4394,7 @@ function wireApprCard(r){
       else if(t==="Send back") apprSendBack(r);
       else if(t==="Undo") apprAction("api/approvals/undo", r, {});
       else if(t==="Withdraw") apprWithdraw(r);
-      else if(t==="Send for approval") apprAction("api/approvals/send", r, {final:true});
+      else if(t==="Send for approval") apprSendForApproval(r);
       else if(t==="Take back") apprAction("api/approvals/send", r, {final:false});
     };
   });
@@ -4519,6 +4520,26 @@ function apprSendBack(r){
     });
 }
 
+function apprSendForApproval(r){
+  // the sender marks a doc Final; the owner chose "urgent + sender-marked", so offer an Urgent tick here. A doc that
+  // is already urgent by its type/row shows the box ticked and disabled (sending can never clear a type-urgent doc).
+  var typeUrgent = !!r.urgent;
+  apprModal("Send for approval — " + (r.title||r.erp_no),
+    '<p style="margin:0 0 10px;font-size:13px;color:#667">Send this document to the owner for signing.</p>'
+    + '<label style="display:flex;gap:8px;align-items:center;font-size:14px">'
+    + '<input type="checkbox" class="m-urg"' + (typeUrgent?" checked disabled":"") + '> Mark as urgent'
+    + (typeUrgent?' <span class="muted" style="font-size:12px">(this type is always urgent)</span>':'') + '</label>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn ghost m-cancel">Cancel</button><button class="btn primary m-ok">Send for approval</button></div>',
+    function(body, close){
+      body.querySelector(".m-cancel").onclick = close;
+      body.querySelector(".m-ok").onclick = function(){
+        var urg = typeUrgent || body.querySelector(".m-urg").checked;
+        this.disabled = true; this.textContent = "Sending…";
+        close(); apprAction("api/approvals/send", r, {final:true, urgent:urg});
+      };
+    });
+}
+
 function apprAction(path, r, extra){
   apprPost(path, Object.assign({type:r._type, no:r.erp_no}, extra||{})).then(function(j){
     if(j && j.ok!==false) loadApprovals();
@@ -4539,22 +4560,25 @@ function apprAction(path, r, extra){
   fetch('api/whoami').then(function(r){ return r.ok ? r.json() : null; }).then(function(w){
     w = w || {};
     var who = document.getElementById('whoami'), out = document.getElementById('signoutBtn');
-    var label = {full:'Owner', accountant:'Accounts', production:'Production', floor:'Floor'}[w.role] || w.role || '';
+    var label = {full:'Owner', accountant:'Accounts', reports:'Production reports', production:'Production',
+                 floor:'Floor'}[w.role] || w.role || '';
     if (w.user && who){ who.textContent = '👤 ' + w.user + (label ? (' · ' + label) : ''); who.style.display = ''; }
     if (out){ out.style.display = ''; out.onclick = function(){ location.href = '/logout'; }; }
     APPR.role = w.role || 'full';
     var apprTab = document.getElementById('tab-approvals');
-    if (w.role === 'accountant'){
-      // the accountant sees ONLY Approvals (+ stock count via Closing); hide owner tabs, land on Approvals, and do
-      // NOT run the owner dashboard load (its GETs are 403 for him) so no error banners show.
+    if (w.role === 'accountant' || w.role === 'reports'){
+      // a sender login sees ONLY its send sections; hide owner tabs, land on Approvals, and do NOT run the owner
+      // dashboard load (its GETs are 403 for a sender) so no error banners show. The accountant also keeps Closing
+      // (stock count); the report sender ('reports') gets Approvals alone.
       ACCOUNTANT_SHELL = true;
-      document.body.setAttribute('data-role', 'accountant');
+      document.body.setAttribute('data-role', w.role);
+      var extra = (w.role === 'accountant') ? 'closing' : '';
       document.querySelectorAll('#tabs button').forEach(function(b){
-        b.style.display = (b.dataset.tab === 'approvals' || b.dataset.tab === 'closing') ? '' : 'none';
+        b.style.display = (b.dataset.tab === 'approvals' || (extra && b.dataset.tab === extra)) ? '' : 'none';
       });
       if (apprTab) apprTab.style.display = '';
       try { licenceInfo(); } catch(e){}
-      setTab('approvals');
+      setTab('approvals');                                    // a sender has no urgent-approve view; stays on its board
     } else {
       if (apprTab) apprTab.style.display = '';                 // the owner sees Approvals among the tabs
       licenceInfo(); load();

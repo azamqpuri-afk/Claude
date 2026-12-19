@@ -2987,31 +2987,67 @@ def con_mem():
     return store.open_store(":memory:")
 
 
-def test_v0255_production_login_reaches_approvals_sender(env):
-    # 0.25.5: a production login (role 'production') SENDS the production reports - it reaches the approvals sender
-    # sections + the portal shell, but NOT the owner's financial data, the accountant's stock-count, or owner actions.
+def test_v0255_reports_sender_and_folding_kiosk_are_separate_roles(env):
+    # 0.25.5: the report SENDER is role 'reports' (reaches the approvals sender sections + portal shell + /urgent,
+    # never owner data / stock-count / owner actions). The folding KIOSK stays role 'production', folding-only, and
+    # must NOT reach approvals (GET or POST) — the two roles are split so the kiosk can't send.
     from smart_layer import weblogin
     cfg, _ = env
     saved = {k: cfg.data.get(k) for k in ("serve", "logins", "approvals")}
     cfg.data["serve"] = {"login_max_per_window": 0}
-    cfg.data["logins"] = {"prod": {"role": "production", "password": weblogin.hash_password("p")}}
+    cfg.data["logins"] = {"rep": {"role": "reports", "password": weblogin.hash_password("r")},
+                          "kiosk": {"role": "production", "password": weblogin.hash_password("k")}}
     cfg.data["approvals"] = {"live_types": ["GP_YARN"]}
     code, shutdown = _serve_code(cfg)
-    jpost = lambda: ({**_auth("prod", "p"), "Content-Type": "application/json"}, b"{}")
+    jp = lambda u, p: ({**_auth(u, p), "Content-Type": "application/json"}, b"{}")
     try:
-        assert code("/api/approvals/board", _auth("prod", "p")) == 200       # sender sections: allowed
-        assert code("/api/approvals/overview", _auth("prod", "p")) == 200
-        assert code("/", _auth("prod", "p")) == 200                          # portal shell + the Urgent deep link
-        assert code("/urgent", _auth("prod", "p")) == 200
-        assert code("/api/whoami", _auth("prod", "p")) == 200
-        assert code("/api/data", _auth("prod", "p")) == 403                  # owner financial data: still blocked
-        assert code("/api/stock-counts", _auth("prod", "p")) == 403          # accountant's section: not production's
-        h, b = jpost()
-        assert code("/api/approvals/approve", h, b) == 403                   # owner-only action: blocked for production
+        # the report sender: approvals sections + shell + /urgent allowed; owner data / stock-count / owner actions no
+        assert code("/api/approvals/board", _auth("rep", "r")) == 200
+        assert code("/api/approvals/overview", _auth("rep", "r")) == 200
+        assert code("/", _auth("rep", "r")) == 200
+        assert code("/urgent", _auth("rep", "r")) == 200
+        assert code("/api/data", _auth("rep", "r")) == 403
+        assert code("/api/stock-counts", _auth("rep", "r")) == 403
+        h, b = jp("rep", "r")
+        assert code("/api/approvals/approve", h, b) == 403                   # owner-only
+        assert code("/api/approvals/send", h, b) != 403                      # a sender MAY send (gate open; may 400/500)
+        # the folding kiosk: folding allowed, approvals firmly blocked (GET and POST)
+        assert code("/api/folding/differences", _auth("kiosk", "k")) != 403
+        assert code("/api/approvals/board", _auth("kiosk", "k")) == 403
+        hk, bk = jp("kiosk", "k")
+        assert code("/api/approvals/send", hk, bk) == 403
+        assert code("/api/data", _auth("kiosk", "k")) == 403
     finally:
         shutdown()
         for k, v in saved.items():
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
+def test_v0255_sender_can_mark_urgent_but_cannot_clear_type_urgent():
+    # 0.25.5: the owner chose "urgent + sender-marked". The sender may tick Urgent when sending (stored on the row,
+    # OR'd with the type/row flag), and a type-urgent doc can NEVER be un-urgented by leaving the box unticked.
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) VALUES (?,?,?,?,?)",
+                    [("2026-12-05", "910", "IGP_YARN", "A", 1),      # inbound: NOT urgent by type
+                     ("2026-12-06", "911", "OGP_YARN", "B", 2)])     # outbound: urgent by type
+    con.commit()
+    cfg = config.Config({"approvals": {"start_date": "2026-12-01", "live_types": ["GP_YARN"]}}, ROOT)
+    igp, ogp = "IGP_YARN-910-20261205", "OGP_YARN-911-20261206"
+
+    # a non-urgent type: sender ticks Urgent -> the doc becomes urgent (and would push + show on the Urgent tab)
+    r = flow.send_for_approval(con, cfg, m, "GP_YARN", igp, "Rauf", "accountant", urgent=True)
+    assert r["urgent"] == 1
+    # the same doc re-sent WITHOUT the tick -> sender's own mark drops (row is not type-urgent)
+    r = flow.send_for_approval(con, cfg, m, "GP_YARN", igp, "Rauf", "accountant", urgent=False)
+    assert r["urgent"] == 0
+    # default (no urgent arg) keeps the type/row flag for a non-urgent type -> stays 0
+    assert flow.send_for_approval(con, cfg, m, "GP_YARN", igp, "Rauf", "accountant")["urgent"] == 0
+
+    # a type-urgent doc can NEVER be cleared by the sender (OR with the type flag)
+    assert flow.send_for_approval(con, cfg, m, "GP_YARN", ogp, "Rauf", "accountant", urgent=False)["urgent"] == 1
+    assert flow.send_for_approval(con, cfg, m, "GP_YARN", ogp, "Rauf", "accountant")["urgent"] == 1
 
 
 def test_v0255_urgent_deeplink_manifest_and_login_next(env):

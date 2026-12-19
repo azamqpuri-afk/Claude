@@ -67,9 +67,13 @@ def reminders(con, cfg):
     return n
 
 
-def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True):
-    """Sender action: mark a doc Final (ready for the owner) or Pending. Enforces the send role, carries the type's
-    urgent flag, and on a Final of an urgent doc queues the owner push. Returns the approval row."""
+def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True, urgent=None):
+    """Sender action: mark a doc Final (ready for the owner) or Pending. Enforces the send role, carries the urgent
+    flag, and on a Final of an urgent doc queues the owner push. Returns the approval row.
+
+    urgent: the sender may tick "Urgent" when sending (owner's choice: urgent = type/row-urgent OR sender-marked). It
+    is OR'd with the type/row flag, so a type-urgent doc can never be un-urgented by leaving the box unticked; passing
+    None (the default) just keeps the type/row flag."""
     doctype_cfg = _doctype(mapping, doc_type)
     if not engine.can_send(doctype_cfg, role):
         raise ApprovalError(f"role {role!r} may not send {doc_type}")
@@ -77,7 +81,7 @@ def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True
     if not row:
         raise ApprovalError(f"{doc_type} {erp_no}: not in the current ERP listing")
     erp_date = str(row.get("erp_date") or "")[:10]
-    urgent = bool(row.get("urgent"))
+    urgent = bool(row.get("urgent")) or bool(urgent)       # OR: never clears a type/row-urgent doc
     if final:
         cur = engine.current(con, doc_type, erp_no)
         if cur and cur["state"] in ("approved", "pending_approve"):
