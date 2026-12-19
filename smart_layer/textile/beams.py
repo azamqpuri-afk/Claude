@@ -20,6 +20,7 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from ..reports import Report
+from ..dates import dmy, dmy_time
 
 DEFAULTS = {"warn_days": 15, "urgent_days": 5, "rate_days": 30, "ends_tolerance": 5, "default_shrinkage_pct": 7,
             "sizer_return_days": 30, "own_beam_sizers": [], "beam_aliases": {}, "ignore_beams": [], "empty_age_out_days": 120,
@@ -191,7 +192,7 @@ def beam_report(con, cfg, as_of=None):
                     round(r["days"], 1) if r["days"] is not None else None,
                     f"{b['beam']} (set {b['set_no'] or '?'})" if b else ("NONE" if r in alert else "-"),
                     "woven more than the beam holds" if r["over"] else ""])
-    return Report(f"Beams on looms - {as_of:%d-%b-%Y}",
+    return Report(f"Beams on looms - {dmy(as_of)}",
                   ["Loom", "Beam", "Contract", "Set m", "Woven m", "Shrinkage", "Fabric to come m", "m / day", "Days left",
                    "Backup beam", "Note"], out, summary)
 
@@ -205,7 +206,7 @@ def weekly_beam_report(con, cfg, as_of=None):
     t = settings(cfg)
     rows = beams_on_looms(con, cfg, as_of)
     quality = {c: q for c, q in con.execute("SELECT contract_no, quality FROM contracts")}
-    fd = lambda s: date.fromisoformat(str(s)[:10]).strftime("%d-%b") if s else "-"   # noqa: E731
+    fd = lambda s: dmy(s) if s else "-"   # noqa: E731  (0.25.4: dd/mm/yyyy)
     # the loom type (VA / air-jet) may be in the loom name OR, on mills like Dost whose loom names carry no type,
     # in the contract's quality/construction text - so match warn_days_by_type against both.
     wdt = lambda r: warn_days_for(f"{r['loom_name']} {quality.get(r['contract']) or ''} {r['contract'] or ''}", t)  # noqa: E731
@@ -232,7 +233,7 @@ def weekly_beam_report(con, cfg, as_of=None):
                "(last %d days); the finish date uses it." % (int(t["rate_days"]), int(t["monitor_rate_days"]))]
     if alert:
         summary.append("Ending soon with no backup: " + ", ".join(f"{r['loom_name']} ({r['days']:.0f}d)" for r in alert) + ".")
-    return Report(f"Weekly beam report - {as_of:%d-%b-%Y}",
+    return Report(f"Weekly beam report - {dmy(as_of)}",
                   ["Loom", "Beam", "Contract", "Quality", "Set m", "Woven m", "To come m", "ERP m/day", "Days (ERP)",
                    "Mon m/day", "Days (mon)", "Days left", "Finish", "Backup beam", "Note"], out, summary)
 
@@ -268,9 +269,9 @@ def sizer_ledger(con, cfg, as_of=None):
         unexpected = b - s                                   # returned under a number never sent
         mismatch = min(sum(still.values()), sum(unexpected.values()))   # quantity reconciles but numbers differ
         old = sorted((sent_date[sizer].get(bm, ""), bm) for bm in still.elements() if sent_date[sizer].get(bm, "") < limit)
-        ask = ", ".join(f"{bm} ({d})" for d, bm in old[:12]) + (" ..." if len(old) > 12 else "")
+        ask = ", ".join(f"{bm} ({dmy(d)})" for d, bm in old[:12]) + (" ..." if len(old) > 12 else "")
         rows.append([sizer, n_sent, n_back, net_out, mismatch or "", ask])
-    return Report(f"Empty beams with sizers - {as_of:%d-%b-%Y}",
+    return Report(f"Empty beams with sizers - {dmy(as_of)}",
                   ["Sizer", "Empty sent", "Back", "Net out (qty)", "Number mismatch", f"Out over {t['sizer_return_days']} days (by number)"],
                   rows,
                   ["Net out is by quantity (sent - back) - the real exposure.",

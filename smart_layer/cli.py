@@ -26,6 +26,7 @@ import sys
 from datetime import date, timedelta
 
 from . import PRODUCT, __version__, config, erp, notify, schema, store, weblogin
+from .dates import dmy, dmy_time
 
 
 def _open_erp(cfg):
@@ -383,7 +384,7 @@ def cmd_audit(cfg, args):
             body = "\n".join(f"[{f.severity}] {f.title}" for f in fresh[:25])
             if len(fresh) > 25:
                 body += f"\n... and {len(fresh) - 25} more in the report"
-            outbox.queue(a.con, f"audit-{d1}-{min(keys)}-{len(keys)}", f"ERP audit {d1:%d-%b}: {len(fresh)} new", body,
+            outbox.queue(a.con, f"audit-{d1}-{min(keys)}-{len(keys)}", f"ERP audit {dmy(d1)}: {len(fresh)} new", body,
                          priority="high", meta={"keys": keys},
                          click=(cfg["notify"].get("dashboard_url") or cfg["serve"].get("url") or None))
         res = outbox.flush(a.con, cfg)
@@ -437,7 +438,7 @@ def cmd_run_scheduled(cfg, args):
         return 0
     for slot in slots:
         trig = jobs.trigger_date(slot, today)
-        extra = f" - CATCH-UP for the one due {trig:%d-%b}" if trig < today else ""
+        extra = f" - CATCH-UP for the one due {dmy(trig)}" if trig < today else ""
         print(f"Running {jobs.SLOTS[slot]}{extra}")
         _run_slot(cfg, slot, bool(getattr(args, "push", False)))
         jobs.mark(con, slot, today)                        # mark done so it will not run again until its next due date

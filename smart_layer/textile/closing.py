@@ -14,6 +14,7 @@ from datetime import date, timedelta
 
 from ..reports import Report
 from .method import KG_PER_LB, Method
+from ..dates import dmy, dmy_time
 
 
 def balance_phrase(party, bags, value=None, cur="Rs", yarn=None):
@@ -512,7 +513,7 @@ def contract_closing(con, cfg, as_of=None, party=None, count_overrides=None, qua
             continue                                # started in the old ERP: history incomplete, keep out of the totals
         by_py[(r["party"], r["yarn_name"])][0] += r["balance_bags"]
         by_py[(r["party"], r["yarn_name"])][1] += r["value"] or 0
-    summary = [f"Party yarn balances as at {as_of:%d-%b-%Y} - \"owes the mill\" = the party is short; "
+    summary = [f"Party yarn balances as at {dmy(as_of)} - \"owes the mill\" = the party is short; "
                "\"the mill holds\" = we are keeping the party's yarn:"]
     if incomplete:
         summary.append(f"{len({r['contract'] for r in incomplete})} contract(s) started in the previous ERP are listed "
@@ -559,7 +560,7 @@ def contract_closing(con, cfg, as_of=None, party=None, count_overrides=None, qua
         scope = f" for {party}" if party else " (all parties)"
         summary.insert(0, f"WHAT-IF counts, NOT the official closing{scope}: " + "; ".join(parts))
         whatif = " (what-if)"
-    return Report(f"Contract closing - {as_of:%d-%b-%Y}{whatif}",
+    return Report(f"Contract closing - {dmy(as_of)}{whatif}",
                   ["Contract", "Party", "Status", "Yarn", "Meters", "Received bags", "Used bags", "Balance bags",
                    "Balance", f"Value {cur}", "Note"],
                   [[r["contract"], r["party"], r["status"], r["yarn_name"], round(r["meters"]), round(r["received_bags"], 1),

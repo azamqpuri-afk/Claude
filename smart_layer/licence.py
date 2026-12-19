@@ -26,6 +26,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+from .dates import dmy, dmy_time
 
 PREFIX = "SLIC1"
 PUBLIC_KEY_FILE = Path(__file__).with_name("licence_key.pub")
@@ -123,16 +124,16 @@ def check_text(text, today=None, key=None, machine=None):
         return Status("invalid", "The licence has no valid expiry date.", mill, exp, 0, lid)
     left = (end - today).days
     if left < -GRACE_DAYS:
-        return Status("expired", f"The licence for {mill} ended on {end:%d-%b-%Y}. Contact {CONTACT} to renew; "
+        return Status("expired", f"The licence for {mill} ended on {dmy(end)}. Contact {CONTACT} to renew; "
                                  f"your data is safe and everything works again as soon as a new licence is added.",
                       mill, exp, left, lid)
     if left < 0:
-        return Status("grace", f"The licence for {mill} ended on {end:%d-%b-%Y} - {GRACE_DAYS + left} day(s) of grace left. "
+        return Status("grace", f"The licence for {mill} ended on {dmy(end)} - {GRACE_DAYS + left} day(s) of grace left. "
                                f"Contact {CONTACT} to renew.", mill, exp, left, lid)
     if left <= WARN_DAYS:
-        return Status("expiring", f"The licence for {mill} ends on {end:%d-%b-%Y} ({left} days). Contact {CONTACT} to renew.",
+        return Status("expiring", f"The licence for {mill} ends on {dmy(end)} ({left} days). Contact {CONTACT} to renew.",
                       mill, exp, left, lid)
-    return Status("valid", f"Licensed to {mill} until {end:%d-%b-%Y}.", mill, exp, left, lid)
+    return Status("valid", f"Licensed to {mill} until {dmy(end)}.", mill, exp, left, lid)
 
 
 def licence_path(cfg):

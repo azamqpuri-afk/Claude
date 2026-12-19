@@ -15,6 +15,7 @@ from datetime import date, timedelta
 
 from ..reports import Report
 from .method import Method
+from ..dates import dmy, dmy_time
 
 
 def _count_num(s):
@@ -71,10 +72,10 @@ def contract_progress(con, cfg, as_of=None):
             note = "slow"; slow += 1
         rows.append([r["contract"], r["party"], r["quality"], round(r["ordered"]), round(r["woven"]),
                      round(disp.get(r["contract"], 0) or 0), round(bal), r["looms"], round(mday),
-                     (f"{days:.0f} d → {finish:%d-%b-%Y}" if days is not None else "—"), note])
+                     (f"{days:.0f} d → {dmy(finish)}" if days is not None else "—"), note])
     summary = [f"{len(rows)} running contracts; {slow} slow or with no loom on them.",
                "Balance = ordered − woven. m/day is the last 30 days; finish = balance ÷ m/day."]
-    return Report(f"Contract progress - {as_of:%d-%b-%Y}",
+    return Report(f"Contract progress - {dmy(as_of)}",
                   ["Contract", "Party", "Quality", "Ordered m", "Woven m", "Dispatched m", "Balance m", "Looms",
                    "m/day", "Finish (est)", "Note"], rows, summary)
 
@@ -187,6 +188,6 @@ def yarn_shortage(con, cfg, as_of=None):
                if shorts else "No weft-yarn shortage for the running contracts.",
                "Weft need = remaining metres × weft weight; loose = net mill + sizer yarn. Warp is provisioned as "
                "sized beams (warp need and warp-on-beams shown for reference), so it is not a loose-yarn shortage."]
-    return Report(f"Yarn shortage - {as_of:%d-%b-%Y}",
+    return Report(f"Yarn shortage - {dmy(as_of)}",
                   ["Count", "Weft need kg", "Loose yarn kg", "Short kg", "Warp need kg", "Warp on beams kg", "Status"],
                   rows, summary)

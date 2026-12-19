@@ -13,6 +13,7 @@ Rates audit and the slip/loom drill-downs are endpoints (they take an item / sli
 from datetime import date, timedelta
 
 from . import Report
+from ..dates import dmy, dmy_time
 
 
 def _months(d0, d1):
@@ -50,7 +51,7 @@ def store_expense(con, cfg, d0=None, d1=None):
     ti, tr = sum(r[3] for r in rows), sum(r[4] for r in rows)
     if rows:                                              # a TOTAL row under the table (on screen and in the PDF/Excel)
         rows.append(["TOTAL", "", "", round(ti), round(tr), round(ti - tr)])
-    summary = [f"{d0:%d-%b-%Y} to {d1:%d-%b-%Y}: issued {cur} {ti:,.0f}, returned {cur} {tr:,.0f}, "
+    summary = [f"{dmy(d0)} to {dmy(d1)}: issued {cur} {ti:,.0f}, returned {cur} {tr:,.0f}, "
                f"NET store expense {cur} {ti - tr:,.0f} over {len(rows)} items."]
     if heads:                                            # a "by head" breakdown line when the ERP groups items by head
         by_head = {}
@@ -58,7 +59,7 @@ def store_expense(con, cfg, d0=None, d1=None):
             by_head[rr[2] or "—"] = by_head.get(rr[2] or "—", 0) + rr[5]
         top = sorted(by_head.items(), key=lambda x: -x[1])[:6]
         summary.append("By head: " + " · ".join(f"{h} {cur} {v:,.0f}" for h, v in top))
-    return Report(f"Store expense - {d0:%d-%b-%Y} to {d1:%d-%b-%Y}",
+    return Report(f"Store expense - {dmy(d0)} to {dmy(d1)}",
                   ["Item", "Code", "Head", f"Issued {cur}", f"Returned {cur}", f"Net {cur}"], rows, summary)
 
 
@@ -79,8 +80,8 @@ def issue_slips(con, cfg, d0=None, d1=None):
         """SELECT doc_no, MIN(doc_date), COUNT(*), MAX(issued_to), SUM(amount) FROM store_issues
            WHERE doc_date BETWEEN ? AND ? GROUP BY doc_no ORDER BY MIN(doc_date) DESC, doc_no DESC""",
         (d0.isoformat(), d1.isoformat()))]
-    summary = [f"{len(rows)} issue slips, {cur} {sum(r[4] for r in rows):,.0f}, {d0:%d-%b-%Y} to {d1:%d-%b-%Y}. Tap a slip for its lines."]
-    return Report(f"Issue slips - {d0:%d-%b-%Y} to {d1:%d-%b-%Y}",
+    summary = [f"{len(rows)} issue slips, {cur} {sum(r[4] for r in rows):,.0f}, {dmy(d0)} to {dmy(d1)}. Tap a slip for its lines."]
+    return Report(f"Issue slips - {dmy(d0)} to {dmy(d1)}",
                   ["Date", "Slip no.", "Lines", "To", f"Value {cur}"], rows, summary)
 
 
@@ -92,8 +93,8 @@ def store_returns(con, cfg, d0=None, d1=None):
         """SELECT doc_no, MIN(doc_date), COUNT(*), MAX(returned_from), SUM(amount) FROM store_returns
            WHERE doc_date BETWEEN ? AND ? GROUP BY doc_no ORDER BY MIN(doc_date) DESC, doc_no DESC""",
         (d0.isoformat(), d1.isoformat()))]
-    summary = [f"{len(rows)} return slips, {cur} {sum(r[4] for r in rows):,.0f}, {d0:%d-%b-%Y} to {d1:%d-%b-%Y}."]
-    return Report(f"Store returns - {d0:%d-%b-%Y} to {d1:%d-%b-%Y}",
+    summary = [f"{len(rows)} return slips, {cur} {sum(r[4] for r in rows):,.0f}, {dmy(d0)} to {dmy(d1)}."]
+    return Report(f"Store returns - {dmy(d0)} to {dmy(d1)}",
                   ["Date", "Slip no.", "Lines", "From", f"Value {cur}"], rows, summary)
 
 
@@ -135,7 +136,7 @@ def unused_stock(con, cfg, as_of=None):
             by_head[rr[3] or "—"] = by_head.get(rr[3] or "—", 0) + (rr[8] or 0)
         top = sorted(by_head.items(), key=lambda x: -x[1])[:6]
         summary.append("By head: " + " · ".join(f"{h} {cur} {v:,.0f}" for h, v in top))
-    return Report(f"Unused stock ({months}+ months) - {as_of:%d-%b-%Y}",
+    return Report(f"Unused stock ({months}+ months) - {dmy(as_of)}",
                   ["Item", "Location", "Code", "Head", "Stock", "Last issued", "Last bought", f"Last rate {cur}", f"Value {cur}"],
                   rows, summary)
 

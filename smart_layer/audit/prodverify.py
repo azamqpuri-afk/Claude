@@ -7,6 +7,7 @@ Reuses the folding verification engine; runs only when folding is on and the day
 """
 
 from datetime import date, timedelta
+from ..dates import dmy, dmy_time
 
 
 def run(a):
@@ -30,6 +31,6 @@ def run(a):
             ref = (f"forms {fm:g} m" if fm is not None else
                    (f"scoreboard {scb:g} m" if scb is not None else "forms/scoreboard"))
             a.add("ACTION", "Looms", f"prodverify-{d['date']}-{r['loom_no']}",
-                  f"ERP production {date.fromisoformat(d['date']):%d-%b} {r['loom']}: {ref} vs ERP {r['erp_m']:g} m — does not verify",
+                  f"ERP production {dmy(date.fromisoformat(d['date']))} {r['loom']}: {ref} vs ERP {r['erp_m']:g} m — does not verify",
                   "the folding forms or the scoreboard do not back this ERP roll; open the loom ledger for the day",
                   meta={"loom": r["loom_no"], "date": d["date"], "ledger": True})

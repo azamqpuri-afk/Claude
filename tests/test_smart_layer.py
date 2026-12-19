@@ -1263,6 +1263,38 @@ def test_report_registry_builds_every_report(env):
             assert len(row) == len(rep.columns), name          # rows match the header width
 
 
+def test_v0254_reports_show_dates_ddmmyyyy(env):
+    # 0.25.4: every date SHOWN to a user is dd/mm/yyyy. Build every report and scan its title, summary and fmt'd cells
+    # for a stray raw ISO (YYYY-MM-DD) or a DD-Mon-YYYY ("02-Dec-2026") date leaking into the display.
+    import re as _re
+    from smart_layer.reports import fmt as _cell
+    iso = _re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+    dmon = _re.compile(r"\b\d{1,2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{4}\b")
+    cfg, con = env
+    bad = []
+    for name in report_registry.NAMES:
+        rep = report_registry.build(con, cfg, name)
+        blobs = [rep.title or ""] + [str(x) for x in (rep.summary or [])]
+        for row in rep.rows:
+            blobs += [_cell(v) for v in row]
+        for b in blobs:
+            if iso.search(b) or dmon.search(b):
+                bad.append((name, b)); break
+    assert not bad, "report dates not shown dd/mm/yyyy: " + "; ".join(f"{n}: {t}" for n, t in bad[:8])
+
+
+def test_v0254_templates_have_no_stray_month_date_display():
+    # the dashboard/folding pages must not reintroduce a "16 Nov 26" style display helper (dates are dd/mm/yyyy now).
+    import pathlib
+    from smart_layer.web import server as _ws
+    webdir = pathlib.Path(_ws.__file__).parent
+    for page in ("dashboard.html", "folding.html"):
+        txt = (webdir / page).read_text(encoding="utf-8")
+        # the old dshort returned `(+p[2])+" "+M[+p[1]-1]+...` (day + month name) — guard that day-month form only
+        # (mlabel's month-only "Nov 26" label is fine for chart month axes)
+        assert '(+p[2])+" "+M[' not in txt, page
+
+
 def test_server_reports_menu_and_download(env):
     cfg, _ = env
     cfg.data["serve"] = {"password": "s3cret-pass"}
@@ -2869,6 +2901,22 @@ def test_v0254_accountant_get_is_confined(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v0254_thumb_cache_pruned_on_start(tmp_path):
+    # 0.25.4: thumbnails older than 60 days are deleted on dashboard start (C: is small); recent ones are kept.
+    import time as _time
+    from smart_layer import config
+    from smart_layer.web import server
+    cdir = tmp_path / "thumb_cache"
+    cdir.mkdir()
+    old = cdir / "old.png"; old.write_bytes(b"x")
+    fresh = cdir / "fresh.png"; fresh.write_bytes(b"y")
+    import os
+    os.utime(old, (_time.time() - 61 * 86400, _time.time() - 61 * 86400))
+    cfg = config.Config({"store": {"path": "db.sqlite"}}, str(tmp_path))
+    server._prune_thumb_cache(cfg)
+    assert not old.exists() and fresh.exists()
+
+
 def test_v0254_folder_share_viewers():
     # 0.25.4: a folder WE create gets each [approvals].share_viewers email added as Viewer (reader, no notification);
     # a sharing error is non-fatal (the folder is still created and used). Files are never shared directly.
@@ -3111,7 +3159,7 @@ def test_v015_notify_changes_per_date_and_dedupe(env, tmp_path, monkeypatch):
     add("out", {"what": "fabric", "doc_no": "7B", "gatepass_id": "G-1002", "meters": 800, "party": "BETA"})
     n = _pushes.notify_changes(cfg, con)
     titles = " | ".join(t for t, _ in sent)
-    assert "Production entered 02-Oct" in titles                     # pushed by production DATE, not calendar day
+    assert "Production entered 02/10/2026" in titles                 # pushed by production DATE (dd/mm/yyyy), not calendar day
     assert titles.count("Fabric out") == 1                           # G-1002 deduped on gatepass_id
     assert n == 2
     # a repeat run pushes nothing new
@@ -6450,7 +6498,7 @@ def test_vN_production_feed_line(env):
                 (json.dumps({"kind": "woven", "meters": 5689, "dates": {"2026-11-16": 5689}}),))
     f = web_data.feed_day(con, cfg, date(2026, 11, 16))
     pr = [r for r in f["rows"] if r["kind"] == "production"]
-    assert pr and "Production 16-Nov entered: 5,689 m" in pr[0]["line"]
+    assert pr and "Production 16/11/2026 entered: 5,689 m" in pr[0]["line"]
     assert "A 5,150 / B 320 / C+CP 219 (rej 9.5%)" in pr[0]["line"] and "2 looms" in pr[0]["line"]
     assert pr[0]["prod_date"] == "2026-11-16"
 

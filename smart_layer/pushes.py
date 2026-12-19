@@ -15,6 +15,7 @@ import json
 from datetime import date, datetime, timedelta
 
 from . import notify, outbox, store
+from .dates import dmy, dmy_time        # 0.25.4: dates shown to the owner are dd/mm/yyyy (ISO stays in dedup keys)
 
 
 def _lnum(code):
@@ -60,7 +61,7 @@ def heartbeat(cfg, con, now=None):
             last_dt = None
         if last_dt and (now - last_dt).total_seconds() >= gap_min * 60:
             hrs = (now - last_dt).total_seconds() / 3600
-            body = (f"The server appears to have been off from {last_dt:%d-%b %H:%M} to {now:%d-%b %H:%M} "
+            body = (f"The server appears to have been off from {dmy_time(last_dt)} to {dmy_time(now)} "
                     f"(about {hrs:.1f} hours). Live data has a gap for that time - it is catching up now.")
             if outbox.queue(con, f"restart-{last_dt:%Y%m%d%H%M}", "Smart Layer: server was off", body, priority="high"):
                 outbox.flush(con, cfg)
@@ -131,7 +132,7 @@ def notify_changes(cfg, con):
             d = date.fromisoformat(ds)
         except (ValueError, TypeError):
             continue
-        outbox.queue(con, f"prod-{ds}", f"Production entered {d:%d-%b}", _production_line(con, d, cfg), tags="bar_chart")
+        outbox.queue(con, f"prod-{ds}", f"Production entered {dmy(d)}", _production_line(con, d, cfg), tags="bar_chart")
         prod_done.add(ds); sent += 1
     outbox.flush(con, cfg)
     store.set_state(con, "ogp_pushed", sorted(ogp_done)[-5000:])
@@ -159,7 +160,7 @@ def _production_line(con, d, cfg=None):
     grades = ((f", B {100 * (bg or 0) / em:.0f}%" if bg else "") + (f", rej {100 * (rj or 0) / em:.0f}%" if rj is not None else "")) if em else ""
     erp = f"ERP {em:,.0f} m" + (f", eff {eeff:.0f}%" if eeff is not None else "") + grades if em else "ERP: not keyed yet"
     scb = (f"scoreboard eff {seff:.0f}% · {sm:,.0f} m" + (f" · {srpm:.0f} rpm" if srpm else "")) if sm else "no scoreboard data"
-    return f"{d:%d-%b}: {erp} | {scb}"
+    return f"{dmy(d)}: {erp} | {scb}"
 
 
 def edit_pushes(cfg, con):
@@ -262,7 +263,7 @@ def morning_summary(cfg, con, d=None):
     line = _production_line(con, d, cfg)
     keyed = con.execute("SELECT MAX(prod_date) FROM loom_production").fetchone()[0]
     if not con.execute("SELECT 1 FROM loom_production WHERE prod_date = ? LIMIT 1", (d.isoformat(),)).fetchone():
-        line += f"\n(ERP not keyed for {d:%d-%b}; last keyed day {keyed})"
+        line += f"\n(ERP not keyed for {dmy(d)}; last keyed day {keyed})"
     out_m = con.execute("""SELECT SUM(CASE direction WHEN 'out' THEN 1 ELSE -1 END * meters) FROM fabric_dispatches
                            WHERE dispatch_date = ?""", (d.isoformat(),)).fetchone()[0] or 0
     stock = con.execute("SELECT SUM(meters) FROM fabric_stock").fetchone()[0] or 0
@@ -273,7 +274,7 @@ def morning_summary(cfg, con, d=None):
     fold_line = _folding_line(con, cfg)                     # 0.24: one folding line (rolls / OK / need you)
     if fold_line:
         body += f"\n{fold_line}"
-    outbox.queue(con, f"morning-{d.isoformat()}", f"Morning summary {d:%d-%b}", body, tags="sunrise")
+    outbox.queue(con, f"morning-{d.isoformat()}", f"Morning summary {dmy(d)}", body, tags="sunrise")
     outbox.flush(con, cfg)
     outbox.prune(con)                                      # keep the outbox from growing forever (daily)
     return body
@@ -330,12 +331,12 @@ def night_sensor(cfg, con, d=None):
     if conf:
         body = "Likely sensor move(s):\n" + "\n".join(
             f"• {nm(e['a'])} & {nm(e['b'])}: {e['twins']} same-second stops ({e['share']:.0%})" for e in conf[:6])
-        title = f"Night sensor {d:%d-%b}: {len(conf)} likely"
+        title = f"Night sensor {dmy(d)}: {len(conf)} likely"
     elif eps:
         body = "Possible (below threshold):\n" + "\n".join(f"• {nm(e['a'])} & {nm(e['b'])}: {e['twins']}" for e in eps[:6])
-        title = f"Night sensor {d:%d-%b}: {len(eps)} possible"
+        title = f"Night sensor {dmy(d)}: {len(eps)} possible"
     else:
-        body, title = "All clear - no two looms stopped together on the night shift.", f"Night sensor {d:%d-%b}: all clear"
+        body, title = "All clear - no two looms stopped together on the night shift.", f"Night sensor {dmy(d)}: all clear"
     outbox.queue(con, f"nightsensor-{d.isoformat()}", title, body, tags=("warning" if conf else "white_check_mark"))
     outbox.flush(con, cfg)
     return body
@@ -363,8 +364,8 @@ def weft_check(cfg, con, d=None):
     diff = issued - scb_kg
     pct = (diff / scb_kg * 100) if scb_kg else 0
     flag = abs(pct) > 10
-    body = f"{d:%d-%b}: expected weft {scb_kg:,.0f} kg (from production) vs issued {issued:,.0f} kg ({diff:+,.0f} kg, {pct:+.0f}%)."
-    outbox.queue(con, f"weftcheck-{d.isoformat()}", f"Weft check {d:%d-%b}" + (" - check" if flag else ""), body,
+    body = f"{dmy(d)}: expected weft {scb_kg:,.0f} kg (from production) vs issued {issued:,.0f} kg ({diff:+,.0f} kg, {pct:+.0f}%)."
+    outbox.queue(con, f"weftcheck-{d.isoformat()}", f"Weft check {dmy(d)}" + (" - check" if flag else ""), body,
                  tags=("warning" if flag else "scales"), priority=("high" if flag else "default"))
     outbox.flush(con, cfg)
     return body

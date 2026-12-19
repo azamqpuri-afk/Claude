@@ -80,6 +80,24 @@ def _render_thumb(pdf_bytes, max_w=240):
         return None
 
 
+def _prune_thumb_cache(cfg, max_age_days=60):
+    """Delete thumbnail PNGs older than max_age_days (C: is small). Best-effort; never raises."""
+    import time as _t
+    try:
+        cdir = Path(cfg.path(cfg["store"]["path"])).parent / "thumb_cache"
+        if not cdir.is_dir():
+            return
+        cutoff = _t.time() - max_age_days * 86400
+        for fp in cdir.glob("*.png"):
+            try:
+                if fp.stat().st_mtime < cutoff:
+                    fp.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def _login_html(company="Smart Layer", error=False):
     import html
     err = '<p class="err">Wrong name or password.</p>' if error else ""
@@ -2386,6 +2404,7 @@ def serve(cfg):
         raise SystemExit("Set [serve] password before opening the dashboard to the network (host is not 127.0.0.1).")
     threading.Thread(target=_stale_watchdog, args=(cfg,), daemon=True).start()
     app.approvals_sweep()                                # 0.25: finish any undo window left open by a restart
+    _prune_thumb_cache(cfg)                              # 0.25.4: drop thumbnails older than 60 days (small C:)
     httpd = ThreadingHTTPServer((host, port), handler(app))
     print(f"Dashboard on http://{'localhost' if host in ('0.0.0.0', '127.0.0.1') else host}:{port}  (Ctrl+C to stop)")
     try:

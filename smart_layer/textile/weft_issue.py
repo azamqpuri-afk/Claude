@@ -23,6 +23,7 @@ import re
 from datetime import date, timedelta
 
 from .yarn import weft_m_per_kg          # the mill's weft hank basis (metres of 1-Ne yarn per kg; 840 vs Dost's 800)
+from ..dates import dmy, dmy_time
 
 BAG_KG = 45.36
 
@@ -379,7 +380,7 @@ def weft_issue_report(con, cfg, day=None):
                      f["plan_factory_erp_kg"], f["issued_kg"],
                      (f["vs_factory_kg"] if f["vs_factory_kg"] <= 0 else "+%d" % f["vs_factory_kg"]),
                      f["surplus_bags"], status])
-    summary = [f"Weft-issue check — {d['from']} to {d['to']} (rolling {d['window_days']} days)",
+    summary = [f"Weft-issue check — {dmy(d['from'])} to {dmy(d['to'])} (rolling {d['window_days']} days)",
                f"{d['flagged']} weft family(ies) issued more than the factory-count plan by over 1 bag; "
                f"surplus vs the contract allowance runs from {d['families'][0]['surplus_from'] if d['families'] else '-'}"]
     return Report("Weft-issue check", cols, rows, summary)

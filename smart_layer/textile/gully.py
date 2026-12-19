@@ -35,6 +35,7 @@ from datetime import date, timedelta
 
 from .. import manual
 from ..reports import Report
+from ..dates import dmy, dmy_time
 
 LB_PER_KG = 1.0 / 0.45359237            # 2.2046 lb per kg
 M_PER_LB_NE1 = 768.1                    # one lb of Ne-1 yarn = 840 yards = 768.1 m (length per lb = count x this)
@@ -659,7 +660,7 @@ def gully_report(con, cfg, day=None):
     rows = [[r["yarn"], r["net_kg"], r["rewound_kg"], r["waste_kg"], r["unaccounted_kg"],
              (r["waste_pct"] if r["waste_pct"] is not None else ""), r["sets"]] for r in book["yarns"]]
     t = book["totals"]
-    summary = [f"Gully Book as of {book['date']}" + (f", from {book['start']}." if book["start"] else "."),
+    summary = [f"Gully Book as of {dmy(book['date'])}" + (f", from {dmy(book['start'])}." if book["start"] else "."),
                "Net gully = the sizer's gully weight less the empty cones. Unaccounted = net − rewound − rewind waste.",
                f"Net {t['net']:,} kg · rewound {t['rewound']:,} kg · waste {t['waste']:,} kg · "
                f"unaccounted {t['unaccounted']:,} kg across {len(rows)} yarn(s)."]
@@ -675,7 +676,7 @@ def set_yield_report(con, cfg, day=None):
              r["erp_len_per_end"], r["warp_diff_pct"],
              ("running" if r["weav_running"] else (r["weav_shrink_pct"] if r["weav_shrink_pct"] is not None else ""))]
             for r in sy["rows"]]
-    summary = [f"Set Yield as of {sy['date']}" + (f", from {sy['start']}." if sy["start"] else "."),
+    summary = [f"Set Yield as of {dmy(sy['date'])}" + (f", from {dmy(sy['start'])}." if sy["start"] else "."),
                "Full length/end = cones × cone length (actual count × 768.1 × cone lb) ÷ ends. Cone used % = "
                "(yarn sent − net gully) ÷ yarn sent. Warp diff % = actual warp length/end vs the ERP set length.",
                f"{len(rows)} set(s) across {len(sy['yarns'])} yarn(s)."]

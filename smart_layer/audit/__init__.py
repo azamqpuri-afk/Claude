@@ -21,6 +21,7 @@ from datetime import date, timedelta
 
 from ..reports import Report
 from ..store import get_state, set_state
+from ..dates import dmy, dmy_time
 
 SEVERITIES = ("ACTION", "CONFIRMED", "WATCH", "INFO")
 
@@ -96,7 +97,7 @@ class Audit:
         order = {s: i for i, s in enumerate(SEVERITIES)}
         rows = sorted(self.findings, key=lambda f: (order[f.severity], f.section, f.title))
         n = {s: sum(1 for f in rows if f.severity == s) for s in SEVERITIES}
-        period = f"{self.d0:%d-%b-%Y}" if self.d0 == self.d1 else f"{self.d0:%d-%b-%Y} to {self.d1:%d-%b-%Y}"
+        period = f"{dmy(self.d0)}" if self.d0 == self.d1 else f"{dmy(self.d0)} to {dmy(self.d1)}"
         return Report(f"ERP audit - {period}", ["Severity", "Section", "Finding", "Detail"],
                       [[f.severity, f.section, f.title, f.detail] for f in rows],
                       [f"{n['ACTION']} action, {n['CONFIRMED']} confirmed errors, {n['WATCH']} to watch, "

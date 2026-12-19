@@ -6,6 +6,7 @@ line; gate-pass numbers repeat across types and over time, so slips are counted 
 from datetime import timedelta
 
 from . import Report
+from ..dates import dmy, dmy_time
 
 
 def _qty_text(q, u, bags, cones, thaan):
@@ -47,5 +48,5 @@ def summary(con, cfg, as_of=None):
     rows = con.execute(f"""SELECT type, direction, COUNT(DISTINCT gatepass_id), COUNT(*), SUM(qty)
                            FROM gate_passes {where} GROUP BY type, direction ORDER BY 1, 2""", params).fetchall()
     out = [[t, d, slips, lines, round(q or 0)] for t, d, slips, lines, q in rows]
-    title = "Gate passes by type" + (f" - 30 days to {as_of:%d-%b-%Y}" if as_of else "")
+    title = "Gate passes by type" + (f" - 30 days to {dmy(as_of)}" if as_of else "")
     return Report(title, cols, out, [] if out else ["No gate passes in this period."])

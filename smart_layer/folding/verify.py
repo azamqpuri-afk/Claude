@@ -17,6 +17,7 @@ ERP date for the loom) up to this one. Reuses the folding engine - nothing here 
 from datetime import date, timedelta
 
 from . import rolls as _rolls
+from ..dates import dmy, dmy_time
 
 STATUS = ("verified", "estimate", "missing", "off")          # kept for back-compat
 _ORDER = ["off", "wait", "missing", "above", "nodata", "estimate", "ok", "verified"]   # most-serious first (status sort)
@@ -232,7 +233,7 @@ def summary_line(d):
     tail = ""
     if d["off_looms"]:
         tail = " (" + ", ".join("loom %s" % b for b in d["off_looms"]) + ")"
-    return f"ERP production {date.fromisoformat(d['date']):%d-%b}: {d['total']} rolls — {parts}{tail}"
+    return f"ERP production {dmy(date.fromisoformat(d['date']))}: {d['total']} rolls — {parts}{tail}"
 
 
 def prodverify_report(con, cfg, d0=None, d1=None):
@@ -246,10 +247,10 @@ def prodverify_report(con, cfg, d0=None, d1=None):
     rows = [[r["loom"], r["erp_date"], r["erp_m"], g(r["scoreboard_m"]), g(r["folding_m"]), g(r["diff_m"]),
              ("–" if r["diff_pct"] is None else f'{r["diff_pct"]:+.1f}%'), g(r["running_diff_m"]),
              _ICON.get(r["status"], r["status"]), r["reason"]] for r in d["rows"]]
-    span = d["from"] if (not d.get("range")) else f'{d["from"]} to {d["to"]}'
+    span = dmy(d["from"]) if (not d.get("range")) else f'{dmy(d["from"])} to {dmy(d["to"])}'
     tally = ", ".join(f"{n} {ic}" for n, ic in _disp(d["counts"]) if n)
     carry = d.get("carried_in_m") or 0
-    summary = [f"ERP production check — {span or d['date']}" + ("" if d["folding_on"] else " (folding off: ERP vs scoreboard)") + ".",
+    summary = [f"ERP production check — {span or dmy(d['date'])}" + ("" if d["folding_on"] else " (folding off: ERP vs scoreboard)") + ".",
                f"{d['total']} roll(s): {tally}." + (f"  Carried in: {carry:+,.0f} m (ERP − scoreboard before the range)." if carry else ""),
                "Diff is ERP minus folding (or the scoreboard when there is no form); negative = ERP below the real count. "
                "Run diff = cumulative ERP − scoreboard per loom (carried in from before the range), so a month-end roll "

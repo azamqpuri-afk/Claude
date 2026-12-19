@@ -538,12 +538,9 @@ def changes(con, cfg, since):
 
 
 def _dmon(d):
-    """A YYYY-MM-DD date as '16-Nov' for the feed line."""
-    try:
-        import datetime
-        return datetime.date.fromisoformat(str(d)[:10]).strftime("%d-%b")
-    except Exception:
-        return str(d)
+    """A YYYY-MM-DD date shown dd/mm/yyyy for the feed line (0.25.4)."""
+    from .. import dates as _dates
+    return _dates.dmy(d, fallback=str(d))
 
 
 def _grade_labels(cfg, incl_b):

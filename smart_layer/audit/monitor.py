@@ -9,6 +9,7 @@ Monitor looms are matched to ERP looms by loom code, else by the number in the l
 
 import re
 from datetime import date, timedelta
+from ..dates import dmy, dmy_time
 
 
 def loom_key(con):
@@ -28,7 +29,7 @@ def run(a):
     if a.d0 == a.d1:
         had = a.q("SELECT MAX(read_date) FROM loom_monitor WHERE read_date <= ?", a.window[1])[0][0]
         if had and had < a.window[1] and (d1 - date.fromisoformat(had)).days <= 7:
-            a.add("ACTION", "Looms", f"monitor-missing-{a.window[1]}", f"Loom monitor data for {d1:%d-%b} has not arrived (last {had})",
+            a.add("ACTION", "Looms", f"monitor-missing-{a.window[1]}", f"Loom monitor data for {dmy(d1)} has not arrived (last {had})",
                   "check the scoreboard PC: power, network, or its export")
     key = loom_key(a.con)
     names = dict(a.q("SELECT loom_code, loom_name FROM looms"))

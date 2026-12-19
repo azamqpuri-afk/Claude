@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 
 from ..reports import Report
 from .method import KG_PER_LB, Method
+from ..dates import dmy, dmy_time
 
 DEFAULTS = {"lookback_days": 90, "window_days": 7, "excess_kg": 400, "excess_ratio": 1.3,
             "no_production_kg": 300, "no_production_days": 3, "large_issue_kg": 700,
@@ -220,7 +221,7 @@ def pilferage(con, cfg, as_of=None):
     as_of = as_of or (date.today() - timedelta(days=1))
     look = int({**DEFAULTS, **cfg["pilferage"]}["lookback_days"])
     flags, weekly, sizing, t = analyse(con, cfg, as_of - timedelta(days=look), as_of)
-    rows = [["Days" if e["first"] != e["last"] else "Day", e["first"] if e["first"] == e["last"] else f"{e['first']} to {e['last']}",
+    rows = [["Days" if e["first"] != e["last"] else "Day", dmy(e["first"]) if e["first"] == e["last"] else f"{dmy(e['first'])} to {dmy(e['last'])}",
              e["contract"], e["party"], round(e["kg"]), e["why"]] for e in episodes(flags)]
     sized_flagged = [s for s in sizing if s["moved_in_window"] and s["loss_pct"] > float(t["sizing_loss_pct"])]
     rows += [["Sizing", "", s["contract"], f"{len(s['by_sizer'])} sizer(s)", round(s["sent"] - s["back"]),
@@ -228,10 +229,10 @@ def pilferage(con, cfg, as_of=None):
               + "; ".join(f"{z['sizer']} {z['sent'] - z['back']:+,.0f}" for z in s["by_sizer"])]
              for s in sorted(sized_flagged, key=lambda s: -s["loss_pct"])]
     over = [w for w in weekly if w[4] is not None and w[4] > float(t["excess_kg"])]
-    summary = [f"Last {look} days to {as_of:%d-%b-%Y}: {len(rows) - sum(1 for r in rows if r[0] == 'Sizing')} episodes "
+    summary = [f"Last {look} days to {dmy(as_of)}: {len(rows) - sum(1 for r in rows if r[0] == 'Sizing')} episodes "
                f"({len(flags)} issue days) to check, "
                f"{len(sized_flagged)} contract(s) with sizing loss over {t['sizing_loss_pct']}%."]
     summary += [f"  Contracts {w[0]} ({w[1]}): last {t['window_days']} days {w[2]:,} kg weft issued vs {w[3]:,} kg needed (+{w[4]:,} kg)"
                 for w in over]
-    return Report(f"Yarn pilferage check - {as_of:%d-%b-%Y}", ["Check", "Date", "Contract", "Party / sizer", "Kg", "Why"],
+    return Report(f"Yarn pilferage check - {dmy(as_of)}", ["Check", "Date", "Contract", "Party / sizer", "Kg", "Why"],
                   rows, summary)

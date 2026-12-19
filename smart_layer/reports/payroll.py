@@ -6,6 +6,7 @@ any mill once its payroll is mapped. Net pay is already computed in the mapping 
 from datetime import date, timedelta
 
 from . import Report
+from ..dates import dmy, dmy_time
 
 
 def _latest_month(con, as_of=None):
@@ -35,7 +36,7 @@ def wage_bill(con, cfg, as_of=None):
     periods = con.execute("SELECT COUNT(DISTINCT period_start || '|' || period_end) FROM payroll WHERE pay_month = ?",
                           (month,)).fetchone()[0]
     span = con.execute("SELECT MIN(period_start), MAX(period_end) FROM payroll WHERE pay_month = ?", (month,)).fetchone()
-    dates = f" ({span[0]} to {span[1]})" if span and span[0] else ""
+    dates = f" ({dmy(span[0])} to {dmy(span[1])})" if span and span[0] else ""
     summary = [f"Wage bill for {month}{dates}: {tot[0] or 0} employees, net pay {round(tot[4] or 0):,}."]
     if periods > 2:
         summary.append(f"WARNING: {periods} pay periods in {month} - a month usually has 2 (1-15 and 16-end). "
@@ -61,8 +62,8 @@ def payslips(con, cfg, as_of=None):
     out = [[c, n, dg, s, round(sal or 0), round(d or 0, 1), round(ea or 0), round(o or 0), round(de or 0), round(nt or 0)]
            for c, n, dg, s, sal, d, ea, o, de, nt in rows]
     net = sum(r[9] for r in out)                         # Net pay is now the 10th column (Designation added)
-    return Report(f"Payslips {ps} to {pe}", cols, out,
-                  [f"Pay period {ps} to {pe}: {len(out)} employees, total net pay {net:,}."])
+    return Report(f"Payslips {dmy(ps)} to {dmy(pe)}", cols, out,
+                  [f"Pay period {dmy(ps)} to {dmy(pe)}: {len(out)} employees, total net pay {net:,}."])
 
 
 def _sec(cfg, name):

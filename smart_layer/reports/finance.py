@@ -14,6 +14,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 
 from . import Report
+from ..dates import dmy, dmy_time
 
 _MONTHS = {m: i + 1 for i, m in enumerate(
     ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"])}
@@ -101,7 +102,7 @@ def balances(con, cfg, as_of=None):
     assets = sum((bal.get(g) or 0) for g in ("cash", "bank", "customer", "asset"))
     claims = -sum((bal.get(g) or 0) for g in ("supplier", "liability", "equity")) + pl
     cur = cfg["company"]["currency"]
-    return Report(f"Balance summary - {as_of:%d-%b-%Y}", ["Item", f"Amount {cur}"], rows,
+    return Report(f"Balance summary - {dmy(as_of)}", ["Item", f"Amount {cur}"], rows,
                   [f"Assets {cur} {assets:,.0f} against liabilities, capital and profit {cur} {claims:,.0f} "
                    f"(difference {cur} {assets - claims:,.0f} - should be 0 when the trial balance agrees)."])
 
@@ -121,7 +122,7 @@ def parties(con, cfg, as_of=None):
     cur = cfg["company"]["currency"]
     rec = sum(r[3] for r in rows if r[0] == "Receivable")
     pay = sum(r[3] for r in rows if r[0] == "Payable")
-    return Report(f"Party balances - {as_of:%d-%b-%Y}", ["", "Party", "Type", f"Balance {cur}", "Last entry", "Days since"], rows,
+    return Report(f"Party balances - {dmy(as_of)}", ["", "Party", "Type", f"Balance {cur}", "Last entry", "Days since"], rows,
                   [f"Receivable {cur} {rec:,.0f} from {sum(1 for r in rows if r[0] == 'Receivable')} parties; "
                    f"payable {cur} {pay:,.0f} to {sum(1 for r in rows if r[0] == 'Payable')}."])
 
@@ -551,7 +552,7 @@ def trial_balance(con, cfg, as_of=None):
     diff = debit - credit                                # = sum of every unbalanced voucher's net amount
     rows = _unbalanced_vouchers(con, "voucher_date <= ?", (d, tol))
     verdict = "BALANCED" if abs(diff) <= tol else f"OUT OF BALANCE by {cur} {abs(diff):,.0f}"
-    summary = [f"As at {as_of:%d-%b-%Y}: total debits {cur} {debit:,.0f}, total credits {cur} {credit:,.0f}.",
+    summary = [f"As at {dmy(as_of)}: total debits {cur} {debit:,.0f}, total credits {cur} {credit:,.0f}.",
                f"Trial balance: {verdict} (tolerance {cur} {tol:g})."]
     summary.append(f"{len(rows)} unbalanced voucher(s) shown below - these are what make the books not tie out."
                    if rows else "No unbalanced vouchers: every voucher's debits equal its credits.")
@@ -561,7 +562,7 @@ def trial_balance(con, cfg, as_of=None):
                              GROUP BY voucher_id HAVING ABS(SUM(amount)) >= 0.5 AND ABS(SUM(amount)) <= ?)""", (d, tol)).fetchone()
     if un:
         summary.append(f"(+ {un} voucher(s) under the {cur} {tol:g} tolerance totalling {cur} {ut:,.0f}, not listed.)")
-    return Report(f"Trial balance check - {as_of:%d-%b-%Y}",
+    return Report(f"Trial balance check - {dmy(as_of)}",
                   ["Date", "Type", "Voucher", "Lines", f"Debit {cur}", f"Credit {cur}", f"Difference {cur}"], rows, summary)
 
 
@@ -572,9 +573,9 @@ def unbalanced(con, cfg, d0=None, d1=None):
     cur, tol = cfg["company"]["currency"], _tolerance(cfg)
     rows = _unbalanced_vouchers(con, "voucher_date BETWEEN ? AND ?", (d0.isoformat(), d1.isoformat(), tol))
     net = sum(abs(r[6]) for r in rows)                   # total size of the imbalance (always positive)
-    summary = [f"{d0:%d-%b-%Y} to {d1:%d-%b-%Y}: {len(rows)} voucher(s) where debits do not equal credits"
+    summary = [f"{dmy(d0)} to {dmy(d1)}: {len(rows)} voucher(s) where debits do not equal credits"
                + (f", out of balance by {cur} {net:,.0f} in total." if rows else " - the books are clean for this period.")]
     if rows:
         summary.append("Each line is a data-entry error to fix in the ERP: the voucher's debit and credit sides differ.")
-    return Report(f"Unbalanced entries - {d0:%d-%b-%Y} to {d1:%d-%b-%Y}",
+    return Report(f"Unbalanced entries - {dmy(d0)} to {dmy(d1)}",
                   ["Date", "Type", "Voucher", "Lines", f"Debit {cur}", f"Credit {cur}", f"Difference {cur}"], rows, summary)

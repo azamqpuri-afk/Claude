@@ -965,7 +965,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function rs(v){ if(v==null||isNaN(v)) return "–"; var a=Math.abs(v), s=v<0?"−":""; if(a>=1e7) return s+(a/1e7).toFixed(2)+" cr"; if(a>=1e5) return s+(a/1e5).toFixed(2)+" lac"; return s+Math.round(a).toLocaleString("en-PK"); }
 function num(v){ return v==null||isNaN(v)?"–":Math.round(v).toLocaleString("en-PK"); }
-function dshort(d){ if(!d) return "–"; var p=String(d).slice(0,10).split("-"); if(p.length<3) return d; var M=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; return (+p[2])+" "+M[+p[1]-1]+" "+p[0].slice(2); }
+function dshort(d){ if(!d) return "–"; var p=String(d).slice(0,10).split("-"); if(p.length<3) return d; return p[2]+"/"+p[1]+"/"+p[0]; }   /* 0.25.4: dd/mm/yyyy everywhere */
 function mlabel(m){ var M=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; var p=String(m).split("-"); return M[+p[1]-1]+" "+p[0].slice(2); }
 function table(cols, rows, nums){
   nums = nums || [];
@@ -1283,7 +1283,7 @@ function render(){
     var showA=$("#ack-show");
     if(showA) showA.onclick=(e)=>{ e.preventDefault(); var l=$("#ack-list");
       if(l.hidden){ l.hidden=false; showA.textContent="hide";
-        l.innerHTML=ack.map((a,i)=>`<div class="alert ${esc(a.severity)}" style="opacity:.55" data-ri="${i}"><div class="atext"><span class="t">${esc(a.title)}</span>${a.detail?`<span class="d">${esc(a.detail)}</span>`:""}</div><span class="muted readon" style="font-size:11px;white-space:nowrap">read ${esc(String(a.read_at||"").slice(0,10))}</span><a href="#" class="unack" data-unack="${esc(a.id)}" title="Mark unread" aria-label="Mark unread"><span class="ag">↩</span><span class="al"> mark unread</span></a><span class="go"><span class="gl">Open</span> ›</span></div>`).join("");
+        l.innerHTML=ack.map((a,i)=>`<div class="alert ${esc(a.severity)}" style="opacity:.55" data-ri="${i}"><div class="atext"><span class="t">${esc(a.title)}</span>${a.detail?`<span class="d">${esc(a.detail)}</span>`:""}</div><span class="muted readon" style="font-size:11px;white-space:nowrap">read ${esc(dshort(a.read_at))}</span><a href="#" class="unack" data-unack="${esc(a.id)}" title="Mark unread" aria-label="Mark unread"><span class="ag">↩</span><span class="al"> mark unread</span></a><span class="go"><span class="gl">Open</span> ›</span></div>`).join("");
         l.querySelectorAll(".alert").forEach(x=>x.onclick=(ev)=>{ if(ev.target.closest(".unack")) return; openFinding(ack[+x.dataset.ri]); });
         l.querySelectorAll("[data-unack]").forEach(x=>x.onclick=(ev)=>{ ev.preventDefault(); ev.stopPropagation(); markRead(x.getAttribute("data-unack"), "", true, ""); });
       } else { l.hidden=true; showA.textContent="show all notifications"; } };
@@ -1527,7 +1527,7 @@ function CHALLAN_BADGE(st){
 }
 function challanMeta(ch, cur){
   if(!ch) return "";
-  if(ch.status==="paid") return "challan "+(cur||"Rs")+" "+num(ch.paid)+(ch.date?(" paid "+esc(ch.date)):" paid");
+  if(ch.status==="paid") return "challan "+(cur||"Rs")+" "+num(ch.paid)+(ch.date?(" paid "+esc(dshort(ch.date))):" paid");
   if(ch.status==="overdue") return "FBR challan overdue (was due "+esc(ch.due)+")";
   if(ch.status==="pending") return "FBR challan pending (due "+esc(ch.due)+")";
   return "FBR challan due by "+esc(ch.due);

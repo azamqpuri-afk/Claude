@@ -13,6 +13,7 @@ from datetime import date
 
 from ..reports import Report
 from .method import Method
+from ..dates import dmy, dmy_time
 
 
 def yarn_positions(con, cfg, as_of):
@@ -70,7 +71,7 @@ def yarn_stock(con, cfg, as_of=None):
             sb += b; sc += c
         else:
             wb += b; wc += c
-    return Report(f"Yarn stock (count-wise) - {as_of:%d-%b-%Y}",
+    return Report(f"Yarn stock (count-wise) - {dmy(as_of)}",
                   ["Where", "Party", "Count", "Brand", "Cones/bag", "Bags", "Cones"], rows,
                   [f"Weft (loose yarn in the mill): {round(wb):,} bags, {round(wc):,} cones.",
                    f"At sizers: {round(sb):,} bags, {round(sc):,} cones."])
@@ -136,6 +137,6 @@ def fabric_stock(con, cfg, as_of=None):
     diff = total - calc
     note = (f"Cross-check: production minus dispatch records give {calc:,.0f} m; the {diff:+,.0f} m gap to the ERP "
             f"figure is opening stock carried forward in the ERP (normal, not an error).") if abs(diff) > 1 else ""
-    return Report(f"Fabric stock - {as_of:%d-%b-%Y}",
+    return Report(f"Fabric stock - {dmy(as_of)}",
                   ["Quality", "Party", "A m", "B m", "C m", "CP m", "Total m", "Contracts", "Last movement", "Age (days)", "Check"], rows,
                   [f"Fabric in stock (from the ERP's own fabric-stock report): {total:,.0f} m."] + ([note] if note else []))

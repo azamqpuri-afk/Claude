@@ -28,6 +28,7 @@ the same from the daily audit and from the 5-minute live run.
 import bisect
 import re
 from datetime import datetime, timedelta
+from ..dates import dmy, dmy_time
 
 DEFAULTS = {"tol_seconds": 2, "gap_minutes": 20, "min_twins": 5, "min_share": 0.60,
             "max_simultaneous": 3, "open_stop_seconds": 5, "stale_hours": 2, "sheds": {}, "layout": {}}
@@ -190,7 +191,7 @@ def run(a):
         na, nb = nm(ep["a"]), nm(ep["b"])
         where = {"neighbours": " (next to each other)", "near": " (near each other)",
                  "far": " (far apart)", "unknown": ""}[ep["near"]]
-        window = f"{ep['first']:%d-%b %H:%M:%S} to {ep['last']:%H:%M:%S}"
+        window = f"{dmy_time(ep['first'])} to {ep['last']:%H:%M:%S}"
         # structured data so the dashboard can OPEN both looms' stop timeline for the episode window (CCTV match)
         meta = {"kind": "sensor", "a": ep["a"], "b": ep["b"], "name_a": na, "name_b": nb,
                 "from": (ep["first"] - timedelta(minutes=10)).isoformat(sep=" ", timespec="seconds"),
@@ -245,6 +246,6 @@ def _stale(a, t):
     hrs = (datetime.now() - ts).total_seconds() / 3600
     if hrs >= float(t["stale_hours"]):
         a.add("ACTION", "Looms", f"sensor-stale-{ts:%Y%m%d%H}",
-              f"Loom sensor data has not updated for {hrs:.0f} h (newest stop {ts:%d-%b %H:%M})",
+              f"Loom sensor data has not updated for {hrs:.0f} h (newest stop {dmy_time(ts)})",
               "the sensor duplicate-timings check is blind until it refreshes - check the scoreboard PC: power, "
               "network, or its export")

@@ -19,6 +19,7 @@ from ..reports import Report
 from ..reports.xlsx import Fx, Inp
 from .beams import is_own_sizer, settings
 from .method import Method
+from ..dates import dmy, dmy_time
 
 
 # ---- #17 sizer ledger -----------------------------------------------------------------------------------------
@@ -84,7 +85,7 @@ def sizer_ledger_full(con, cfg, as_of=None):
                "A negative yarn balance = more yarn came back in beams than was recorded sent to the sizer — check "
                "opening / old-ERP history, or yarn sent outside the 'to sizer' movement. Pickup % shows “—” for "
                "warping-only centres (no sizing, so no paste pickup)."]
-    rep = Report(f"Sizer ledger - {as_of:%d-%b-%Y}", cols, rows, summary)
+    rep = Report(f"Sizer ledger - {dmy(as_of)}", cols, rows, summary)
     rep.xlsx_sheets = [{"name": "Sizer ledger", "title": rep.title, "note": summary, "headers": xcols, "rows": xrows}]
     return rep
 
@@ -172,10 +173,10 @@ def empty_beams(con, cfg, as_of=None):
         r.append("in two places" if r[1] in dup else "")
     summary = [f"{len(rows)} empty beams: {len(in_mill)} in the mill, {sum(len(v) for v in at_sizer.values())} at sizers.",
                "By size: " + (", ".join(f"{n}×{s}\"" for s, n in sorted(by_size.items(), key=lambda x: -x[1])) or "—")
-               + (f". Opening rolled from {op_date}." if op_date else ". No opening list configured; sizes '?' until one is added.")]
+               + (f". Opening rolled from {dmy(op_date)}." if op_date else ". No opening list configured; sizes '?' until one is added.")]
     if dup:
         summary.append(f"{len(dup)} beam number(s) show in two places at once - reconcile: {', '.join(dup[:10])}.")
-    return Report(f"Empty beams - {as_of:%d-%b-%Y}", ["Where", "Beam no.", "Size", "Note"], rows, summary)
+    return Report(f"Empty beams - {dmy(as_of)}", ["Where", "Beam no.", "Size", "Note"], rows, summary)
 
 
 # ---- #22 weft consumption by owner-given counts --------------------------------------------------------------
@@ -215,10 +216,10 @@ def weft_consumption(con, cfg, d0=None, d1=None):
         exp_total += ekg
         rows.append([q, round(m), round(ekg), ("owner" if (owner_counts.get(q, {}) or {}).get("weft_count") else "contract")])
     rows.append(["TOTAL", round(sum(v[1] for v in agg.values())), round(exp_total), ""])
-    summary = [f"{d0:%d-%b-%Y} to {d1:%d-%b-%Y}: expected weft {exp_total:,.0f} kg vs issued to looms {issued:,.0f} kg "
+    summary = [f"{dmy(d0)} to {dmy(d1)}: expected weft {exp_total:,.0f} kg vs issued to looms {issued:,.0f} kg "
                f"(variance {issued - exp_total:+,.0f} kg).",
                "Expected uses the owner's weft count per quality where set, else the contract's; set counts on the dashboard."]
-    return Report(f"Weft consumption vs issued - {d0:%d-%b-%Y} to {d1:%d-%b-%Y}",
+    return Report(f"Weft consumption vs issued - {dmy(d0)} to {dmy(d1)}",
                   ["Quality", "Woven m", "Expected weft kg", "Count from"], rows, summary)
 
 
@@ -339,7 +340,7 @@ def sized_yarn_closing(con, cfg, as_of=None):
                "Views: all sets; by count (avg/min/max); sizer comparison (which sizer gives back more yarn). "
                "Verify against one real set with the owner."]
     # display order: set..closing count, then the sized-beam weight (14) and pickup % (15)
-    rep = Report(f"Sized-yarn closing count - {as_of:%d-%b-%Y}", disp_cols,
+    rep = Report(f"Sized-yarn closing count - {dmy(as_of)}", disp_cols,
                  [[r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]]
                   for r in rows], summary)
     rep.xlsx_sheets = [

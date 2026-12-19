@@ -11,6 +11,7 @@ import re
 from datetime import date, timedelta
 
 from . import Report
+from ..dates import dmy, dmy_time
 
 
 def loom_num(label):
@@ -82,7 +83,7 @@ def daily_production(con, cfg, day=None):
     if idle:
         summary.append(f"Longer than usual with no production entered ({len(idle)}): "
                        + ", ".join(f"{n} ({days} days)" for n, days in idle))
-    return Report(f"Weaving production - {day:%d-%b-%Y}", ["Loom", "Meters", "Efficiency %", "Rejection %", "Quality"],
+    return Report(f"Weaving production - {dmy(day)}", ["Loom", "Meters", "Efficiency %", "Rejection %", "Quality"],
                   out, summary)
 
 
@@ -106,7 +107,7 @@ def production_value(con, cfg, day=None, days=1):
                      "" if rate else "no rate on the contract"])
     rows.sort(key=lambda r: (loom_sort_key(r[0]), str(r[1])))    # item AS: loom number ascending, then contract
     cur = cfg["company"]["currency"]
-    period = f"{day:%d-%b-%Y}" if days == 1 else f"{d0} to {day.isoformat()}"
+    period = f"{dmy(day)}" if days == 1 else f"{dmy(d0)} to {dmy(day)}"
     return Report(f"Production value - {period}",
                   ["Loom", "Contract", f"{basis.capitalize()} meters", f"Rate {cur}/m", f"Value {cur}", "Note"], rows,
                   [f"Looms earned {cur} {total:,.0f} ({basis} meters x contract rate)."])

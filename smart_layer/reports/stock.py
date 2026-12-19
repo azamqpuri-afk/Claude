@@ -15,6 +15,7 @@ from datetime import date, timedelta
 
 from ..store import get_state, set_state
 from . import Report
+from ..dates import dmy, dmy_time
 
 _WORD = re.compile(r"[A-Za-z0-9]+")
 
@@ -169,7 +170,7 @@ def stock_status(con, cfg, as_of=None):
     if dupes:
         summary.append(f"{dupes} out/low item(s) have a similar-named item still in stock - check before ordering.")
     return Report(
-        f"Store stock check - {as_of:%d-%b-%Y}",
+        f"Store stock check - {dmy(as_of)}",
         ["Status", "Item", "Location", "Code", "Unit", "Stock", "Avg use / month", "Last issued", "Similar item in stock"],
         rows, summary,
     )
@@ -229,7 +230,7 @@ def new_zero(con, cfg, as_of=None, remember=False):
         set_state(con, "stock_snapshot", now)
     summary = ([f"{len(rows)} item(s) ran out since the last check."] if before is not None
                else ["First run: current stock recorded; new zero-stock items are reported from the next run."])
-    return Report(f"Ran out of stock - {as_of:%d-%b-%Y}",
+    return Report(f"Ran out of stock - {dmy(as_of)}",
                   ["Item", "Code", "Stock", "Avg use / month", "Last bought", "From", "Rate"], rows, summary)
 
 
@@ -308,7 +309,7 @@ def demand_list(con, cfg, as_of=None):
     dupes = sum(1 for x in out if x[12])
     if dupes:
         summary.append(f"{dupes} item(s) have a similar-named item still in stock - check the last column first.")
-    return Report(f"Store demand - {as_of:%d-%b-%Y}",
+    return Report(f"Store demand - {dmy(as_of)}",
                   ["Item", "Location", "Code", "Unit", "Stock", "Avg use / month", "Months cover", "Last issued",
                    "Last bought", "Last from", f"Last rate {cur}", "Why listed", "Similar item in stock"], out, summary)
 
@@ -341,6 +342,6 @@ def reorder_list(con, cfg, as_of=None):
                "DRAFT - review before anything is sent to suppliers."]
     if dupes:
         summary.insert(1, f"{dupes} item(s) have a similar-named item still in stock - check the last column before ordering.")
-    return Report(f"Draft order list - {as_of:%d-%b-%Y}",
+    return Report(f"Draft order list - {dmy(as_of)}",
                   ["Item", "Location", "Code", "Stock", "Order qty", "Last rate", "Last party", "Last qty", "Last date",
                    "Last issued to", "Similar item in stock"], rows, summary)

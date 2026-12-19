@@ -39,6 +39,7 @@
 var $ = function(s){ return document.querySelector(s); };
 var esc = function(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); };
 var num = function(n){ return n==null?"—":Number(n).toLocaleString(); };
+var dmy = function(d){ var p=String(d||"").slice(0,10).split("-"); return p.length<3?String(d||""):(p[2]+"/"+p[1]+"/"+p[0]); };  /* 0.25.4: dd/mm/yyyy */
 var LABELS = {erp_mismatch:"forms ≠ ERP", scoreboard_low:"ERP below scoreboard", no_erp:"no ERP entry yet", no_forms:"ERP roll, no forms"};
 var WHO = "";
 
@@ -64,11 +65,11 @@ function card(r){
   var diff = r.diff_m;
   var diffc = diff==null?"":(diff>=0?"pos":"neg");
   var total = (r.est_total_m!=null?r.est_total_m:r.forms_total_m);
-  var rows = '<table><tr><th>Loom '+esc(r.loom)+' · cut '+esc(r.cut_date)+(r.cut_time?' '+esc(r.cut_time):'')+'</th><th>Metres</th></tr>'+
+  var rows = '<table><tr><th>Loom '+esc(r.loom)+' · cut '+esc(dmy(r.cut_date))+(r.cut_time?' '+esc(r.cut_time):'')+'</th><th>Metres</th></tr>'+
     '<tr><td>Forms total ('+esc((r.sides_present||[]).join(" + ")||"—")+')</td><td><b>'+num(r.forms_total_m)+'</b></td></tr>'+
     estrows+
     (r.est_total_m!=null?'<tr style="color:#d98a00"><td>Roll total (real + est.)</td><td><b>'+num(r.est_total_m)+'</b></td></tr>':'')+
-    '<tr><td>ERP roll (A+B'+(r.erp_date&&r.erp_date!=r.cut_date?', '+esc(r.erp_date):'')+')</td><td>'+num(r.erp_total_m)+'</td></tr>'+
+    '<tr><td>ERP roll (A+B'+(r.erp_date&&r.erp_date!=r.cut_date?', '+esc(dmy(r.erp_date)):'')+')</td><td>'+num(r.erp_total_m)+'</td></tr>'+
     (r.scoreboard_m!=null?'<tr><td>Scoreboard</td><td>'+num(r.scoreboard_m)+'</td></tr>':'')+
     '<tr><td>Difference</td><td class="diff '+diffc+'"><b>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</b></td></tr></table>';
   return '<div class="roll" data-roll="'+esc(r.roll_id)+'"><div class="rh"><b>Loom '+esc(r.loom)+'</b> '+flags+' '+estnote+'</div>'+rows+

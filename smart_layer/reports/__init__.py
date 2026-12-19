@@ -50,13 +50,26 @@ class Report:
         return xlsx.report_to_xlsx(self, folder / name, company)
 
 
+import datetime as _dt
+import re as _re
+from .. import dates as _dates
+
+_ISO_CELL = _re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$")   # a date / datetime cell, shown dd/mm/yyyy
+
+
 def fmt(v):
     if v is None:
         return ""
     if isinstance(v, bool):
         return str(v)
+    if isinstance(v, _dt.datetime):
+        return _dates.dmy_time(v)
+    if isinstance(v, _dt.date):
+        return _dates.dmy(v)
     if isinstance(v, int):
         return f"{v:,}"
     if isinstance(v, float):
         return f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.2f}".rstrip("0").rstrip(".")
+    if isinstance(v, str) and _ISO_CELL.match(v):                 # 0.25.4: ISO date/datetime cell -> dd/mm/yyyy display
+        return _dates.dmy_time(v) if len(v) > 10 else _dates.dmy(v)
     return str(v)
