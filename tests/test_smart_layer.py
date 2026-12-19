@@ -4128,6 +4128,29 @@ def test_v0254_smarter_sum_check():
     assert "form_sum" in r["flags"] and "form_sum" in r["owner_flags"]
 
 
+def test_v0254_single_side_form_not_estimated():
+    # 0.25.4: a roll that carries a "SINGLE SIDE" form covers the whole cut on one form - no panel is missing and
+    # nothing is estimated. (Live bug: 26|2026-12-15|520 estimated R.S and false-flagged erp_mismatch though its real
+    # forms total matched the ERP.) The SINGLE SIDE marker must also not count as a 4th side.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L26','LOOM-26')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-15", "26", "A", 440, 3, "Q90"), ("2026-12-15", "26", "B", 436, 3, "Q90")])   # ERP 876
+    def rd(ix, side, pieces):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "written_total, forms_total_m, pieces_json, ok) VALUES ('h26',?,26,'2026-12-15',?,?,?,?,?,?,1)",
+                    (ix, "2:0%d PM" % ix, side, "Q90", sum(pieces), sum(pieces),
+                     json.dumps([{"length": str(p)} for p in pieces])))
+    rd(0, "P.S", [292]); rd(1, "SINGLE SIDE", [291.8]); rd(2, "TK", [292])     # real forms total 875.8 ≈ ERP 876
+    con.commit()
+    r = {x["loom"]: x for x in rolls.assemble(con, _fold_cfg(valid_looms=[26]), date(2026, 12, 16))}[26]
+    assert "SINGLE SIDE" not in r["sides_present"]            # the marker is not a side
+    assert not r.get("sides_missing") and not r["estimated_sides"] and r["est_total_m"] is None
+    assert "sides_missing" not in r["flags"] and "erp_mismatch" not in r["flags"]   # judged on the real total vs ERP
+    assert r["status"] == "accepted"
+
+
 def test_v0240_folding_rolls_and_checks():
     from smart_layer.folding import engine, rolls
     con = store.open_store(":memory:")

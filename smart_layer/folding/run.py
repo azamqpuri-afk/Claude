@@ -49,17 +49,24 @@ def _store_forms(con, photo_hash, result, base, cfg=None):
     leaves a side marker empty, so the roll is not split by a missing side)."""
     forms = result.get("forms") or []
     sides = _fill_missing_sides([parse.norm_side(f.get("side")) for f in forms], cfg)
+    # a reading the owner edited by hand (source='manual') is authoritative: a later re-read / retry / sum-check read
+    # must NEVER overwrite it. Keep the manual rows, replace only the machine-read ones, and skip any form whose
+    # position (form_ix) the owner has already corrected.
+    manual_ix = {r[0] for r in con.execute(
+        "SELECT form_ix FROM folding_readings WHERE photo_hash = ? AND source = 'manual'", (photo_hash,))}
     with con:
-        con.execute("DELETE FROM folding_readings WHERE photo_hash = ?", (photo_hash,))     # replace on a re-read
+        con.execute("DELETE FROM folding_readings WHERE photo_hash = ? AND COALESCE(source,'') != 'manual'", (photo_hash,))
         n = 0
         for ix, f in enumerate(forms):
+            if ix in manual_ix:                            # the owner already fixed this form by hand - leave it
+                continue
             pieces = f.get("pieces") or []
             ft = parse.pieces_total(pieces, base)
             con.execute(
                 "INSERT INTO folding_readings (photo_hash, form_ix, model, read_at, loom, cut_date, cut_time, side, "
                 "quality, last_cut_date, last_cut_time, written_total, written_fresh, rejection, lp_np, "
-                "folding_meters, forms_total_m, pieces_json, box_json, raw_json, ok) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                "folding_meters, forms_total_m, pieces_json, box_json, raw_json, ok, source) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'ocr')",
                 (photo_hash, ix, result.get("model"), datetime.now().isoformat(sep=" ", timespec="seconds"),
                  _loom(f.get("loom_no")), _iso_date(f.get("cut_date")), f.get("cut_time"), sides[ix],
                  f.get("quality"), _iso_date(f.get("last_cut_date")), f.get("last_cut_time"), f.get("written_total"),

@@ -189,6 +189,15 @@ def create(con):
                 " ok INTEGER, note TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_readings_p ON folding_readings (photo_hash)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_readings_l ON folding_readings (loom, cut_date)")
+    _rcols = [r[1] for r in con.execute("PRAGMA table_info(folding_readings)")]
+    for _c in ("source", "edited_by", "edited_at"):       # 0.25.4: owner edits to a reading mark it source='manual'
+        if _c not in _rcols:
+            con.execute(f"ALTER TABLE folding_readings ADD COLUMN {_c} TEXT")
+    # 0.25.4: full audit of every owner edit to a folding reading (one row per changed field), never deleted
+    con.execute("CREATE TABLE IF NOT EXISTS folding_edits "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, reading_id INTEGER, field TEXT, old_value TEXT, "
+                " new_value TEXT, who TEXT, role TEXT, kind TEXT, at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_folding_edits_r ON folding_edits (reading_id)")
     con.execute("CREATE TABLE IF NOT EXISTS folding_rolls "
                 "(roll_id TEXT PRIMARY KEY, loom INTEGER, cut_date TEXT, cut_time TEXT, prev_cut_date TEXT, "
                 " quality TEXT, bwidth_expected INTEGER, sides_present TEXT, sides_missing TEXT, forms_total_m REAL, "

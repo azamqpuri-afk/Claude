@@ -69,7 +69,7 @@ function card(r){
     '<tr><td>Forms total ('+esc((r.sides_present||[]).join(" + ")||"—")+')</td><td><b>'+num(r.forms_total_m)+'</b></td></tr>'+
     estrows+
     (r.est_total_m!=null?'<tr style="color:#d98a00"><td>Roll total (real + est.)</td><td><b>'+num(r.est_total_m)+'</b></td></tr>':'')+
-    '<tr><td>ERP roll (A+B'+(r.erp_date&&r.erp_date!=r.cut_date?', '+esc(dmy(r.erp_date)):'')+')</td><td>'+num(r.erp_total_m)+'</td></tr>'+
+    '<tr><td>ERP roll (all grades'+(r.erp_date&&r.erp_date!=r.cut_date?', '+esc(dmy(r.erp_date)):'')+')</td><td>'+num(r.erp_total_m)+'</td></tr>'+
     (r.scoreboard_m!=null?'<tr><td>Scoreboard</td><td>'+num(r.scoreboard_m)+'</td></tr>':'')+
     '<tr><td>Difference</td><td class="diff '+diffc+'"><b>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</b></td></tr></table>';
   return '<div class="roll" data-roll="'+esc(r.roll_id)+'"><div class="rh"><b>Loom '+esc(r.loom)+'</b> '+flags+' '+estnote+'</div>'+rows+

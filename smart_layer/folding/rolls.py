@@ -30,6 +30,12 @@ def _side(s):
     return parse.norm_side(s)
 
 
+def _is_single_side(s):
+    """True for a 'SINGLE SIDE' form marker (one form covering the whole cut), in any spacing/case. Such a form is not
+    one of the P.S/TK/R.S panels, so it must never be counted as a side or make the other panels look missing."""
+    return "SINGLESIDE" in re.sub(r"[^A-Z]", "", str(s or "").upper())
+
+
 def _mins(t):
     """Minutes-since-midnight of a form time, or None when it is blank / unparseable."""
     return parse.parse_time(t) if t else None
@@ -267,6 +273,7 @@ def _merge_partials(rolls, erp, erp_tol, sides_cfg, span=2):
                 a["n_forms"] = a.get("n_forms", 0) + b.get("n_forms", 0)
                 a["sum_problems"] = sorted(set(a.get("sum_problems") or []) | set(b.get("sum_problems") or []))
                 a["sum_infos"] = sorted(set(a.get("sum_infos") or []) | set(b.get("sum_infos") or []))
+                a["single_side"] = a.get("single_side") or b.get("single_side")
                 a.setdefault("info", []).append("date_differs")
                 dropped.add(id(b))
     return [r for r in rolls if id(r) not in dropped]
@@ -315,6 +322,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
     sum_problems, sum_infos = set(), set()
     side_m = {}
     quality = None
+    single_side = False
     for it in items:
         try:
             plist = json.loads(it["pieces_json"] or "[]")
@@ -329,7 +337,11 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
                                        base, exact_tol, minor_m, unread_hi, unread_lo)
         sum_problems.update(probs)
         sum_infos.update(infos)
-        if it["side"]:
+        # a "SINGLE SIDE" form covers the whole cut on its own - it is not one of the P.S/TK/R.S panels, so it must
+        # not count as a side nor leave the others "missing" (that would wrongly estimate a panel and mis-total).
+        if _is_single_side(it["side"]):
+            single_side = True
+        elif it["side"]:
             sides_present.append(it["side"])
             if ft is not None:
                 side_m[it["side"]] = round((side_m.get(it["side"], 0) or 0) + ft, 1)   # metres per side (for estimating a missing one)
@@ -348,7 +360,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
             "quality": quality or meta.get("quality"), "forms_total_m": round(forms_total, 1), "pieces": pieces,
             "sides_present": sorted(set(sides_present)), "side_m": side_m,
             "last_cut_date": (str(last_cut)[:10] if last_cut else None),
-            "bwidth_expected": meta.get("bwidth"),
+            "bwidth_expected": meta.get("bwidth"), "single_side": single_side,
             "sum_problems": sorted(sum_problems), "sum_infos": sorted(sum_infos), "n_forms": len(items),
             "flags": [], "info": [], "estimated_sides": {}, "est_total_m": None,
             "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "prev_cut_date": None,
@@ -458,10 +470,12 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
     for i in (r.get("sum_infos") or []):
         if i not in r["info"]:
             r["info"].append(i)
-    # expected sides from the ERP panel count: 3 panels -> the configured sides; 1 -> a single form (no side)
+    # expected sides from the ERP panel count: 3 panels -> the configured sides; 1 -> a single form (no side). A roll
+    # with a "SINGLE SIDE" form covers the whole cut on one form, so no panel is missing and nothing is estimated -
+    # it is judged on its real forms total against the ERP, like a complete roll.
     bw = r.get("bwidth_expected")
     estimated = False
-    if bw and bw >= len(sides_cfg):
+    if bw and bw >= len(sides_cfg) and not r.get("single_side"):
         missing = [s for s in sides_cfg if s not in r["sides_present"]]
         if missing:
             r["sides_missing"] = missing
