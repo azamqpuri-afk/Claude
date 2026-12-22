@@ -4587,6 +4587,66 @@ def test_v0254_smarter_sum_check():
     assert "form_sum" not in rs[7]["flags"] and "total_unread" in rs[7]["info"]
 
 
+def test_v0256_folding_date_rule_year_from_arrival_review_and_rename():
+    # 0.25.6 item 9: the cut date's YEAR comes from the photo's arrival date (day/month from the form); a form whose
+    # cut date is unreadable or outside the arrival window is held OUT of the counts into a review queue; photos are
+    # renamed in place.
+    from datetime import date as D
+    from smart_layer.folding import run as frun, rolls, engine as feng, parse
+    # pure helpers
+    assert parse.day_month("3-1-26") == (3, 1) and parse.day_month("31/12/2025") == (31, 12) and parse.day_month("xx") is None
+    arr = D(2026, 1, 2)
+    assert parse.resolve_year("31-12-99", arr) == "2025-12-31"            # year boundary -> nearest is the prior year
+    assert parse.resolve_year("02-01-77", arr) == "2026-01-02"            # written year ignored; arrival year used
+    assert parse.date_out_of_window("2026-01-20", arr) is True            # 18 days after -> out
+    assert parse.date_out_of_window("2026-01-03", arr) is False           # 1 day after -> ok
+    assert parse.date_out_of_window("2025-12-20", arr) is True            # 13 days before -> out
+    assert parse.photo_filename(5, "2026-12-14", "9:15 AM") == "L05 - 14-12-2026 - 0915.jpg"
+    assert parse.photo_filename(None, None, None) == "L?? - unknown-date - 0000.jpg"
+
+    con = store.open_store(":memory:")
+    cfg = _fold_cfg(valid_looms=[5, 7, 9])
+    def photo(h, captured):
+        con.execute("INSERT INTO folding_photos (hash, drive_id, filename, captured_at, status) VALUES (?,?,?,?, 'read')",
+                    (h, "drv_" + h, "orig_%s.jpg" % h, captured))
+    def form(h, loom, cut, pieces):
+        return {"model": "m", "forms": [{"loom_no": str(loom), "cut_date": cut, "cut_time": "9:15 AM", "side": "P.S",
+                                         "quality": "Q", "pieces": [{"length": str(p)} for p in pieces]}]}
+    photo("p1", "2026-12-20T15:00:00Z")      # arrives 2026-12-20 PKT
+    photo("p2", "2026-12-20T15:00:00Z")
+    photo("p3", "2026-12-20T15:00:00Z")
+    con.commit()
+    frun._store_forms(con, "p1", form("p1", 5, "18-12-99", [100]), 16, cfg)    # year wrong, day/month in window
+    frun._store_forms(con, "p2", form("p2", 7, "01-11-26", [50]), 16, cfg)     # >10 days before arrival -> flagged
+    frun._store_forms(con, "p3", form("p3", 9, "xx-yy", [40]), 16, cfg)        # unreadable date -> flagged
+    con.commit()
+
+    r1 = con.execute("SELECT cut_date, date_bad FROM folding_readings WHERE photo_hash='p1'").fetchone()
+    assert r1[0] == "2026-12-18" and r1[1] == 0                          # corrected to the arrival year, in window
+    assert con.execute("SELECT date_bad FROM folding_readings WHERE photo_hash='p2'").fetchone()[0] == 1
+    r3 = con.execute("SELECT cut_date, date_bad FROM folding_readings WHERE photo_hash='p3'").fetchone()
+    assert r3[0] is None and r3[1] == 1                                  # unreadable date -> NULL + flagged
+
+    # the review queue holds the two flagged forms; the good one is NOT in it
+    rev = rolls.date_review(con, cfg)
+    looms = {x["loom"] for x in rev}
+    assert looms == {7, 9} and len(rev) == 2
+    assert any(x["loom"] == 9 and x["cut_date"] is None and x["metres"] == 40 for x in rev)
+    # the summary counts them and the flagged forms are out of the roll counts (only loom 5 assembles)
+    feng.refresh(con, cfg, date(2026, 12, 21))
+    assert feng.summary(con, cfg)["counts"]["date_review"] == 2
+    assert {r["loom"] for r in rolls.assemble(con, cfg, date(2026, 12, 21))} == {5}
+
+    # rename in place (injected rename fn), idempotent on a second pass
+    calls = []
+    def fake_rename(c, drive_id, new_name):
+        calls.append((drive_id, new_name)); return True, None
+    assert frun.rename_photos(con, cfg, rename_fn=fake_rename) == 3
+    assert ("drv_p1", "L05 - 18-12-2026 - 0915.jpg") in calls
+    assert con.execute("SELECT filename FROM folding_photos WHERE hash='p1'").fetchone()[0] == "L05 - 18-12-2026 - 0915.jpg"
+    assert frun.rename_photos(con, cfg, rename_fn=fake_rename) == 0       # already named -> idempotent
+
+
 def test_v0254_single_side_form_not_estimated():
     # 0.25.4: a roll that carries a "SINGLE SIDE" form covers the whole cut on one form - no panel is missing and
     # nothing is estimated. (Live bug: 26|2026-12-15|520 estimated R.S and false-flagged erp_mismatch though its real

@@ -153,7 +153,8 @@ def _readings(con, start):
         cur = con.execute(
             "SELECT id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, last_cut_date, last_cut_time, "
             "written_total, rejection, forms_total_m, pieces_json, written_fresh FROM folding_readings "
-            "WHERE loom IS NOT NULL AND cut_date IS NOT NULL ORDER BY cut_date, loom, cut_time")
+            "WHERE loom IS NOT NULL AND cut_date IS NOT NULL AND COALESCE(date_bad, 0) = 0 "   # flagged dates -> review queue
+            "ORDER BY cut_date, loom, cut_time")
         for r in cur:
             d = _d(r[4])
             if start and d and d < start:
@@ -165,6 +166,32 @@ def _readings(con, start):
     except Exception:
         pass
     return [r for r in rows if r["loom"] is not None]
+
+
+def date_review(con, cfg):
+    """The 0.25.6 date-review queue: forms whose cut date was unreadable or outside the photo's arrival window
+    (date_bad=1). These are kept OUT of the roll counts; the owner sees them as a short list (loom, date, metres) and
+    there is no per-form push - only a count in the summary. Newest first. Dates are ISO here; the UI shows dd/mm/yyyy
+    (an unreadable date is None/'')."""
+    out = []
+    try:
+        cur = con.execute(
+            "SELECT loom, cut_date, forms_total_m, pieces_json, photo_hash, side FROM folding_readings "
+            "WHERE COALESCE(date_bad, 0) = 1 ORDER BY COALESCE(cut_date,''), loom")
+        for loom, cut_date, ft, pj, ph, side in cur:
+            metres = ft
+            if metres is None:
+                try:
+                    metres = parse.pieces_total(json.loads(pj or "[]"), int(cfg["folding"].get("fraction_base", 16) or 16))
+                except Exception:
+                    metres = None
+            out.append({"loom": _loom_no(loom), "cut_date": (str(cut_date)[:10] if cut_date else None),
+                        "metres": round(metres, 2) if metres is not None else None,
+                        "photo_hash": ph, "side": _side(side)})
+    except Exception:
+        pass
+    out.sort(key=lambda r: (r["cut_date"] or ""), reverse=True)
+    return out
 
 
 def assemble(con, cfg, as_of=None):

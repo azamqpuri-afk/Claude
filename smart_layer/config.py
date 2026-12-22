@@ -96,6 +96,9 @@ DEFAULTS = {
         "pair_days_before": 1, "pair_days_after": 2,   # pair a roll to an ERP production entry within -1 / +2 days (month-end cuts)
         "poll_seconds": 300,                      # Drive poll cadence (runs on the live sync)
         "daily_read_limit": 0,                     # 0 = no cap; else stop reading after this many Gemini calls in a day
+        "date_before_days": 10,                   # 0.25.6: flag a form whose cut date is > this many days BEFORE arrival
+        "date_after_days": 3,                     # 0.25.6: flag a form whose cut date is > this many days AFTER arrival
+        "rename_photos": True,                    # 0.25.6: tidy photo names in place (L05 - 14-12-2026 - 0915.jpg) via owner OAuth
         "users": [],                              # basic-auth logins for the production "Roll differences" screen (role = production)
         "token": ""},                             # device token for the production screen (like the floor token)
     "gate": {                                     # 0.24 Gate: read the gate-pass slip photos and compare vs the ERP gate pass

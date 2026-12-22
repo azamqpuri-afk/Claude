@@ -133,3 +133,23 @@ def _download(svc, file_id):
         return svc.files().get_media(fileId=file_id).execute()
     except Exception:
         return b""
+
+
+def rename_file(cfg, drive_id, new_name):
+    """Rename a folding photo IN PLACE (its arrival-date folder is left as it is) to `new_name`. The folding service
+    account is read-only, so this uses the OWNER's OAuth (full `drive` scope, from [approvals]); the photos live in the
+    owner's Drive. Best-effort - returns (True, None) or (False, reason). Never raises."""
+    try:
+        a = cfg["approvals"]
+        cs, tok = a.get("owner_client_secrets") or "", a.get("owner_token_file") or ""
+        if not cs or not tok:
+            return False, "owner OAuth not configured ([approvals] owner_client_secrets / owner_token_file)"
+        from ..approvals import drive as _approv
+        from googleapiclient.discovery import build
+        creds = _approv._credentials(cfg.path(cs) if hasattr(cfg, "path") else cs,
+                                     cfg.path(tok) if hasattr(cfg, "path") else tok)
+        svc = build("drive", "v3", credentials=creds, cache_discovery=False, static_discovery=True)
+        svc.files().update(fileId=drive_id, body={"name": new_name}, supportsAllDrives=True).execute()
+        return True, None
+    except Exception as e:
+        return False, f"{type(e).__name__}: {str(e)[:120]}"

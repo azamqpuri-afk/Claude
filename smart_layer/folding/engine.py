@@ -205,8 +205,11 @@ def summary(con, cfg, as_of=None):
                 counts["estimated"] += 1
         except (ValueError, TypeError):
             pass
+    date_review = _rolls.date_review(con, cfg)             # 0.25.6: forms held out for a bad/unreadable cut date
+    counts["date_review"] = len(date_review)
     return {"by_loom": _rows(looms, "loom"), "by_quality": _rows(quals, "quality"),
-            "counts": counts, "total_m": round(sum(d["m"] for d in quals.values()))}
+            "counts": counts, "total_m": round(sum(d["m"] for d in quals.values())),
+            "date_review": date_review}
 
 
 FLAG_LABELS = {

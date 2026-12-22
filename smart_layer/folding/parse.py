@@ -99,6 +99,70 @@ def is_rejected(piece):
     return g in ("C", "CP")
 
 
+def day_month(s):
+    """The DAY and MONTH written on a form date, ignoring the year (the year is never trusted - folders roll over and
+    the handwritten year is often wrong or blank). 'DD-MM-YY', 'DD/MM/YYYY', 'DD-MM' all work. Returns (day, month)
+    or None when it cannot be read. Accepts a valid 1..31 / 1..12 only."""
+    if not s:
+        return None
+    m = re.match(r"^\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?:\s*[-/.]\s*\d{2,4})?\s*$", str(s))
+    if not m:
+        return None
+    d, mo = int(m.group(1)), int(m.group(2))
+    return (d, mo) if (1 <= d <= 31 and 1 <= mo <= 12) else None
+
+
+def resolve_year(s, arrival_date):
+    """Resolve a written form date to an ISO date using the DAY and MONTH only; the YEAR comes from the photo's
+    arrival date (when the photo reached Drive). At a year boundary the nearest year is chosen - a form written 31-12
+    on a photo that arrived 02-01 belongs to the previous year. `arrival_date` is a datetime.date (already in the
+    mill's timezone). Returns an ISO date string, or None when the day/month is unreadable or invalid for every
+    candidate year."""
+    from datetime import date as _date
+    dm = day_month(s)
+    if not dm or arrival_date is None:
+        return None
+    d, mo = dm
+    best = None
+    for y in (arrival_date.year - 1, arrival_date.year, arrival_date.year + 1):
+        try:
+            cand = _date(y, mo, d)
+        except ValueError:
+            continue                                   # e.g. 29-02 in a non-leap year
+        gap = abs((cand - arrival_date).days)
+        if best is None or gap < best[0]:
+            best = (gap, cand)
+    return best[1].isoformat() if best else None
+
+
+def date_out_of_window(iso, arrival_date, before_days=10, after_days=3):
+    """True when a resolved cut date is implausible for a photo that arrived on `arrival_date`: more than `after_days`
+    AFTER arrival (a cut can't be folded before it happened, give or take), or more than `before_days` BEFORE it (a
+    very old form showing up). A None/unreadable date is the caller's separate 'unreadable' case, not handled here."""
+    from datetime import date as _date
+    if not iso or arrival_date is None:
+        return False
+    try:
+        cut = _date.fromisoformat(str(iso)[:10])
+    except ValueError:
+        return False
+    delta = (cut - arrival_date).days
+    return delta > after_days or delta < -before_days
+
+
+def photo_filename(loom, cut_iso, cut_time, ext="jpg"):
+    """The tidy in-place name for a folding photo: 'L05 - 14-12-2026 - 0915.jpg'. Loom 'L??' when unreadable, date
+    dd-mm-yyyy from the resolved cut date (or 'unknown-date'), time HHMM from the cut time (or '0000'). The arrival-date
+    FOLDER is left as it is; only the file is renamed."""
+    lm = ("L%02d" % int(loom)) if isinstance(loom, int) else "L??"
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(cut_iso or ""))
+    d = f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else "unknown-date"
+    t = parse_time(cut_time)
+    hhmm = "%02d%02d" % (t // 60, t % 60) if t is not None else "0000"
+    e = (str(ext or "jpg").lstrip(".") or "jpg")
+    return f"{lm} - {d} - {hhmm}.{e}"
+
+
 def parse_time(s):
     """Normalise a form time 'H:MM AM' -> minutes since midnight (int), or None. The OCR already returns a colon and
     an explicit AM/PM when ticked; a time with no AM/PM is taken as written (24h if >12, else left as the raw hour)."""
