@@ -857,6 +857,21 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
         form_by_erp = {ei: ri for ri, ei in roll_erp.items()}      # which form roll is paired to each ERP roll
         inferred_cut = {}                                          # item 17c cache: ERP index -> inferred cut dt
 
+        # item 17(A): a day can hold two ERP sub-rolls whose sr_no order is NOT their cut order. Order the ERP rolls by
+        # their resolved CUT TIME (the paired form's cut, else the ERP date), so each roll's "previous cut" is the one
+        # actually before it in time - loom 29's 16/12 09:03 sub-roll follows the 15/12 11:45 one even with a lower sr.
+        def _erp_tkey(ei):
+            fr = rs[form_by_erp[ei]] if ei in form_by_erp else None
+            if fr and fr.get("cut_time"):
+                dt = _cut_dt(fr.get("cut_date") or erp_list[ei]["date"], fr["cut_time"])
+                if dt:
+                    return dt
+            d = _d((fr.get("cut_date") if fr else None) or erp_list[ei]["date"])
+            return datetime(d.year, d.month, d.day) if d else datetime.max
+        time_order = sorted(range(len(erp_list)), key=lambda ei: (_erp_tkey(ei), erp_list[ei].get("sr") or 0))
+        tprev = {ei: (time_order[p - 1] if p > 0 else None) for p, ei in enumerate(time_order)}
+        tnext = {ei: (time_order[p + 1] if p + 1 < len(time_order) else None) for p, ei in enumerate(time_order)}
+
         def _erp_cut(k, infer=False):
             """The cut datetime of ERP roll erp_list[k], resolved in order: (a) its own paired form's cut time; (b) the
             NEXT ERP roll's form 'last cut' when that date = this ERP roll's date; (c) item 17c inference (only when
@@ -871,7 +886,7 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 dt = _cut_dt(fr.get("cut_date") or erp_list[k]["date"], fr["cut_time"])
                 if dt:
                     return dt
-            nk = form_by_erp.get(k + 1)                            # (b) next ERP roll's form last-cut, if dated here
+            nk = form_by_erp.get(tnext.get(k))                     # (b) next ERP roll's form last-cut, if dated here
             if nk is not None:
                 nf = rs[nk]
                 lc, ed = _d(nf.get("last_cut_date")), _d(erp_list[k]["date"])
@@ -881,9 +896,9 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                     dt = _cut_dt(nf.get("last_cut_date"), nf.get("last_cut_time"))
                     if dt:
                         return dt
-            if infer and k > 0:                                    # (c) infer from the previous cut + this ERP metres
+            if infer and tprev.get(k) is not None:                 # (c) infer from the previous cut + this ERP metres
                 code = code_map.get(loom)
-                prev = _erp_cut(k - 1, infer=True)
+                prev = _erp_cut(tprev.get(k), infer=True)
                 hi_bound = datetime.combine(_d(erp_list[k]["date"]), datetime.min.time()) + timedelta(hours=30)
                 dt = _infer_cut_time(con, code, prev, erp_list[k].get("total"), hi_bound) if (code and prev) else None
                 if dt:
@@ -906,12 +921,13 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             # scoreboard window ANCHORED ON ERP ROLLS (item 17): start = the cut of the PREVIOUS ERP roll of this loom,
             # end = this roll's cut. The first ERP roll of the loom has no previous cut -> NULL. A form roll not paired
             # to any ERP roll keeps NULL (it is not an ERP roll).
-            if ei is None or ei <= 0:
+            prev_ei = tprev.get(ei) if ei is not None else None
+            if ei is None or prev_ei is None:
                 r["scoreboard_m"], r["scoreboard_window"] = None, None
             else:
                 this_dt = _erp_cut(ei, infer=True)
-                prev_dt = _erp_cut(ei - 1, infer=True)
-                day_from = _d(erp_list[ei - 1]["date"])
+                prev_dt = _erp_cut(prev_ei, infer=True)
+                day_from = _d(erp_list[prev_ei]["date"])
                 m, win, _approx = cut_to_cut_meters(con, code_map, loom, this_dt, prev_dt, day_from, rd)
                 if win and this_dt is not None and ei in inferred_cut:
                     win = win + " (inferred cut)"          # mark a window whose end we had to infer

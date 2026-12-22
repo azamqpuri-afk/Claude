@@ -4779,6 +4779,30 @@ def test_v0256_cut_with_no_later_erp_waits():
     assert r22["last_cut_date"] == "2026-12-21"           # majority last-cut date, not the mis-read 12/12
 
 
+def test_v0256_subroll_window_by_cut_time():
+    # 0.25.6 item 17, live loom 29: a day holds two ERP sub-rolls whose sr_no order is NOT their cut order - sr25-26
+    # (86) is the 16/12 09:03 cut, sr27-28 (353) is the EARLIER 15/12 11:45 cut. Each sub-roll's window must run from
+    # the previous cut in TIME order, so the 86 sub-roll starts at the 353 cut (15/12 11:45), not at a lower-sr day.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L29', 'LOOM-29')")
+    for d, sh, m, sr in [("2026-12-16", "A", 45, 25), ("2026-12-16", "B", 41, 26),
+                         ("2026-12-16", "A", 161, 27), ("2026-12-16", "B", 192, 28)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "29", sh, m, 1, "Q", sr, "B"))
+    def rd(fid, cd, ct, lcd, lct, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,'29',?,?,'SINGLE SIDE','Q',?,?,?,?,1)",
+                    (fid, "p%d" % fid, cd, ct, lcd, lct, m, json.dumps([{"length": str(m)}])))
+    rd(162, "2026-12-15", "11:45 AM", "2026-12-12", "12:45 PM", 353.5)   # the EARLIER cut (sr27-28 = 353)
+    rd(163, "2026-12-16", "9:03 AM", "2026-12-15", "11:45 AM", 86.0)     # the later cut (sr25-26 = 86)
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[29])
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, cfg, date(2026, 12, 16))}
+    w86 = rs["2026-12-16"]["scoreboard_window"] or ""
+    assert "15/12/2026 11:45 AM" in w86 and "16/12/2026 9:03 AM" in w86
+
+
 def test_v0256_dedup_and_ampm_across_photos():
     # 0.25.6 item 17, live loom 2: the same cut was photographed twice (df0f, ea88), each photo a P.S (75.25) + TK
     # (73.25); one side's time read '2:50 AM' instead of '2:50 PM'. The duplicate panels must be dropped and the AM/PM
