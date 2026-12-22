@@ -533,6 +533,20 @@ def test_v0211_dashboard_inline_scripts_are_valid_js():
             assert r.returncode == 0, f"{page} inline <script> block {i} has a JS syntax error:\n{r.stderr.strip()[:500]}"
 
 
+def test_v0255_dashboard_no_duplicate_function_names():
+    # 0.25.5 regression guard: two `async function loadLedger` (finance + loom) existed; the later one shadowed the
+    # first, so the Finance party-ledger click silently ran the loom code. Only TOP-LEVEL (column-0) declarations
+    # share the one module scope, so a repeated column-0 name is a shadowing bug (nested/indented helpers like a local
+    # `function close()` are each in their own scope and are fine) — assert there are no column-0 duplicates.
+    import pathlib
+    import re
+    import smart_layer.web as webpkg
+    html = (pathlib.Path(webpkg.__file__).parent / "dashboard.html").read_text(encoding="utf-8")
+    names = re.findall(r"^(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\(", html, re.M)
+    dups = sorted({n for n in names if names.count(n) > 1})
+    assert not dups, f"duplicate top-level function name(s) in dashboard.html (later one shadows the first): {dups}"
+
+
 def test_v0250_approvals_verify_html_minimal():
     # 0.25: the public QR status page shows only the status + minimal identity, and handles not-found / rate-limit.
     from smart_layer.web.server import _verify_html

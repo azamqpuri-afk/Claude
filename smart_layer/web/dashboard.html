@@ -1834,7 +1834,7 @@ function wvSetView(v){
   if(v==="fold" && !STATIC_DATA){ loadFolding(); loadProdVerify(); }   // 0.24: Folding rolls + ERP production check banner
   if(v==="rollcheck" && !STATIC_DATA) loadProdVerify();                // 0.24.2: per-roll ERP production check table
   if(v==="month" && !STATIC_DATA) loadMonthCheck();   // 0.24: month-end closing check
-  if(v==="ledger" && !STATIC_DATA) loadLedger();      // 0.24: loom ledger
+  if(v==="ledger" && !STATIC_DATA) loadLoomLedger();  // 0.24: loom ledger
   if(v==="weft" && !STATIC_DATA) loadWeftCheck();     // 0.24: weft-issue check
   setTimeout(()=>Object.values(charts).forEach(ch=>ch.resize()),40);
 }
@@ -3404,8 +3404,9 @@ function lgQuick(q){
   return monthRange(0);
 }
 function lgURL(fmt){ var code=$("#lg-loom").value, f=$("#lg-from").value, t=$("#lg-to").value; if(!code||code==="__all__") return ""; return "api/looms/ledger?loom="+encodeURIComponent(code)+"&from="+f+"&to="+t+"&fmt="+fmt; }
-async function loadLedger(){
-  if(!lgLooms){
+async function loadLoomLedger(){            // 0.24 loom ledger — renamed from loadLedger (the Finance party ledger
+  if(!lgLooms){                            // at line ~2271 has the same name; the later one shadowed it, breaking the
+                                           // Finance party click. Distinct names keep both working.
     try{ lgLooms=((await (await fetch("api/looms/list")).json()).looms)||[]; }catch(e){ lgLooms=[]; }
     $("#lg-loom").innerHTML='<option value="">Pick a loom…</option><option value="__all__">All looms (summary)</option>'+
       lgLooms.map(function(l){ return `<option value="${esc(l.code)}">${esc(l.loom)}${l.idle?" (idle)":""}</option>`; }).join("");
