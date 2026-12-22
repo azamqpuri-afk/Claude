@@ -4768,6 +4768,31 @@ def test_v0256_cut_chain_pairing():
     assert not any(r.get("erp_date") == "2026-12-17" for r in rs.values())
 
 
+def test_v0256_same_date_pairing_preference():
+    # 0.25.6 item 17, live loom 6: two ERP rolls share a total (16/12 185 and 18/12 185). A form dated on an ERP
+    # roll's own day must claim THAT roll before a neighbour's form (with a slightly closer total) can take it, so the
+    # 16/12 form pairs ERP 16/12 (its window ends at its own cut 10:26) and the 17/12 form pairs ERP 18/12.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L6', 'LOOM-6')")
+    for d, m, sr in [("2026-12-15", 192, 1), ("2026-12-16", 185, 2), ("2026-12-18", 185, 3)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "6", "A", m, 1, "Q", sr, "B"))
+    def rd(fid, cd, ct, lcd, lct, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,1)",
+                    (fid, "p%d" % fid, "6", cd, ct, "SINGLE SIDE", "Q", lcd, lct, m, json.dumps([{"length": str(m)}])))
+    rd(102, "2026-12-13", "12:20 PM", None, None, 192.125)
+    rd(160, "2026-12-16", "10:26 AM", "2026-12-13", "12:20 PM", 185.75)      # same day as ERP 16/12
+    rd(204, "2026-12-17", "11:05 AM", "2026-12-15", "10:26 AM", 185.5)       # no same-day ERP -> ERP 18/12
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[6])
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, cfg, date(2026, 12, 18))}
+    assert rs["2026-12-16"]["erp_date"] == "2026-12-16"      # its own-date roll, not the equal-metre 18/12 one
+    assert "16/12/2026 10:26 AM" in (rs["2026-12-16"]["scoreboard_window"] or "")   # window ends at its own cut
+    assert rs["2026-12-17"]["erp_date"] == "2026-12-18"
+
+
 def test_v0256_missing_form_chase():
     # 0.25.6 item 17: the folding person's chase list — ERP production rolls with NO folding form more than
     # missing_form_hours (24h) after the cut. A roll that has a form, and a roll not yet 24h old, are excluded.

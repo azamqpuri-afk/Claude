@@ -726,9 +726,11 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
         used_erp = set()
         used_roll = set()
         # pass 1 (METRES first): pair a form roll to the ERP sub-roll whose total matches within the tolerance - the
-        # larger of erp_tol_m and 2% of the ERP total - smallest gap first. This catches a form that is clearly the same
-        # roll even when its date is a day or two off (e.g. loom 5's 133.75 form mis-dated to 17/12 is ERP 18/12's 133).
-        for ri, ei, dd, td in sorted(cand, key=lambda c: (c[3], c[2], c[0])):
+        # larger of erp_tol_m and 2% of the ERP total. A SAME-DATE match (the form is dated on the ERP roll's day) is
+        # locked before any cross-date one, so when two ERP rolls share a total a form claims the roll of its own date
+        # rather than a neighbour's - then smallest gap first. This still catches a form mis-dated by a day or two
+        # (e.g. loom 5's 133.75 form mis-dated to 17/12 is ERP 18/12's 133) once the same-date rolls are placed.
+        for ri, ei, dd, td in sorted(cand, key=lambda c: (c[2] != 0, c[3], c[2], c[0])):
             if ri in used_roll or ei in used_erp:
                 continue
             etol = max(erp_tol, 0.02 * abs(erp_list[ei]["total"] or 0))
