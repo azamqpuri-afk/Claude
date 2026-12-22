@@ -4779,6 +4779,32 @@ def test_v0256_cut_with_no_later_erp_waits():
     assert r22["last_cut_date"] == "2026-12-21"           # majority last-cut date, not the mis-read 12/12
 
 
+def test_v0256_formless_sibling_subroll_not_whole_day():
+    # 0.25.6 item 17, live looms 4/7/29: a day holds two ERP sub-rolls and only one has a form. The formless sibling
+    # must NOT take the whole-day scoreboard (that double-counts the day and reads as a false "off"); it stays "missing"
+    # (info + chase), while the formed sibling is checked normally.
+    from datetime import timedelta
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L7', 'LOOM-7')")
+    for d, sh, m, sr in [("2026-12-16", "A", 150, 1), ("2026-12-18", "A", 47, 5), ("2026-12-18", "B", 47, 6),
+                         ("2026-12-18", "A", 93, 21), ("2026-12-18", "B", 92, 22)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "7", sh, m, 1, "Q", sr, "B"))
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES "
+                "('q',0,'7','2026-12-18','12:05 PM','SINGLE SIDE','Q','2026-12-16','12:17 PM',185.5,?,1)",
+                (json.dumps([{"length": "185.5"}]),))
+    for i in range(3):
+        con.execute("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    ((date(2026, 12, 16) + timedelta(days=i)).isoformat(), "L7", 90))
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[7], start_date="2026-12-01")
+    rows = {r["erp_m"]: r for r in verify.production_status(con, cfg, d_from=date(2026, 12, 18), d_to=date(2026, 12, 18))["rows"]}
+    assert rows[94.0]["status"] == "missing" and rows[94.0]["scoreboard_m"] is None   # no whole-day double-count
+    assert rows[185.0]["folding_m"] == 185.5 and rows[185.0]["status"] != "off"
+
+
 def test_v0256_subroll_window_by_cut_time():
     # 0.25.6 item 17, live loom 29: a day holds two ERP sub-rolls whose sr_no order is NOT their cut order - sr25-26
     # (86) is the 16/12 09:03 cut, sr27-28 (353) is the EARLIER 15/12 11:45 cut. Each sub-roll's window must run from

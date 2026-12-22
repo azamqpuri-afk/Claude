@@ -14,6 +14,7 @@ different sr_no - merging them gives the right scoreboard window). The scoreboar
 ERP date for the loom) up to this one. Reuses the folding engine - nothing here re-implements the pairing/checks.
 """
 
+from collections import Counter
 from datetime import date, timedelta
 
 from . import rolls as _rolls
@@ -180,6 +181,7 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
         code = code_map.get(loom)
         nm = names.get(code, str(loom))
         keys = sorted(merged[loom].keys())                     # (ds, sr) sub-rolls, in cut order
+        ndate = Counter(ds for ds, _sr in keys)                # how many ERP sub-rolls share each date
         seq = []
         for i, key in enumerate(keys):
             ds, sr = key
@@ -190,9 +192,11 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             cc = scb_by_ld.get((loom, ds, sr))                 # cut-to-cut window from the assembled form roll, if any
             if cc is not None:
                 scb, win_label = cc[0], cc[1]
-            else:                                              # no form cut times for this roll -> whole-day fallback
-                scb = _rolls._scoreboard_between(con, code_map, loom, _rolls._d(win_from), _rolls._d(win_to)) if win_from else None
+            elif ndate[ds] <= 1 and win_from:                  # a single sub-roll that day -> whole-day fallback is safe
+                scb = _rolls._scoreboard_between(con, code_map, loom, _rolls._d(win_from), _rolls._d(win_to))
                 win_label = None
+            else:                                              # a formless sub-roll on a two-cut day: the whole-day
+                scb, win_label = None, None                    # scoreboard would double-count its sibling -> no window
             seq.append({"ds": ds, "sr": sr, "prev": prev, "win_from": win_from, "win_to": win_to, "window": win_label,
                         "erp_m": merged[loom][key]["erp_m"],
                         "scb": (round(scb, 1) if scb is not None else None)})
