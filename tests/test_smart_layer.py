@@ -4886,6 +4886,41 @@ def test_v0256_formless_sibling_subroll_not_whole_day():
     assert rows[185.0]["folding_m"] == 185.5 and rows[185.0]["status"] != "off"
 
 
+def test_v0256_roll_check_performance():
+    # 0.25.6 perf: the roll check queries loom_stops / loom_monitor by loom + time window for every roll, so a large
+    # stop log must stay fast via the composite indexes (store.create adds them). On ~40 looms x 60 days with a busy
+    # stop log a month of the check must finish quickly; a missing index or an N^2 scan would blow past this bound.
+    import time as _time
+    import random as _random
+    from datetime import timedelta
+    from smart_layer.folding import verify
+    _random.seed(3)
+    con = store.open_store(":memory:")
+    looms = list(range(1, 41))
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [(f"L{i}", f"LOOM-{i}") for i in looms])
+    d0, days = date(2026, 9, 1), 60
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters, shift_sec, picks_per_inch) VALUES (?,?,?,?,?)",
+                    [((d0 + timedelta(days=k)).isoformat(), f"L{i}", round(_random.uniform(100, 260), 1), 86400, 10)
+                     for i in looms for k in range(days)])
+    stops = []
+    for i in looms:
+        for k in range(days):
+            d = d0 + timedelta(days=k)
+            for _ in range(30):                             # a busy stop log: 30 stops/loom/day -> ~72k rows
+                h, mn = _random.randint(0, 22), _random.randint(0, 59)
+                stops.append((d.isoformat(), str(i), f"{d.isoformat()} {h:02d}:{mn:02d}:00",
+                              None if _random.random() < 0.5 else f"{d.isoformat()} {h + 1:02d}:{mn:02d}:00"))
+    con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)", stops)
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) VALUES (?,?,?,?,?,?,?,?)",
+                    [((d0 + timedelta(days=k)).isoformat(), str(i), "A", round(_random.uniform(150, 400), 1), 1, "Q", k, "B")
+                     for i in looms for k in range(0, days, 3)])
+    con.commit()
+    cfg = _fold_cfg(valid_looms=looms, start_date=d0.isoformat())
+    t = _time.time()
+    verify.production_status(con, cfg, d_from=date(2026, 10, 1), d_to=date(2026, 10, 31))
+    assert _time.time() - t < 10.0                          # target: a month of the roll check well under 10 s
+
+
 def test_v0256_formless_subroll_17c_inference():
     # 0.25.6 item 17(#5), live loom 29 18/12: a formless SINGLE sub-roll gets a 17c inferred cut-to-cut window - the
     # scoreboard is accumulated from the previous cut until it reaches the ERP metres and snapped to a stop - instead of

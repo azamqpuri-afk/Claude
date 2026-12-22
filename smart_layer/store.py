@@ -189,6 +189,11 @@ def create(con):
                 " ok INTEGER, note TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_readings_p ON folding_readings (photo_hash)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_readings_l ON folding_readings (loom, cut_date)")
+    # 0.25.6 perf (item 17/roll check): the scoreboard windows query loom_stops and loom_monitor by loom + a time
+    # range, so composite indexes make each window lookup an index seek instead of a scan of the loom's whole history.
+    con.execute("CREATE INDEX IF NOT EXISTS ix_loom_stops_lt ON loom_stops (loom_code, stop_time)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_loom_monitor_lr ON loom_monitor (loom_code, read_date)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_fold_production_lp ON fold_production (loom_code, prod_date)")
     _rcols = [r[1] for r in con.execute("PRAGMA table_info(folding_readings)")]
     for _c in ("source", "edited_by", "edited_at"):       # 0.25.4: owner edits to a reading mark it source='manual'
         if _c not in _rcols:
