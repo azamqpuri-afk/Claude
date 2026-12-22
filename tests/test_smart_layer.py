@@ -4732,6 +4732,12 @@ def test_v0256_loom35_two_cuts_one_erp():
     # nothing was merged (two real ERP sub-rolls), and no owner-visible 'no ERP entry' problem remains
     assert "two_cuts_one_erp" not in (r21.get("info") or []) and "two_cuts_one_erp" not in (r19.get("info") or [])
     assert not any("no_erp" in (r.get("flags") or []) for r in rolls_out)
+    # the roll check keeps the two 21/12 ERP sub-rolls as SEPARATE rows (not a merged 627), each with its own forms
+    from smart_layer.folding import verify
+    d = verify.production_status(con, cfg, d_from=date(2026, 12, 21), d_to=date(2026, 12, 21))
+    r21rows = sorted(d["rows"], key=lambda r: r["erp_m"])
+    assert [r["erp_m"] for r in r21rows] == [243.0, 384.0]
+    assert round(r21rows[0]["folding_m"]) == 255 and round(r21rows[1]["folding_m"]) == 521
 
 
 def test_v0256_cut_chain_pairing():

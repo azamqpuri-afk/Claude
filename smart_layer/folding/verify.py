@@ -139,7 +139,7 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
     scb_by_ld = {}
     for r in allrolls:
         if r.get("erp_date") is not None and r.get("scoreboard_m") is not None:
-            scb_by_ld[(r["loom"], str(r["erp_date"])[:10])] = (r["scoreboard_m"], r.get("scoreboard_window"))
+            scb_by_ld[(r["loom"], str(r["erp_date"])[:10], r.get("erp_sr") or 0)] = (r["scoreboard_m"], r.get("scoreboard_window"))
 
     # the window
     lo, hi = _dt(d_from), _dt(d_to)
@@ -153,19 +153,20 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
     lo_s = lo.isoformat() if lo else None
     hi_s = hi.isoformat() if hi else None
 
-    # merge the ERP entries into ONE roll per (loom, date)
+    # one row per ERP SUB-ROLL (loom, date, sr) - a loom-date can hold two cuts (two A+B pairs by sr_no), each its own
+    # roll. Merging them by date would hide a cut, and (since the cut-chain pairing) each form roll pairs to its own
+    # sub-roll, so the sub-roll total and its cut-to-cut window are what must be shown.
     merged = {}
     for loom, erps in erp_by_loom.items():
         for e in erps:
-            ds = str(e["date"])[:10]
-            m = merged.setdefault(loom, {}).setdefault(ds, {"erp_m": 0.0})
-            m["erp_m"] += e["total"] or 0
+            ds, sr = str(e["date"])[:10], (e.get("sr") or 0)
+            merged.setdefault(loom, {})[(ds, sr)] = {"erp_m": round(e["total"] or 0, 1), "ds": ds, "sr": sr}
 
-    # folding metres per (loom, date): sum the paired form rolls, note any estimate and the union of flags
+    # folding metres per sub-roll: the paired form roll's metres, any estimate and the union of flags
     form_ld = {}
     for r in allrolls:
         if r.get("erp_date") and r.get("erp_total_m") is not None:
-            key = (r["loom"], str(r["erp_date"])[:10])
+            key = (r["loom"], str(r["erp_date"])[:10], r.get("erp_sr") or 0)
             fm = form_ld.setdefault(key, {"folding_m": 0.0, "est": False, "flags": set()})
             est = bool(r.get("estimated_sides"))
             fm["folding_m"] += (r.get("est_total_m") if est else r.get("forms_total_m")) or 0
@@ -178,20 +179,22 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
     for loom in merged:
         code = code_map.get(loom)
         nm = names.get(code, str(loom))
-        dates = sorted(merged[loom].keys())
+        keys = sorted(merged[loom].keys())                     # (ds, sr) sub-rolls, in cut order
         seq = []
-        for i, ds in enumerate(dates):
-            prev = dates[i - 1] if i > 0 else None
+        for i, key in enumerate(keys):
+            ds, sr = key
+            prevk = keys[i - 1] if i > 0 else None
+            prev = prevk[0] if prevk else None
             win_to = _cut(ds)                                  # shifted a day for a month-end roll (cut on the 1st)
             win_from = _cut(prev) if prev else None
-            cc = scb_by_ld.get((loom, ds))                     # cut-to-cut window from the assembled form roll, if any
+            cc = scb_by_ld.get((loom, ds, sr))                 # cut-to-cut window from the assembled form roll, if any
             if cc is not None:
                 scb, win_label = cc[0], cc[1]
             else:                                              # no form cut times for this roll -> whole-day fallback
                 scb = _rolls._scoreboard_between(con, code_map, loom, _rolls._d(win_from), _rolls._d(win_to)) if win_from else None
                 win_label = None
-            seq.append({"ds": ds, "prev": prev, "win_from": win_from, "win_to": win_to, "window": win_label,
-                        "erp_m": round(merged[loom][ds]["erp_m"], 1),
+            seq.append({"ds": ds, "sr": sr, "prev": prev, "win_from": win_from, "win_to": win_to, "window": win_label,
+                        "erp_m": merged[loom][key]["erp_m"],
                         "scb": (round(scb, 1) if scb is not None else None)})
         # running diff carries in ONLY the immediately previous roll's diff (not all history - old scoreboard gaps
         # would open a range at thousands); gap windows (no scoreboard) carry nothing
@@ -206,7 +209,7 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
                 continue
             if s["scb"] is not None:
                 run += (erp_m - s["scb"]); seen = True
-            fm = form_ld.get((loom, ds))
+            fm = form_ld.get((loom, ds, s["sr"]))
             before_start = bool(start and _rolls._d(ds) and _rolls._d(ds) < start)
             folding_m = (round(fm["folding_m"], 1) if fm else None) if folding_on else None
             if folding_on and not before_start and fm is not None:                # folding path
@@ -239,12 +242,12 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             diff_m = round(erp_m - ref, 1) if ref is not None else None
             diff_pct = round(100.0 * (erp_m - ref) / ref, 1) if ref else None
             counts[status] = counts.get(status, 0) + 1
-            rows.append({"loom": nm, "loom_no": loom, "erp_date": ds, "prev_cut_date": s["prev"],
+            rows.append({"loom": nm, "loom_no": loom, "erp_date": ds, "erp_sr": s["sr"], "prev_cut_date": s["prev"],
                          "win_from": s["win_from"] or s["prev"] or ds, "win_to": s["win_to"],
                          "window": s.get("window"), "erp_m": erp_m,
                          "scoreboard_m": s["scb"], "folding_m": folding_m, "diff_m": diff_m, "diff_pct": diff_pct,
                          "running_diff_m": (round(run, 1) if seen else None), "status": status, "reason": reason})
-    rows.sort(key=lambda r: (r["loom_no"], r["erp_date"]))
+    rows.sort(key=lambda r: (r["loom_no"], r["erp_date"], r.get("erp_sr") or 0))
     return {"date": hi_s or date.today().isoformat(), "from": lo_s, "to": hi_s, "carried_in_m": round(carry_total, 1),
             "range": bool(lo_s and hi_s and lo_s != hi_s), "folding_on": folding_on, "rows": rows, "counts": counts,
             "off_looms": sorted({r["loom_no"] for r in rows if r["status"] == "off"}),

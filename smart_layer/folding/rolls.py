@@ -691,7 +691,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
             "bwidth_expected": meta.get("bwidth"), "single_side": single_side,
             "sum_problems": sorted(sum_problems), "sum_infos": sorted(sum_infos), "n_forms": len(items),
             "flags": [], "info": [], "estimated_sides": {}, "est_total_m": None,
-            "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "scoreboard_window": None,
+            "erp_total_m": None, "erp_date": None, "erp_sr": None, "scoreboard_m": None, "scoreboard_window": None,
             "prev_cut_date": None, "verdict": None, "status": "pending"}
 
 
@@ -843,6 +843,7 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 e = erp_list[ei]
                 r["erp_total_m"] = round(e["total"], 1)
                 r["erp_date"] = e["date"]
+                r["erp_sr"] = e.get("sr") or 0          # which ERP sub-roll of the day (a day can hold two cuts)
                 if e.get("bwidth"):
                     r["bwidth_expected"] = e["bwidth"]
             # scoreboard window ANCHORED ON ERP ROLLS (item 17): start = the cut of the PREVIOUS ERP roll of this loom,
