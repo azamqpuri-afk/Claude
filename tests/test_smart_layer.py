@@ -547,15 +547,29 @@ def test_v0255_dashboard_no_duplicate_function_names():
     assert not dups, f"duplicate top-level function name(s) in dashboard.html (later one shadows the first): {dups}"
 
 
-def test_v0250_approvals_verify_html_minimal():
-    # 0.25: the public QR status page shows only the status + minimal identity, and handles not-found / rate-limit.
-    from smart_layer.web.server import _verify_html
-    ok = _verify_html({"doc_type": "GP_YARN", "erp_no": "IGP_YARN-622-20261202", "version": 1,
-                        "status": "WITHDRAWN", "when": "2026-12-10 09:00:00"}).decode("utf-8")
-    assert "WITHDRAWN" in ok and "IGP_YARN-622-20261202" in ok
-    assert "amount" not in ok.lower() and "party" not in ok.lower()      # no finance / party leak
-    assert "Not found" in _verify_html(None).decode("utf-8")
-    assert "Too many" in _verify_html(None, too_many=True).decode("utf-8")
+def test_v0256_qr_large_enough_to_scan_for_url():
+    # 0.25.6: a URL QR must stay big enough to scan from paper. With a realistic ~110-char /exec?c= URL, in the two
+    # tight production boxes (170x44 and 150x44), the QR keeps the full box height (it is NOT shrunk by the caption
+    # band, which sits under the signature column only) and the printed side is >= 38pt. The caption still fits.
+    from io import BytesIO
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+    from pypdf import PdfReader
+    from smart_layer.approvals import sign as sg
+    b = BytesIO(); c = canvas.Canvas(b, pagesize=(612, 792)); c.showPage(); c.save(); blank = b.getvalue()
+    sb = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
+    payload = sg.build_qr_payload("DAILY_PRD", "2026-12-20", "2026-12-20", 1, "hhhh")
+    url = "https://script.google.com/macros/s/AKfycbz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij0123456789/exec?c=abcDEF0123456789"
+    assert len(url) >= 110
+    for bw in (170.0, 150.0):
+        stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 220, "y": 380, "box_w": bw, "box_h": 44}
+        _s, place = sg.stamp_pdf(blank, sig, payload, stamp, positions=[], signer="Azam Puri",
+                                 approved_at="20/12/2026 09:15 AM", ref="PRD-20261220", qr_content=url)
+        assert place["qr_text"] == url
+        assert place["qr"] >= 38.0                          # the QR keeps (near) the full 44pt box height, capped 42
+        # the caption still printed and stayed inside the box
+        txt = "".join(p.extract_text() or "" for p in PdfReader(BytesIO(_s)).pages)
+        assert "Ref: PRD-20261220" in txt
 
 
 def test_v0250_approvals_page_route_served():

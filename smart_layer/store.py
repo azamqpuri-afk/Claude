@@ -251,6 +251,10 @@ def create(con):
         con.execute("ALTER TABLE approvals ADD COLUMN verify_code TEXT")
     if "verify_logged" not in _appr_cols:                           # 0.25.6: 1 once the verify row reached the log sheet
         con.execute("ALTER TABLE approvals ADD COLUMN verify_logged INTEGER DEFAULT 0")
+    if "verify_type" not in _appr_cols:                             # 0.25.6: display name + printed no for the log row,
+        con.execute("ALTER TABLE approvals ADD COLUMN verify_type TEXT")   # kept so a retried append reads the same identity
+    if "verify_no" not in _appr_cols:
+        con.execute("ALTER TABLE approvals ADD COLUMN verify_no TEXT")
     # 0.25.4: a permanent comment thread per document (send-back correction/question, approve notes, sender replies).
     # Kept across re-approval versions and withdrawals - never deleted - so it is keyed by (doc_type, erp_no), not version.
     con.execute("CREATE TABLE IF NOT EXISTS approval_comments "

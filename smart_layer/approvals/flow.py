@@ -218,6 +218,11 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
 def _log_verification(con, cfg, doc_type, erp_no, display, printed, erp_date, who, approved_at, vcode, status):
     """Append one approved row to the owner's Verification Log sheet, best-effort. Marks verify_logged=1 on success;
     on any failure it is swallowed and left for sync_pending() to retry. No-op when the feature is not configured."""
+    # keep the display name + printed no on the row so a retried append logs the SAME identity a scanner expects (not
+    # the raw doc_type / a blank number). Stored even when the feature is off, so turning it on later still has them.
+    with con:
+        con.execute("UPDATE approvals SET verify_type=?, verify_no=? WHERE doc_type=? AND erp_no=? AND verify_code=?",
+                    (display, printed, doc_type, erp_no, vcode))
     if not veriflog.enabled(cfg):
         return
     try:
@@ -231,7 +236,7 @@ def _log_verification(con, cfg, doc_type, erp_no, display, printed, erp_date, wh
             con.execute("UPDATE approvals SET verify_logged=1 WHERE doc_type=? AND erp_no=? AND verify_code=?",
                         (doc_type, erp_no, vcode))
     except Exception:
-        pass                                               # never block the approve; sync_pending() will retry
+        pass                                               # never block the approve; sync_verifications() will retry
 
 
 def _dmy_time(iso):
@@ -248,12 +253,13 @@ def _dmy_time(iso):
 
 def sync_verifications(con, cfg):
     """Retry the Verification Log append for approved rows whose earlier write failed (verify_logged=0). Best-effort,
-    bounded; returns the count newly logged. No-op when the feature is off. A reconstructed row uses the doc_type as
-    the type label (the pretty display name is only available at approve time); the common path logs on the first try."""
+    bounded; returns the count newly logged. No-op when the feature is off. It reuses the display name + printed no
+    stored on the row at approve time (verify_type / verify_no), so a retried row reads the same identity as a
+    first-try one (falling back to the doc_type only if those were never stored)."""
     if not veriflog.enabled(cfg):
         return 0
-    rows = con.execute("SELECT doc_type, erp_no, verify_code, decided_by, decided_at, erp_date FROM approvals "
-                       "WHERE state='approved' AND COALESCE(verify_logged,0)=0 AND verify_code IS NOT NULL "
+    rows = con.execute("SELECT doc_type, erp_no, verify_code, decided_by, decided_at, erp_date, verify_type, verify_no "
+                       "FROM approvals WHERE state='approved' AND COALESCE(verify_logged,0)=0 AND verify_code IS NOT NULL "
                        "AND verify_code!='' ORDER BY id LIMIT 50").fetchall()
     if not rows:
         return 0
@@ -266,9 +272,10 @@ def sync_verifications(con, cfg):
     except Exception:
         return 0
     n = 0
-    for dt, no, vcode, who, decided_at, erp_date in rows:
+    for dt, no, vcode, who, decided_at, erp_date, vtype, vno in rows:
         try:
-            veriflog.append(svc, sid, veriflog.row_values(vcode, dt, "", erp_date, who, _dmy_time(decided_at), "APPROVED"))
+            veriflog.append(svc, sid, veriflog.row_values(vcode, (vtype or dt), (vno or ""), erp_date, who,
+                                                          _dmy_time(decided_at), "APPROVED"))
             with con:
                 con.execute("UPDATE approvals SET verify_logged=1 WHERE doc_type=? AND erp_no=? AND verify_code=?",
                             (dt, no, vcode))

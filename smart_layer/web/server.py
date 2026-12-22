@@ -32,32 +32,6 @@ APPROVALS_PAGE = Path(__file__).with_name("approvals.html")  # 0.25: sender + ow
 MAX_SESSIONS = 50
 
 
-def _verify_html(data, too_many=False):
-    """The public QR status page: minimal, self-contained, mobile. No amounts, no party, nothing beyond the status."""
-    import html
-    if too_many:
-        inner = "<h1>Please wait</h1><p>Too many checks just now. Try again in a moment.</p>"
-    elif not data:
-        inner = "<h1>Not found</h1><p>This code does not match a signed document.</p>"
-    else:
-        colour = {"APPROVED": "#1a7f37", "WITHDRAWN": "#b42318", "CHANGED AFTER SIGNING": "#b54708"}.get(data["status"], "#333")
-        rows = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(str(v))}</td></tr>" for k, v in (
-            ("Document", data["doc_type"]), ("ERP no", data["erp_no"]), ("Version", data["version"]),
-            ("When", data["when"] or "-")))
-        inner = (f'<div class="badge" style="background:{colour}">{html.escape(data["status"])}</div>'
-                 f'<table>{rows}</table>')
-    return (("<!doctype html><html lang=en><head><meta charset=utf-8>"
-             "<meta name=viewport content='width=device-width,initial-scale=1'>"
-             "<title>Document status</title><style>"
-             "body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#f5f6f8;color:#1a1a1a}"
-             ".card{max-width:460px;margin:8vh auto;background:#fff;border-radius:14px;padding:24px;"
-             "box-shadow:0 2px 16px rgba(0,0,0,.08)}.badge{display:inline-block;color:#fff;font-weight:700;"
-             "padding:8px 16px;border-radius:999px;font-size:18px;letter-spacing:.5px}"
-             "table{width:100%;border-collapse:collapse;margin-top:18px}td{padding:8px 4px;border-bottom:1px solid #eee}"
-             "td:first-child{color:#667;width:40%}h1{font-size:20px}.foot{color:#99a;font-size:12px;margin-top:18px}"
-             "</style></head><body><div class=card>") + inner +
-            "<p class=foot>Document approval status - verified by Smart Layer.</p></div></body></html>").encode("utf-8")
-
 def _render_thumb(pdf_bytes, max_w=240):
     """Render page 1 of a PDF to a small PNG (pypdfium2, already a dependency). None if it can't be rendered."""
     if not pdf_bytes:
@@ -171,7 +145,6 @@ class App:
         self._syncing = False
         self._sync_info = {"running": False, "kind": None, "finished_at": None, "error": None}
         self._amap = None                                   # 0.25 Approvals: cached doctype-registry mapping
-        self._verify_hits = {}                              # 0.25 Approvals: per-IP rate limit for the public /verify page
 
     def login_blocked(self, ip):
         """True when `ip` has too many recent failed logins (brute-force guard)."""
@@ -429,36 +402,6 @@ class App:
         except Exception as e:
             print(f"[approvals] signed view failed: {type(e).__name__}: {e}"[:200], flush=True)
             return None
-
-    def approvals_verify(self, code):
-        """Public status for a QR code (snapshot_hash). Minimal fields only - no amounts, no party, nothing else."""
-        from ..approvals import engine
-        con = self._astore()
-        try:
-            r = engine.status_by_code(con, code)
-            if not r:
-                return None
-            label = {"approved": "APPROVED", "withdrawn": "WITHDRAWN",
-                     "changed": "CHANGED AFTER SIGNING"}.get(r["state"], str(r["state"]).upper())
-            return {"doc_type": r["doc_type"], "erp_no": r["erp_no"], "version": r["version"],
-                    "status": label, "when": r["decided_at"]}
-        finally:
-            con.close()
-
-    def verify_allow(self, ip, limit=30, window=60):
-        """Rate-limit the public /verify page: at most `limit` hits per `window` seconds per client IP."""
-        import time
-        now = time.time()
-        with self.lock:
-            hits = [t for t in self._verify_hits.get(ip, []) if t > now - window]
-            if len(hits) >= limit:
-                self._verify_hits[ip] = hits
-                return False
-            hits.append(now)
-            self._verify_hits[ip] = hits
-            if len(self._verify_hits) > 4096:               # keep the map bounded
-                self._verify_hits = {k: v for k, v in self._verify_hits.items() if v and v[-1] > now - window}
-            return True
 
     def approvals_sweep(self):
         """On server start: complete any undo window left open by a restart."""

@@ -140,9 +140,10 @@ def prepare_signature(png_bytes, near_white=245):
     return im
 
 
-def _qr_image(text):
+def _qr_image(text, ecc=None):
     import qrcode
-    q = qrcode.QRCode(border=1, box_size=4, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    level = ecc if ecc is not None else qrcode.constants.ERROR_CORRECT_M
+    q = qrcode.QRCode(border=1, box_size=4, error_correction=level)
     q.add_data(text)
     q.make(fit=True)
     return q.make_image(fill_color="black", back_color="white").convert("RGBA")
@@ -242,39 +243,46 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
         raise SignError(f"could not read the signature image: {str(exc)[:80]}")
 
     # the QR encodes the public verify URL when one is given (short, easy to scan), else the stable JSON payload. The
-    # DB keeps the JSON (qr_payload) regardless; placement.qr_text reflects what the QR actually encodes.
+    # DB keeps the JSON (qr_payload) regardless; placement.qr_text reflects what the QR actually encodes. A URL uses
+    # ECC level L (fewer modules -> larger module size on paper, so a phone scans it reliably).
+    is_url = bool(qr_content)
     text = str(qr_content) if qr_content else qr_text(payload)
-    qr = _qr_image(text)
+    try:
+        import qrcode
+        qr = _qr_image(text, ecc=(qrcode.constants.ERROR_CORRECT_L if is_url else None))
+    except Exception:
+        qr = _qr_image(text)
 
     inset = 2.0
 
-    # caption text (signer | time, Ref). A short box collapses to one line. The font auto-shrinks to fit box_w (>=5.5pt).
+    # The QR is a square at the box's RIGHT edge and keeps the FULL box height (so it prints large enough to scan from
+    # paper); capped ~42pt. The caption band sits only under the SIGNATURE column (left of the QR), never under the QR.
+    qs = max(12.0, min(bh - 2 * inset, 42.0))
+    qx = bx + bw - qs - inset
+    qy = by + (bh - qs) / 2.0
+    sig_col_l = bx + inset
+    sig_col_r = qx - inset
+    sig_col_w = max(10.0, sig_col_r - sig_col_l)
+
+    # caption (signer | time, Ref). A short box collapses to one line. The font auto-shrinks to fit the SIGNATURE
+    # column width (not the whole box, since the QR owns the right), floor 5.5pt.
     lines = _stamp_text_lines(signer, approved_at, ref, one_line=(bh < 40.0))
-    font, text_h = "Helvetica", 0.0
-    fs = 0.0
+    font, text_h, fs = "Helvetica", 0.0, 0.0
     if lines:
         fs = 7.0
-        avail_w = max(1.0, bw - 2 * inset)
-        while fs > 5.5 and max(stringWidth(ln, font, fs) for ln in lines) > avail_w:
+        while fs > 5.5 and max(stringWidth(ln, font, fs) for ln in lines) > sig_col_w:
             fs -= 0.25
         lead = fs + 1.5
-        text_h = min(len(lines) * lead + 1.0, bh * 0.55)   # never let the caption eat more than ~half the box
+        text_h = min(len(lines) * lead + 1.0, bh * 0.6)    # caption band height, within the signature column
 
-    # the signature + QR live in the box ABOVE the caption band
-    top_h = max(8.0, bh - text_h)
-    top_y = by + text_h
-    # QR is a square at the box's right edge (capped ~32pt so it stays scannable but small); the signature takes about
-    # 65% of the box width to its left, so it prints large rather than tiny next to the QR.
-    qs = max(12.0, min(top_h - 2 * inset, 32.0))
-    qx = bx + bw - qs - inset
-    qy = top_y + (top_h - qs) / 2.0
-    sw_avail = max(10.0, min(bw * 0.65, (qx - inset) - (bx + inset)))
-    sh_avail = max(8.0, top_h - 2 * inset)
+    # the signature fills the signature column ABOVE the caption band
+    sig_top_h = max(8.0, bh - text_h)
+    sh_avail = max(8.0, sig_top_h - 2 * inset)
     iw, ih = sig.size
-    scale = min(sw_avail / iw, sh_avail / ih) if iw and ih else 1.0
+    scale = min(sig_col_w / iw, sh_avail / ih) if iw and ih else 1.0
     sw, sh = iw * scale, ih * scale
-    sx = bx + inset
-    sy = top_y + (top_h - sh) / 2.0
+    sx = sig_col_l
+    sy = by + text_h + (sig_top_h - sh) / 2.0
 
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=(pw, ph))
@@ -287,7 +295,7 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
             lead = fs + 1.5
             for i, ln in enumerate(lines):                 # stack top-to-bottom inside the caption band
                 baseline = by + text_h - (i + 1) * lead + 1.5
-                c.drawString(bx + inset, baseline, ln)
+                c.drawString(sig_col_l, baseline, ln)
     except Exception as exc:
         raise SignError(f"could not compose the stamp: {str(exc)[:80]}")
     c.save()
@@ -302,7 +310,7 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
         raise SignError(f"could not write the signed PDF: {str(exc)[:80]}")
 
     placement = {"how": how, "page": page_index, "x": round(bx, 1), "y": round(by, 1),
-                 "w": round(bw, 1), "h": round(bh, 1), "qr_text": text}
+                 "w": round(bw, 1), "h": round(bh, 1), "qr": round(qs, 1), "qr_text": text}
     return out.getvalue(), placement
 
 
