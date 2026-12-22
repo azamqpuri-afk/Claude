@@ -267,6 +267,17 @@ DEFAULTS = {
         "weft_ply_markers": ["DOUB", "DBL", "PLY"],   # yarn-name text that means 2-ply (effective count = count / plies)
         "weft_ply_max_single": 6,         # in a "a/b" count, a side at or below this is read as the ply, not the count
     },
+    "weft_stock": {                       # 0.25.6 item 11: weft LIVE STOCK per count - see smart_layer/textile/weft_stock.py
+        "enabled": False,                 # OFF until a mill fills in the opening counts
+        "opening_date": "",               # the physical-count date the opening_kg are as of, e.g. "2026-11-30"
+        "opening_kg": {},                 # opening loose-weft kg per count label, e.g. { "52/1 CTN" = 1840.0, "34/1 PC" = 520 }
+        "waste_pct": 5.0,                 # weft waste/crimp added to the woven consumption (the owner's sheet uses 1.05)
+        "ne_m_per_kg": 1693.3,            # metres of 1-Ne yarn per kg for the consumption (the owner's sheet constant)
+        "alert_pct": 2.0,                 # Needs Attention when |diff| is beyond this % of the count's period consumption
+        "alert_kg": 50.0,                 # ... AND beyond this many kg (both must be exceeded); also any negative godown
+        "count_alias": {},                # map a movement/contract count label to the stock's label, e.g. { "52/1 COTTON" = "52/1 CTN" }
+        "receipt_types": ["party_receipt", "from_sizer"],      # yarn_movements adding to the pool (besides the opening)
+        "out_types": ["party_return", "sale", "to_sizer"]},    # yarn_movements removing from the pool
     "contract_report": {                  # the party-first contract report - see smart_layer/textile/contract_report.py
         # A fabric OGP whose party_code differs from the contract's party_code is "to another party" (rejection sale
         # or fabric sold/moved elsewhere): listed on its own tab and kept out of the contract summary and balance.

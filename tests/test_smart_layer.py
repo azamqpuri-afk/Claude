@@ -1298,6 +1298,37 @@ def test_v0256_change_password(tmp_path):
     assert not app.change_password("owner", "newpass1", "yyyyyy")[0]
 
 
+def test_v0256_weft_live_stock():
+    # 0.25.6 item 11: the one-pool kg model per count. pool = opening + receipts - outs - consumption; floor = to_looms
+    # - from_looms - consumption; godown = pool - floor; diff = ERP godown (cones->kg) - godown. A negative godown
+    # (more issued/consumed than the pool holds) is a Needs-Attention alert. Movements before the opening date are out.
+    from pathlib import Path
+    from smart_layer.textile import weft_stock
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (yarn_code, yarn_name, move_type, move_date, kg) VALUES (?,?,?,?,?)",
+                    [("Y52", "52/1 CTN", "party_receipt", "2026-12-02", 500),
+                     ("Y52", "52/1 CTN", "to_looms", "2026-12-03", 300),
+                     ("Y52", "52/1 CTN", "from_looms", "2026-12-04", 100),
+                     ("Y52", "52/1 CTN", "sale", "2026-12-05", 50),
+                     ("Y52", "52/1 CTN", "party_receipt", "2026-11-20", 999),      # before the opening date -> ignored
+                     ("Y34", "34/1 PC", "to_looms", "2026-12-03", 500)])           # issued with nothing in the pool
+    con.execute("INSERT INTO yarn_stock (section, count, cone_pbag, qty_cones) VALUES ('weft','52/1 CTN',23,400)")
+    con.commit()
+    data = {**config.DEFAULTS,
+            "weft_stock": {**config.DEFAULTS["weft_stock"], "enabled": True, "opening_date": "2026-11-30",
+                           "opening_kg": {"52/1 CTN": 1000.0}},
+            "gully": {**config.DEFAULTS["gully"], "bag_kg_by_yarn": {"52/1 CTN": 46.0}}}   # 46 kg / 23 cones = 2 kg/cone
+    cfg = config.Config(data, Path("."))
+    d = weft_stock.positions(con, cfg)
+    r = {x["count"]: x for x in d["rows"]}
+    # 52/1 CTN: pool 1000+500-50 = 1450; floor 300-100 = 200; godown 1250; ERP 400 cones x 2 kg = 800; diff -450
+    assert r["52/1 CTN"]["pool"] == 1450.0 and r["52/1 CTN"]["floor"] == 200.0
+    assert r["52/1 CTN"]["godown"] == 1250.0 and r["52/1 CTN"]["erp_godown"] == 800.0 and r["52/1 CTN"]["diff"] == -450.0
+    # 34/1 PC: nothing in the pool but 500 issued -> godown -500 -> alert
+    assert r["34/1 PC"]["godown"] == -500.0 and r["34/1 PC"]["alert"] is True
+    assert not weft_stock.enabled(config.Config({**config.DEFAULTS}, Path(".")))   # off until openings are set
+
+
 def test_v0256_long_stop_push():
     # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress
     # only as the loom's LATEST open episode on a FRESH scoreboard copy; every other NULL-restart row counts as 0 s.

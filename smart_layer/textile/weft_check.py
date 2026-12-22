@@ -153,11 +153,14 @@ def _contract_plies(con, cfg):
     return out, plies
 
 
-def _attributed(con, cfg):
+def _attributed(con, cfg, ne=None, waste=None):
     """(contract, read_date, kg) per scoreboard reading, attributed by the beam on the loom (carry-forward fallback).
     The weft count is divided by the yarn's plies, and the panels are capped to a sane reed width (a stale 3-panel
-    count on a 118" loom would otherwise treble the weft)."""
-    waste, ne, _ = _cfg(cfg)
+    count on a 118" loom would otherwise treble the weft). `ne` (metres per kg of 1-Ne yarn) and `waste` (fraction)
+    override the weft-check basis - the weft-stock ledger passes the owner's sheet basis (1693.3 m/kg, 5% waste)."""
+    w0, ne0, _ = _cfg(cfg)
+    waste = w0 if waste is None else waste
+    ne = ne0 if ne is None else ne
     max_reed = float(cfg["weaving"].get("max_reed_width_in", 150))
     resolve = _resolver(con)
     cplies, plies = _contract_plies(con, cfg)
