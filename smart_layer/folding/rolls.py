@@ -549,13 +549,14 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
     anchor = cl["anchor"]
     cut_time = next((it["cut_time"] for it in items if it["cut_time"]), None)
     last_cut = next((it["last_cut_date"] for it in items if it["last_cut_date"]), None)
+    last_cut_time = next((it["last_cut_time"] for it in items if it.get("last_cut_time")), None)
     roll_id = "%s|%s|%s" % (loom, cl["cut_date"], anchor if anchor is not None else "d")
     km = {(loom, cl["cut_date"])}
     meta = erp_meta.get((loom, cl["cut_date"]), {})
     return {"roll_id": roll_id, "loom": loom, "cut_date": cl["cut_date"], "cut_time": cut_time, "anchor_min": anchor,
             "quality": quality or meta.get("quality"), "forms_total_m": round(forms_total, 1), "pieces": pieces,
             "sides_present": sorted(set(sides_present)), "side_m": side_m,
-            "last_cut_date": (str(last_cut)[:10] if last_cut else None),
+            "last_cut_date": (str(last_cut)[:10] if last_cut else None), "last_cut_time": last_cut_time,
             "bwidth_expected": meta.get("bwidth"), "single_side": single_side,
             "sum_problems": sorted(sum_problems), "sum_infos": sorted(sum_infos), "n_forms": len(items),
             "flags": [], "info": [], "estimated_sides": {}, "est_total_m": None,
@@ -607,6 +608,28 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             used_roll.add(ri)
             used_erp.add(ei)
 
+        form_by_erp = {ei: ri for ri, ei in roll_erp.items()}      # which form roll is paired to each ERP roll
+
+        def _erp_cut(k):
+            """The cut datetime of ERP roll erp_list[k], resolved: (a) its own paired form's cut time; (b) the NEXT
+            ERP roll's form 'last cut' when that date = this ERP roll's date; else None (whole-day fallback). (Item 17
+            inference is a later step.)"""
+            if k is None or k < 0 or k >= len(erp_list):
+                return None
+            fr = rs[form_by_erp[k]] if k in form_by_erp else None
+            if fr and fr.get("cut_time"):                          # (a)
+                dt = _cut_dt(fr.get("cut_date") or erp_list[k]["date"], fr["cut_time"])
+                if dt:
+                    return dt
+            nk = form_by_erp.get(k + 1)                            # (b) next ERP roll's form last-cut, if dated here
+            if nk is not None:
+                nf = rs[nk]
+                if str(nf.get("last_cut_date") or "")[:10] == str(erp_list[k]["date"])[:10]:
+                    dt = _cut_dt(nf.get("last_cut_date"), nf.get("last_cut_time"))
+                    if dt:
+                        return dt
+            return None
+
         for i, r in enumerate(rs):
             rd = _d(r["cut_date"])
             prev = rs[i - 1] if i > 0 else None
@@ -618,17 +641,16 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 r["erp_date"] = e["date"]
                 if e.get("bwidth"):
                     r["bwidth_expected"] = e["bwidth"]
-            # scoreboard window from the previous cut to this cut (item 15: cut-to-cut, not whole days). On the first
-            # roll there is no previous cut, so leave it NULL. The low check itself runs in _scoreboard_pass.
-            if prev is None:
+            # scoreboard window ANCHORED ON ERP ROLLS (item 17): start = the cut of the PREVIOUS ERP roll of this loom,
+            # end = this roll's cut. The first ERP roll of the loom has no previous cut -> NULL. A form roll not paired
+            # to any ERP roll keeps NULL (it is not an ERP roll).
+            if ei is None or ei <= 0:
                 r["scoreboard_m"], r["scoreboard_window"] = None, None
             else:
-                this_dt = _cut_dt(r["cut_date"], r.get("cut_time"))
-                prev_dt = _cut_dt(prev["cut_date"], prev.get("cut_time"))
-                if prev_dt is None:                        # no previous cut TIME: use this roll's written last-cut
-                    prev_dt = _cut_dt(r.get("last_cut_date") or r["prev_cut_date"], r.get("last_cut_time"))
-                m, win, _approx = cut_to_cut_meters(con, code_map, loom, this_dt, prev_dt,
-                                                    _d(r["prev_cut_date"]), rd)
+                this_dt = _erp_cut(ei)
+                prev_dt = _erp_cut(ei - 1)
+                day_from = _d(erp_list[ei - 1]["date"])
+                m, win, _approx = cut_to_cut_meters(con, code_map, loom, this_dt, prev_dt, day_from, rd)
                 r["scoreboard_m"], r["scoreboard_window"] = m, win
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
         _scoreboard_pass(rs, sb_tol)
