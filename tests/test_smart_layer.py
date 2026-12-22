@@ -4835,6 +4835,35 @@ def test_v0256_formless_sibling_subroll_not_whole_day():
     assert rows[185.0]["folding_m"] == 185.5 and rows[185.0]["status"] != "off"
 
 
+def test_v0256_group_reconcile_shared_window():
+    # 0.25.6 item 17, live loom 5: two cuts were booked across one woven stretch - the 18/12 ERP roll's form is dated
+    # the same cut time as the 17/12 roll, so its own window is empty. The 17/12 roll alone reads "off" (125 below its
+    # window), but reconciled WITH the 18/12 roll (125 + 133 = 258 vs the shared ~183) both are OK.
+    from datetime import timedelta
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L5', 'LOOM-5')")
+    for d, m, sr in [("2026-12-14", 192, 1), ("2026-12-17", 125, 2), ("2026-12-18", 133, 3)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "5", "A", m, 1, "Q", sr, "B"))
+    def rd(fid, cd, ct, lcd, lct, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,'5',?,?,'SINGLE SIDE','Q',?,?,?,?,1)",
+                    (fid, "p%d" % fid, cd, ct, lcd, lct, m, json.dumps([{"length": str(m)}])))
+    rd(1, "2026-12-14", "9:15 AM", None, None, 192.25)
+    rd(2, "2026-12-17", "8:30 AM", "2026-12-14", "9:15 AM", 125.25)
+    rd(3, "2026-12-17", "8:30 AM", None, None, 133.75)      # 18/12 roll's form, same cut time -> empty window
+    for i in range(3):
+        con.execute("INSERT INTO loom_monitor (read_date, loom_code, meters, shift_sec) VALUES (?,?,?,?)",
+                    ((date(2026, 12, 15) + timedelta(days=i)).isoformat(), "L5", 83, 43200))
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[5], start_date="2026-12-01")
+    rows = {r["erp_date"]: r for r in verify.production_status(con, cfg, d_from=date(2026, 12, 17), d_to=date(2026, 12, 18))["rows"]}
+    assert rows["2026-12-17"]["status"] == "verified"        # off on its own, OK once reconciled with its sibling
+    assert "reconciled" in rows["2026-12-17"]["reason"]
+    assert rows["2026-12-18"]["status"] == "verified"
+
+
 def test_v0256_subroll_window_by_cut_time():
     # 0.25.6 item 17, live loom 29: a day holds two ERP sub-rolls whose sr_no order is NOT their cut order - sr25-26
     # (86) is the 16/12 09:03 cut, sr27-28 (353) is the EARLIER 15/12 11:45 cut. Each sub-roll's window must run from

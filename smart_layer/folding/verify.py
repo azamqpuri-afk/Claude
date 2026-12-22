@@ -251,6 +251,37 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
                          "window": s.get("window"), "erp_m": erp_m,
                          "scoreboard_m": s["scb"], "folding_m": folding_m, "diff_m": diff_m, "diff_pct": diff_pct,
                          "running_diff_m": (round(run, 1) if seen else None), "status": status, "reason": reason})
+    # item 17(#3/#4): GROUP RECONCILE. A sub-roll whose own window is empty (its cut coincides with a neighbour's, so
+    # the cut-to-cut window is zero) or which has no form (a formless sibling) is reconciled WITH the neighbour that
+    # does carry a scoreboard window: the group's ERP is summed and judged against that one window. Two cuts booked in
+    # one woven stretch then read right together, so neither shows a false "off". Within/above tol -> all OK.
+    vtol = float(pc.get("tol_pct", 5.0) or 5.0)
+    byloom_rows = {}
+    for r in rows:
+        byloom_rows.setdefault(r["loom_no"], []).append(r)
+    for lr in byloom_rows.values():
+        lr.sort(key=lambda r: (r["erp_date"], r.get("erp_sr") or 0))
+        i = 0
+        while i < len(lr):
+            if lr[i].get("scoreboard_m") is None:              # not an anchor (no window of its own)
+                i += 1
+                continue
+            j, grp = i + 1, [lr[i]]                            # gather the following windowless siblings (any status)
+            while j < len(lr) and lr[j].get("scoreboard_m") is None:
+                grp.append(lr[j])
+                j += 1
+            scb = lr[i]["scoreboard_m"]
+            tot = sum(g["erp_m"] for g in grp)
+            if len(grp) > 1 and scb and tot >= scb * (1 - vtol / 100.0) \
+                    and any(g["status"] in ("off", "missing") for g in grp):
+                for g in grp:                                  # combined ERP not below the window beyond tol -> all OK
+                    if g["status"] in ("off", "missing"):
+                        g["status"] = "verified"
+                        g["reason"] = "reconciled with the day's other cut" + (f" — {g['reason']}" if g["reason"] else "")
+            i = j
+    counts = {k: 0 for k in counts}                            # recount after the group reconcile changed some statuses
+    for r in rows:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
     rows.sort(key=lambda r: (r["loom_no"], r["erp_date"], r.get("erp_sr") or 0))
     return {"date": hi_s or date.today().isoformat(), "from": lo_s, "to": hi_s, "carried_in_m": round(carry_total, 1),
             "range": bool(lo_s and hi_s and lo_s != hi_s), "folding_on": folding_on, "rows": rows, "counts": counts,
