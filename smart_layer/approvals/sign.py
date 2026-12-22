@@ -192,15 +192,42 @@ def _page_size(pdf_bytes, page_index, fallback_w, fallback_h):
 
 # ---- compose ---------------------------------------------------------------------------------
 
-def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_white=245):
+def _stamp_text_lines(signer, approved_at, ref, one_line):
+    """The caption under the signature: normally two lines — '<signer>  |  <approved_at>' and 'Ref: <ref>' — or a
+    single compact line in a short box. Missing parts are dropped. Returns a list of 0, 1 or 2 strings."""
+    signer = str(signer or "").strip()
+    approved_at = str(approved_at or "").strip()
+    ref = str(ref or "").strip()
+    if not (signer or approved_at or ref):
+        return []
+    if one_line:
+        head = "  ".join(p for p in (signer, approved_at) if p)
+        return ["  ·  ".join(p for p in (head, (f"Ref: {ref}" if ref else "")) if p)]
+    line1 = "  |  ".join(p for p in (signer, approved_at) if p)
+    lines = []
+    if line1:
+        lines.append(line1)
+    if ref:
+        lines.append(f"Ref: {ref}")
+    return lines
+
+
+def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_white=245,
+              signer=None, approved_at=None, ref=None):
     """Stamp the signature + a QR of `payload` onto the ERP PDF at the type's box (or a clear fallback). Returns
     (signed_bytes, placement) where placement = {how, page, x, y, w, h, qr_text}. The source page count is preserved
     and no ERP data is altered - this only overlays on top. `positions` may be injected (tests); otherwise they are
-    read from the real page. Raises SignError on a bad signature or a compose failure."""
+    read from the real page.
+
+    signer / approved_at / ref: when given, draw a caption inside the box under the signature + QR (restores the old
+    Apps Script stamp text): line 1 '<signer>  |  <approved_at>', line 2 'Ref: <ref>'. The signature and QR shrink
+    upward to make room (the box size never changes). The font auto-shrinks to fit the box width, floor 5.5pt; a short
+    box (< ~40pt high) collapses to a single line. Raises SignError on a bad signature or a compose failure."""
     from io import BytesIO
     from pypdf import PdfReader, PdfWriter
     from reportlab.pdfgen import canvas
     from reportlab.lib.utils import ImageReader
+    from reportlab.pdfbase.pdfmetrics import stringWidth
 
     page_index = int(stamp.get("page", 0))
     pw, ph = _page_size(pdf_bytes, page_index, stamp.get("page_w", 612), stamp.get("page_h", 792))
@@ -217,26 +244,48 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
     text = qr_text(payload)
     qr = _qr_image(text)
 
+    inset = 2.0
+
+    # caption text (signer | time, Ref). A short box collapses to one line. The font auto-shrinks to fit box_w (>=5.5pt).
+    lines = _stamp_text_lines(signer, approved_at, ref, one_line=(bh < 40.0))
+    font, text_h = "Helvetica", 0.0
+    fs = 0.0
+    if lines:
+        fs = 7.0
+        avail_w = max(1.0, bw - 2 * inset)
+        while fs > 5.5 and max(stringWidth(ln, font, fs) for ln in lines) > avail_w:
+            fs -= 0.25
+        lead = fs + 1.5
+        text_h = min(len(lines) * lead + 1.0, bh * 0.55)   # never let the caption eat more than ~half the box
+
+    # the signature + QR live in the box ABOVE the caption band
+    top_h = max(8.0, bh - text_h)
+    top_y = by + text_h
     # QR is a square at the box's right edge (capped ~32pt so it stays scannable but small); the signature takes about
     # 65% of the box width to its left, so it prints large rather than tiny next to the QR.
-    inset = 2.0
-    qs = max(14.0, min(bh - 2 * inset, 32.0))
+    qs = max(12.0, min(top_h - 2 * inset, 32.0))
     qx = bx + bw - qs - inset
-    qy = by + (bh - qs) / 2.0
+    qy = top_y + (top_h - qs) / 2.0
     sw_avail = max(10.0, min(bw * 0.65, (qx - inset) - (bx + inset)))
-    sh_avail = max(8.0, bh - 2 * inset)
-    # scale the signature into its area, preserving aspect
+    sh_avail = max(8.0, top_h - 2 * inset)
     iw, ih = sig.size
     scale = min(sw_avail / iw, sh_avail / ih) if iw and ih else 1.0
     sw, sh = iw * scale, ih * scale
     sx = bx + inset
-    sy = by + (bh - sh) / 2.0
+    sy = top_y + (top_h - sh) / 2.0
 
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=(pw, ph))
     try:
         c.drawImage(ImageReader(sig), sx, sy, width=sw, height=sh, mask="auto", preserveAspectRatio=True)
         c.drawImage(ImageReader(qr), qx, qy, width=qs, height=qs, mask="auto")
+        if lines:
+            c.setFont(font, fs)
+            c.setFillGray(0.0)
+            lead = fs + 1.5
+            for i, ln in enumerate(lines):                 # stack top-to-bottom inside the caption band
+                baseline = by + text_h - (i + 1) * lead + 1.5
+                c.drawString(bx + inset, baseline, ln)
     except Exception as exc:
         raise SignError(f"could not compose the stamp: {str(exc)[:80]}")
     c.save()

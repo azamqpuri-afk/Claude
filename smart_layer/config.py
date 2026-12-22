@@ -125,6 +125,7 @@ DEFAULTS = {
         "undo_seconds": 10,                       # grace window after Approve before anything irreversible runs (Drive/push); owner can Undo
         "fetch_timeout": 90,                      # seconds to wait for the ERP Reports server per fetch (it can be briefly busy)
         "rwservlet_base": "",                     # the ERP Oracle Reports URL, e.g. http://OWNER-PC:7001/reports/rwservlet (read-only)
+        "signer_name": "Azam Puri",               # name printed in the stamp caption ("<signer>  |  dd/mm/yyyy hh:mm AM/PM")
         "signature_file": "",                     # local path to the owner's signature PNG, stamped on approval. NEVER in the repo;
         #                                           placed at install. Works with a transparent (alpha) PNG; near-white is treated
         #                                           as transparent so a white-background scan also stamps cleanly.

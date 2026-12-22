@@ -20,6 +20,17 @@ def _dmy(iso):
     return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else str(iso or "")
 
 
+def _approve_stamp_time():
+    """The approve time for the stamp caption: 'dd/mm/yyyy hh:mm AM/PM' in Asia/Karachi (the mill's clock)."""
+    from datetime import datetime
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("Asia/Karachi"))
+    except Exception:
+        now = datetime.now()
+    return now.strftime("%d/%m/%Y %I:%M %p")
+
+
 class ApprovalError(Exception):
     pass
 
@@ -167,7 +178,14 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
         from pathlib import Path
         signature = Path(cfg.path(sigfile) if hasattr(cfg, "path") else sigfile).read_bytes()
     payload = sign.build_qr_payload(doc_type, erp_no, erp_date, version, snap_hash)
-    signed, _placement = (stamp_fn or sign.stamp_pdf)(pdf, signature, payload, dict(doctype_cfg.get("stamp") or {}))
+    # identity for the signed file + the stamp caption's Ref (tail = '<drive_code>-<yyyymmdd>', same as the Drive desc)
+    code = str(row.get("drive_code") or f"{doc_type}-{erp_no}")
+    display = row_name(doctype_cfg, doc_type, row)                   # per-row doc_name / type name
+    printed = str(row.get("doc_no") or row.get("printed_no") or _printed_no(erp_no) or "")
+    name, tail = drivemod.signed_name(display, printed, erp_date, code, version=version)
+    signed, _placement = (stamp_fn or sign.stamp_pdf)(
+        pdf, signature, payload, dict(doctype_cfg.get("stamp") or {}),
+        signer=str(acfg.get("signer_name") or ""), approved_at=_approve_stamp_time(), ref=tail)
 
     # 3. file into the owner's Drive
     dv = drive_obj
@@ -179,10 +197,6 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
     if not root_id:
         raise ApprovalError("no [approvals].approved_folder_id configured")
     folder = str(row.get("drive_folder") or "")
-    code = str(row.get("drive_code") or f"{doc_type}-{erp_no}")
-    display = row_name(doctype_cfg, doc_type, row)                   # per-row doc_name / type name
-    printed = str(row.get("doc_no") or row.get("printed_no") or _printed_no(erp_no) or "")
-    name, tail = drivemod.signed_name(display, printed, erp_date, code, version=version)
     replaced_as = drivemod.replaced_name(display, printed, erp_date, version - 1) if version > 1 else None
     res = drivemod.file_signed_pdf(dv, root_id, folder, signed, name, tail,
                                    archive_folder=(acfg.get("archive_folder") or "Archive"),

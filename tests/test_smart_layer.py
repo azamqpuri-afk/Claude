@@ -2650,6 +2650,40 @@ def test_v0250_approvals_stamp_pdf_end_to_end():
     assert '"snapshot_hash":"abc123def456"' in place["qr_text"] and '"version":1' in place["qr_text"]
 
 
+def test_v0256_stamp_caption_text():
+    # 0.25.6: the stamp draws a caption under the signature/QR — "<signer>  |  <dd/mm/yyyy hh:mm AM/PM>" and
+    # "Ref: <tail>" — inside the box (the box never grows), font auto-shrinks, short box collapses to one line.
+    from io import BytesIO
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+    from pypdf import PdfReader
+    from smart_layer.approvals import sign as sg
+
+    # line builder: two lines normally, one compact line for a short box, missing parts dropped
+    assert sg._stamp_text_lines("Azam Puri", "21/12/2026 02:27 PM", "PRD-20261220", one_line=False) == \
+        ["Azam Puri  |  21/12/2026 02:27 PM", "Ref: PRD-20261220"]
+    one = sg._stamp_text_lines("Azam Puri", "21/12/2026 02:27 PM", "PRD-20261220", one_line=True)
+    assert len(one) == 1 and "Azam Puri" in one[0] and "Ref: PRD-20261220" in one[0]
+    assert sg._stamp_text_lines("", "", "", one_line=False) == []
+
+    # end-to-end on a BLANK page (so every extracted glyph is the caption), with a tight 170x44 box like Fabric Stock
+    b = BytesIO(); c = canvas.Canvas(b, pagesize=(612, 792)); c.showPage(); c.save(); blank = b.getvalue()
+    sb = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
+    payload = sg.build_qr_payload("DAILY_PRD", "2026-12-20", "2026-12-20", 1, "hashhashhash")
+    bx, by, bw, bh = 220.0, 380.0, 170.0, 44.0
+    stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": bx, "y": by, "box_w": bw, "box_h": bh}
+    signed, place = sg.stamp_pdf(blank, sig, payload, stamp, positions=[],
+                                 signer="Azam Puri", approved_at="20/12/2026 09:15 AM", ref="PRD-20261220")
+    txt = "".join(p.extract_text() or "" for p in PdfReader(BytesIO(signed)).pages)
+    assert "Ref: PRD-20261220" in txt and "20/12/2026" in txt and "Azam Puri" in txt
+    assert place["w"] == round(bw, 1) and place["h"] == round(bh, 1)        # the box itself is unchanged
+    # every caption glyph sits inside the box (nothing spills outside it)
+    glyphs = sg.page_text_positions(signed, 0)
+    assert glyphs, "caption text should be extractable"
+    for _ch, l, bot, r, t in glyphs:
+        assert l >= bx - 1 and r <= bx + bw + 1 and bot >= by - 1 and t <= by + bh + 1
+
+
 class _FakeDrive:
     # an in-memory stand-in for approvals.drive.Drive: files keyed by id, each {name, parent, folder}
     def __init__(self):
