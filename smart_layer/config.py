@@ -122,7 +122,10 @@ DEFAULTS = {
              "closed_requires": ["store", "payroll"]},   # a month is "closed" (month-end entries posted) when these buckets are all > 0
     "monitor": {                                  # loom-monitor (scoreboard) efficiency
         "exclude_looms": [],                      # loom numbers to leave out of shed/mill scoreboard eff (idle/retired looms)
-        "auto_exclude_idle": True},               # also drop looms with 0 production AND stopped the whole shift from the LIVE tile
+        "auto_exclude_idle": True,                # also drop looms with 0 production AND stopped the whole shift from the LIVE tile
+        "long_stop_minutes": 120,                 # 0.25.6 item 6: push a loom stopped at least this long (a still-open
+                                                  # stop counts to 'now'); 0 turns the alert off. Needs loom_stops data.
+        "long_stop_lookback_days": 2},            # only consider stops within this many days, so old data is not re-alerted
     "approvals": {                                # 0.25 Approvals: sign ERP gate-pass / doc PDFs and file them on the owner's Drive
         "enabled": False,                         # OFF until a mill turns it on
         "start_date": "",                         # go-live date: docs on/after this are the live queue

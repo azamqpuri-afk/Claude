@@ -141,6 +141,73 @@ def notify_changes(cfg, con):
     return sent
 
 
+def _stop_dt(v):
+    """Parse a loom_stops timestamp ('YYYY-MM-DD HH:MM:SS') to a datetime, or None."""
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v)[:19].replace("T", " "))
+    except (ValueError, TypeError):
+        return None
+
+
+def long_stops(cfg, con, now=None):
+    """0.25.6 item 6: push each loom stop that has lasted at least [monitor].long_stop_minutes (default 120). A stop
+    with no restart yet counts from its start to `now`, so a loom down right now raises the alarm. Deduped per
+    (loom, stop_time); quiet-hours aware; the first run seeds the dedupe set so an existing backlog is not sent at once.
+    Needs loom_stops data (optional) and is off when long_stop_minutes is 0."""
+    if _quiet(cfg):
+        return 0
+    mins = float(cfg["monitor"].get("long_stop_minutes", 120) or 0)
+    if mins <= 0:
+        return 0
+    try:
+        if not con.execute("SELECT 1 FROM loom_stops LIMIT 1").fetchone():
+            return 0
+    except Exception:
+        return 0
+    now = now or datetime.now()
+    look = int(cfg["monitor"].get("long_stop_lookback_days", 2) or 2)
+    since = (now - timedelta(days=look)).date().isoformat()
+    rows = con.execute("""SELECT loom_code, stop_time, restart_time FROM loom_stops
+                          WHERE stop_time IS NOT NULL AND COALESCE(stop_date, '') >= ? ORDER BY stop_time""",
+                       (since,)).fetchall()
+    first_run = store.get_state(con, "long_stops_seeded", None) is None
+    done = set(store.get_state(con, "long_stops_pushed", []) or [])
+    names = {}                                            # key by code AND by loom number, so 'L9' and '9' both resolve
+    for code, nm in con.execute("SELECT loom_code, loom_name FROM looms"):
+        names[str(code)] = nm
+        if _lnum(code) is not None:
+            names.setdefault(str(_lnum(code)), nm)
+    sent, seen = 0, set()
+    for loom, st, rt in rows:
+        sdt = _stop_dt(st)
+        if sdt is None:
+            continue
+        edt = _stop_dt(rt) if rt else now
+        if edt is None or edt < sdt:
+            continue
+        dur = (edt - sdt).total_seconds() / 60.0
+        if dur < mins:
+            continue
+        key = f"{loom}|{str(st)[:19]}"
+        seen.add(key)
+        # on the first run skip COMPLETED historical stops (seed only) but still alert a loom that is DOWN RIGHT NOW
+        if (first_run and rt) or key in done:
+            continue
+        hh, mm = int(dur // 60), int(dur % 60)
+        nm = names.get(str(loom)) or (names.get(str(_lnum(loom))) if _lnum(loom) is not None else None) or f"loom {loom}"
+        still = " · still stopped" if not rt else ""
+        outbox.queue(con, f"longstop-{key}", f"⏸️ {nm} stopped {hh}h {mm:02d}m{still}",
+                     f"{nm} stopped at {dmy_time(sdt)} — down {hh}h {mm:02d}m{still}.", priority="high", tags="warning")
+        sent += 1
+    store.set_state(con, "long_stops_pushed", sorted(done | seen)[-5000:])
+    store.set_state(con, "long_stops_seeded", True)
+    if sent:
+        outbox.flush(con, cfg)
+    return sent
+
+
 def _production_line(con, d, cfg=None):
     """'ERP production <date>: <m> m, eff X% | scoreboard eff Y% · <m> m · RPM Z' for one date. The shed scoreboard
     efficiency leaves out [monitor] exclude_looms, matching the Overview tile and the Weaving tab."""

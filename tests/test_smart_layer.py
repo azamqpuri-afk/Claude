@@ -1298,6 +1298,41 @@ def test_v0256_change_password(tmp_path):
     assert not app.change_password("owner", "newpass1", "yyyyyy")[0]
 
 
+def test_v0256_long_stop_push():
+    # 0.25.6 item 6: push a loom stopped at least [monitor].long_stop_minutes. A still-open stop counts to 'now' and
+    # alerts even on the first run; completed historical stops are seeded on the first run (no backlog blast) and a new
+    # one pushes on the next run; a short stop never pushes; each stop pushes once.
+    from datetime import datetime as _dtm
+    import smart_layer.pushes as P
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
+                    [("L7", "LOOM-7"), ("L9", "LOOM-9"), ("L11", "LOOM-11")])
+    con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
+                    [("2026-12-20", "7", "2026-12-20 08:00:00", "2026-12-20 11:00:00"),    # 3h completed
+                     ("2026-12-20", "9", "2026-12-20 09:30:00", None),                     # still open -> 2h30 at 12:00
+                     ("2026-12-20", "11", "2026-12-20 10:30:00", "2026-12-20 11:15:00")])  # 45m -> never
+    con.commit()
+    cfg = {"notify": {}, "monitor": {"long_stop_minutes": 120, "long_stop_lookback_days": 2}}
+    sent = []
+    orig = P.notify.send
+    P.notify.send = lambda cfg, title, body, **k: sent.append((title, body, k))
+    try:
+        now = _dtm(2026, 12, 20, 12, 0, 0)
+        n = P.long_stops(cfg, con, now=now)                 # first run: still-open loom 9 pushes, completed loom 7 seeded
+        assert n == 1 and any("LOOM-9" in t for t, _b, _k in sent) and not any("LOOM-7" in t for t, _b, _k in sent)
+        assert not any("LOOM-11" in t for t, _b, _k in sent)       # the 45-minute stop never alerts
+        assert P.long_stops(cfg, con, now=now) == 0          # nothing new -> no repeat
+        # a NEW completed 2h+ stop on the next run pushes once
+        con.execute("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES "
+                    "('2026-12-20','7','2026-12-20 13:00:00','2026-12-20 15:30:00')")
+        con.commit()
+        assert P.long_stops(cfg, con, now=_dtm(2026, 12, 20, 16, 0, 0)) == 1
+        # off when the threshold is 0
+        assert P.long_stops({"notify": {}, "monitor": {"long_stop_minutes": 0}}, con, now=now) == 0
+    finally:
+        P.notify.send = orig
+
+
 def test_urgent_alerts_are_a_subset_and_pushed_once(env):
     cfg, con = env
     store.set_state(con, "audit_pushed", [])
