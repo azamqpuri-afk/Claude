@@ -435,6 +435,19 @@ def _photo_cuts(readings, window, sides_cfg):
                 if r["cut_date"] != md:
                     r["cut_date"] = md
                     r.setdefault("pinfo", set()).add("date_from_photo")
+        # the LAST-CUT date, too, is one cut's single value: the immediately-preceding cut. Across the photo's forms
+        # take the LATEST last-cut on or before this cut's date (the most recent prior cut), so one side's mis-read -
+        # e.g. 12/12 read for 21/12, a digit swap that is implausibly far back - does not break the cut chain.
+        cd = _d(grp[0]["cut_date"])
+        lcs = {r["last_cut_date"]: r.get("last_cut_time") for r in grp if r.get("last_cut_date")}
+        if len(lcs) > 1:
+            before = [d for d in lcs if _d(d) is not None and (cd is None or _d(d) <= cd)]
+            mlc = max(before) if before else max(lcs)
+            mlt = lcs[mlc]
+            for r in grp:
+                if r.get("last_cut_date") != mlc:
+                    r["last_cut_date"], r["last_cut_time"] = mlc, mlt
+                    r.setdefault("pinfo", set()).add("date_from_photo")
         labels = [r["side"] for r in grp if r["side"]]
         if len(labels) != len(set(labels)) and expected:      # a side collision -> relabel to the distinct sides
             for i, r in enumerate(sorted(grp, key=lambda x: (x.get("id") or 0))):
@@ -748,10 +761,14 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             lc = _d(rs[ri].get("last_cut_date"))
             if lc is None:
                 continue
-            k = next((ei for ei in erp_order if _d(erp_list[ei]["date"]) is not None
-                      and 0 <= (_d(erp_list[ei]["date"]) - lc).days <= 1), None)
-            if k is None:
+            # the chain anchor k is the LAST ERP sub-roll dated on the last-cut date (or the day after, ERP keyed the
+            # morning after) - when a day holds two cuts, the last-cut refers to the LATER sub-roll, so this form
+            # belongs to the one after THAT. If k is the latest ERP roll of all, there is no k+1 yet -> leave unpaired.
+            ks = [ei for ei in erp_order if _d(erp_list[ei]["date"]) is not None
+                  and 0 <= (_d(erp_list[ei]["date"]) - lc).days <= 1]
+            if not ks:
                 continue
+            k = ks[-1]
             nxt = next((erp_order[p] for p in range(pos[k] + 1, len(erp_order)) if erp_order[p] not in used_erp), None)
             if nxt is None:
                 continue

@@ -4740,6 +4740,45 @@ def test_v0256_loom35_two_cuts_one_erp():
     assert round(r21rows[0]["folding_m"]) == 255 and round(r21rows[1]["folding_m"]) == 521
 
 
+def test_v0256_cut_with_no_later_erp_waits():
+    # 0.25.6 item 17, live loom 35: a NEW 22/12 cut whose last-cut (21/12) is the latest ERP sub-roll's own cut belongs
+    # to the roll AFTER that one - which does not exist yet, so it stays unpaired ("waiting for ERP"), NOT pulled onto
+    # the 21/12 384 sub-roll. Two of its three same-photo forms mis-read the last-cut date as 12/12; the majority (21/12)
+    # is used for the chain.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L35', 'LOOM-35')")
+    for d, sh, m, sr in [("2026-12-17", "A", 165, 7), ("2026-12-17", "B", 202, 8),
+                         ("2026-12-21", "A", 165, 15), ("2026-12-21", "B", 78, 16),
+                         ("2026-12-21", "A", 217, 17), ("2026-12-21", "B", 167, 18)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "35", sh, m, 1, "Q", sr, "2578"))
+    def rd(fid, cd, ct, side, lcd, lct, m, ph):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,1)",
+                    (fid, ph, "35", cd, ct, side, "Q", lcd, lct, m, json.dumps([{"length": str(m)}])))
+    # the 17/12 cut (ERP 367), the formless-matched 19/12 cut (-> 243 sub-roll), the real 21/12 cut (-> 384), then 22/12
+    rd(207, "2026-12-17", "9:05 AM", "R.S", "2026-12-15", "2:40 PM", 121.25, "cb08")
+    rd(205, "2026-12-17", "9:15 AM", "P.S", "2026-12-15", "2:40 PM", 123, "cb08")
+    rd(206, "2026-12-17", "9:15 AM", "TK", "2026-12-15", "2:40 PM", 123, "cb08")
+    rd(342, "2026-12-18", "11:05 AM", "P.S", "2026-12-17", "9:15 AM", 84.5, "5eb2")
+    rd(343, "2026-12-19", "11:05 AM", "P.S", None, None, 87.25, "5eb2")
+    rd(344, "2026-12-19", "11:05 AM", "P.S", "2026-12-17", "9:15 AM", 83.0, "5eb2")
+    rd(350, "2026-12-21", None, "R.S", "2026-12-19", "11:05 AM", 128, "1537")
+    rd(348, "2026-12-21", "12:20 PM", "P.S", None, None, 257.75, "1537")
+    rd(349, "2026-12-21", "12:20 PM", "TK", None, None, 134.812, "1537")
+    rd(396, "2026-12-22", "9:10 AM", "P.S", "2026-12-21", "12:20 PM", 239.5, "c4ef")
+    rd(397, "2026-12-22", "9:10 AM", "TK", "2026-12-12", "12:20 PM", 35.75, "c4ef")    # last-cut mis-read 12/12
+    rd(398, "2026-12-22", "9:10 AM", "R.S", "2026-12-12", "12:20 PM", 35.0, "c4ef")    # last-cut mis-read 12/12
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[35])
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, cfg, date(2026, 12, 22))}
+    r22 = rs["2026-12-22"]
+    assert r22["erp_total_m"] is None                     # no ERP sub-roll after the 21/12 cut yet -> unpaired
+    assert "no_erp" not in (r22.get("flags") or [])       # fresh (same day) -> waiting, not a problem
+    assert r22["last_cut_date"] == "2026-12-21"           # majority last-cut date, not the mis-read 12/12
+
+
 def test_v0256_cut_chain_pairing():
     # 0.25.6 item 17: pair by the CUT CHAIN, not the nearest date. Live loom 3: ERP 17/12 (265) is the 16/12 cut, which
     # has no form; ERP 19/12 (177) is the 18/12 form (its '475' is a mis-read 175). The 18/12 form's LAST CUT is 16/12,
