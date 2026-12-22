@@ -191,6 +191,43 @@ class App:
         with self.lock:
             self._auth_sessions.pop(token, None)
 
+    def change_password(self, user, current, new, keep_token=None):
+        """0.25.6 item 18: change the signed-in user's OWN dashboard password. Verifies the current password, rewrites
+        config.toml with a new salted hash (same role), reloads the in-memory logins and ends the user's OTHER login
+        sessions (keep_token stays). Only works in per-login mode. Returns (ok, message)."""
+        if not self.logins:
+            return False, "This dashboard uses a single shared password set in config.toml; ask the owner to add per-user logins first."
+        key = str(user or "").lower()
+        entry = self.logins.get(key)
+        if not entry or not weblogin.verify_password(current, entry["hash"]):
+            return False, "The current password is not correct."
+        new = str(new or "")
+        if len(new) < 6:
+            return False, "The new password must be at least 6 characters."
+        if weblogin.verify_password(new, entry["hash"]):
+            return False, "The new password must be different from the current one."
+        path = self.cfg.source_path if getattr(self.cfg, "source_path", None) else (self.cfg.base_dir / "config.toml")
+        if not path or not path.exists():
+            return False, "The configuration file could not be found on the server."
+        from ..config import read_text_any
+        new_hash = weblogin.hash_password(new)
+        try:
+            text = read_text_any(path)
+            new_text = weblogin.set_login_text(text, entry["user"], entry["role"], new_hash)
+        except (ValueError, OSError) as e:
+            return False, f"Could not prepare the new password: {e}"
+        try:
+            path.with_suffix(path.suffix + ".bak").write_text(text, encoding="utf-8")   # keep the old config as .bak
+            path.write_text(new_text, encoding="utf-8")
+        except OSError as e:
+            return False, f"Could not write the configuration file: {e}"
+        with self.lock:
+            self.logins[key] = {"user": entry["user"], "role": entry["role"], "hash": new_hash}
+            for tok in [t for t, s in self._auth_sessions.items()
+                        if str(s.get("user", "")).lower() == key and t != keep_token]:
+                self._auth_sessions.pop(tok, None)            # sign the user out everywhere else
+        return True, "Your password has been changed."
+
     # ---- 0.25 Approvals ------------------------------------------------------------------------
     def _mapping(self):
         if self._amap is None:
@@ -2207,6 +2244,26 @@ def handler(app):
             role = self._role()
             if role is None:
                 return self._deny_or_login(self.path.partition("?")[0])
+            if self.path.partition("?")[0] == "/api/change-password":   # 0.25.6 item 18: change your OWN password
+                ip = self.client_address[0] if self.client_address else "?"
+                if app.login_blocked(ip):
+                    return self._send(429, {"error": "Too many attempts — please wait a minute and try again."})
+                user = self._current_user()
+                try:
+                    n = min(int(self.headers.get("Content-Length", 0)), 4000)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                except (ValueError, OSError):
+                    body = {}
+                new, confirm = str(body.get("new", "")), str(body.get("confirm", ""))
+                if new != confirm:
+                    return self._send(400, {"error": "The new password and its confirmation do not match."})
+                ok, msg = app.change_password(user, str(body.get("current", "")), new,
+                                              keep_token=self._cookie("sl_session"))
+                if not ok:
+                    if msg.startswith("The current password"):    # a wrong current password is the brute-force vector
+                        app.record_login_fail(ip, user)
+                    return self._send(400, {"error": msg})
+                return self._send(200, {"ok": True, "message": msg})
             _STOCK_WRITE = ("/api/stock-count/create", "/api/stock-count/save", "/api/stock-count/submit")
             _APPR_SENDER = ("/api/approvals/send", "/api/approvals/comment")   # 0.25: sender (accountant/production) posts
             _APPR_OWNER = ("/api/approvals/approve", "/api/approvals/undo", "/api/approvals/withdraw",

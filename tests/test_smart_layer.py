@@ -1268,6 +1268,36 @@ def test_v0254_weblogin_unit():
         pass
 
 
+def test_v0256_change_password(tmp_path):
+    # 0.25.6 item 18: a login changes its OWN password - current verified server-side, min 6 and != old, the new hash
+    # written to config.toml (role kept), other sessions of that user ended (this one kept), another user untouched.
+    from smart_layer import weblogin
+    cfgtext = ('[company]\nname="T"\n[erp]\ndriver="sqlite"\npath="d.db"\nmapping="m.toml"\n[store]\npath="s.db"\n'
+               f'[logins.owner]\nrole="full"\npassword="{weblogin.hash_password("owner-pw")}"\n'
+               f'[logins.acc]\nrole="accountant"\npassword="{weblogin.hash_password("acct-pw")}"\n')
+    p = tmp_path / "config.toml"
+    p.write_text(cfgtext, encoding="utf-8")
+    app = web_server.App(config.load(p))
+    t1, t2, ta = app.new_session("owner", "full"), app.new_session("owner", "full"), app.new_session("acc", "accountant")
+    assert not app.change_password("owner", "wrong", "newpass1", keep_token=t1)[0]        # wrong current
+    assert not app.change_password("owner", "owner-pw", "short", keep_token=t1)[0]        # < 6 chars
+    assert not app.change_password("owner", "owner-pw", "owner-pw", keep_token=t1)[0]     # same as old
+    ok, _ = app.change_password("owner", "owner-pw", "newpass1", keep_token=t1)
+    assert ok
+    logins = weblogin.load_logins(config.load(p))                                         # config.toml was rewritten
+    assert weblogin.verify_password("newpass1", logins["owner"]["hash"])
+    assert not weblogin.verify_password("owner-pw", logins["owner"]["hash"])
+    assert logins["owner"]["role"] == "full"                                              # role preserved
+    assert weblogin.verify_password("acct-pw", logins["acc"]["hash"])                     # the other user is untouched
+    assert app.session_identity(t1) is not None and app.session_identity(t2) is None      # this session kept, others ended
+    assert app.session_identity(ta) is not None                                           # another user's session untouched
+    assert weblogin.resolve(app.logins, "owner", "newpass1") == "full"                    # the running app uses the new pw
+    assert weblogin.resolve(app.logins, "owner", "owner-pw") is None
+    # shared-password mode (no [logins]) has no per-user password to change
+    app.logins = {}
+    assert not app.change_password("owner", "newpass1", "yyyyyy")[0]
+
+
 def test_urgent_alerts_are_a_subset_and_pushed_once(env):
     cfg, con = env
     store.set_state(con, "audit_pushed", [])

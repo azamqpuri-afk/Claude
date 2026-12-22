@@ -521,6 +521,7 @@
     <button class="hbtn" id="licBtn" title="Licence">🔑</button>
     <button class="hbtn" id="themeBtn">🌙 <span>Dark</span></button>
     <span class="hbtn" id="whoami" style="display:none;cursor:default"></span>
+    <button class="hbtn" id="pwBtn" style="display:none" title="Change your password">🔒 Change password</button>
     <button class="hbtn" id="signoutBtn" style="display:none" title="Sign out">⎋ Sign out</button>
   </header>
   <div class="schemeMenu" id="styleMenu"><h4>Look &amp; feel</h4></div>
@@ -4572,6 +4573,35 @@ function apprAction(path, r, extra){
       return r;
     });
   };
+  function changePasswordDialog(){                            // 0.25.6 item 18: change your own password (phone-friendly)
+    var ov = document.createElement('div');
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+    var fld = 'width:100%;padding:10px;font-size:16px;box-sizing:border-box;margin-top:4px';
+    ov.innerHTML = '<div style="background:var(--card,#fff);border-radius:12px;max-width:380px;width:100%;padding:20px;box-shadow:0 10px 40px rgba(0,0,0,.3)">'
+      + '<h3 style="margin:0 0 12px">Change password</h3>'
+      + '<label>Current password<input id="pwCur" type="password" autocomplete="current-password" style="'+fld+'"></label>'
+      + '<label style="display:block;margin-top:10px">New password<input id="pwNew" type="password" autocomplete="new-password" style="'+fld+'"></label>'
+      + '<label style="display:block;margin-top:10px">Confirm new password<input id="pwCon" type="password" autocomplete="new-password" style="'+fld+'"></label>'
+      + '<p id="pwMsg" class="muted" style="margin:10px 0 0;min-height:1.2em">At least 6 characters, different from the current one.</p>'
+      + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn ghost" id="pwCancel">Cancel</button><button class="btn" id="pwSave">Save</button></div></div>';
+    document.body.appendChild(ov);
+    function close(){ ov.remove(); }
+    ov.addEventListener('click', function(e){ if (e.target === ov) close(); });
+    document.getElementById('pwCancel').onclick = close;
+    var msg = document.getElementById('pwMsg');
+    document.getElementById('pwCur').focus();
+    document.getElementById('pwSave').onclick = function(){
+      var cur = document.getElementById('pwCur').value, nw = document.getElementById('pwNew').value, cf = document.getElementById('pwCon').value;
+      if (nw.length < 6){ msg.textContent = 'The new password must be at least 6 characters.'; return; }
+      if (nw !== cf){ msg.textContent = 'The new password and its confirmation do not match.'; return; }
+      msg.textContent = 'Saving…';
+      fetch('api/change-password', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({current:cur, "new":nw, confirm:cf})})
+        .then(function(r){ return r.json().then(function(j){ return {ok:r.ok, j:j}; }); })
+        .then(function(x){ if (x.ok && x.j.ok){ msg.textContent = x.j.message || 'Password changed.'; setTimeout(close, 900); }
+                           else { msg.textContent = (x.j && x.j.error) || 'Could not change the password.'; } })
+        .catch(function(){ msg.textContent = 'Could not reach the server.'; });
+    };
+  }
   fetch('api/whoami').then(function(r){ return r.ok ? r.json() : null; }).then(function(w){
     w = w || {};
     var who = document.getElementById('whoami'), out = document.getElementById('signoutBtn');
@@ -4579,6 +4609,10 @@ function apprAction(path, r, extra){
                  floor:'Floor'}[w.role] || w.role || '';
     if (w.user && who){ who.textContent = '👤 ' + w.user + (label ? (' · ' + label) : ''); who.style.display = ''; }
     if (out){ out.style.display = ''; out.onclick = function(){ location.href = '/logout'; }; }
+    var pw = document.getElementById('pwBtn');               // 0.25.6 item 18: password logins can change their own password
+    if (pw && w.user && (w.role === 'full' || w.role === 'accountant' || w.role === 'reports' || w.role === 'production')){
+      pw.style.display = ''; pw.onclick = changePasswordDialog;
+    }
     APPR.role = w.role || 'full';
     var apprTab = document.getElementById('tab-approvals');
     if (w.role === 'accountant' || w.role === 'reports'){
