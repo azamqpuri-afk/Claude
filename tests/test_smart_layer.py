@@ -4587,6 +4587,35 @@ def test_v0254_smarter_sum_check():
     assert "form_sum" not in rs[7]["flags"] and "total_unread" in rs[7]["info"]
 
 
+def test_v0256_folding_redate_backfill():
+    # 0.25.6: the one-time --redate backfill re-applies the arrival-year rule to EXISTING readings from raw_json +
+    # captured_at. It is idempotent, skips owner-edited rows, and never clobbers a row whose raw_json has no cut date.
+    from smart_layer.folding import run as frun
+    con = store.open_store(":memory:")
+    cfg = _fold_cfg(valid_looms=[5])
+    con.execute("INSERT INTO folding_photos (hash, drive_id, filename, captured_at, status) VALUES "
+                "('h','d','o.jpg','2026-12-11T15:00:00Z','read')")
+    # an OLD reading stored with the wrong year 2020 (written "10-12-20"); raw_json keeps the written date
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, side, quality, pieces_json, "
+                "raw_json, ok, source) VALUES ('h',0,5,'2020-12-10','P.S','Q','[{\"length\":\"100\"}]',"
+                "'{\"loom_no\":\"5\",\"cut_date\":\"10-12-20\",\"pieces\":[{\"length\":\"100\"}]}',1,'ocr')")
+    # an owner-EDITED reading must be left alone even though its year is odd
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, side, quality, pieces_json, "
+                "raw_json, edited_by, ok, source) VALUES ('h',1,5,'2019-01-01','TK','Q','[]',"
+                "'{\"cut_date\":\"01-01-19\"}','owner',1,'manual')")
+    # a reading whose raw_json has no cut date must NOT be clobbered
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, side, quality, pieces_json, "
+                "raw_json, ok, source) VALUES ('h',2,5,'2026-12-11','R.S','Q','[]','{\"loom_no\":\"5\"}',1,'ocr')")
+    con.commit()
+
+    changed = frun.redate(con, cfg)
+    assert changed == 1                                    # only the first row changes
+    assert con.execute("SELECT cut_date FROM folding_readings WHERE form_ix=0").fetchone()[0] == "2026-12-10"
+    assert con.execute("SELECT cut_date FROM folding_readings WHERE form_ix=1").fetchone()[0] == "2019-01-01"  # edited: untouched
+    assert con.execute("SELECT cut_date FROM folding_readings WHERE form_ix=2").fetchone()[0] == "2026-12-11"  # no raw date: untouched
+    assert frun.redate(con, cfg) == 0                      # idempotent: nothing changes on a second run
+
+
 def test_v0256_cut_to_cut_scoreboard_window():
     # 0.25.6 item 15: scoreboard metres are counted from the previous cut to this cut, over RUNNING time only, not by
     # whole days. A stop reduces the running seconds; a NULL-restart (open) stop counts as 0; no cut time -> fallback.

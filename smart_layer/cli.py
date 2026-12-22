@@ -210,6 +210,10 @@ def cmd_folding(cfg, args):
         # smarter check re-classifies the existing rolls at once, without waiting for the next read tick.
         print("Reclassified rolls (no reads):", folding.refresh(con, cfg))
         return 0
+    if getattr(args, "redate", False):
+        # 0.25.6: re-apply the arrival-year date rule to existing readings (idempotent; skips owner-edited rows).
+        print("Re-dated folding readings (changed):", folding.run.redate(con, cfg))
+        return 0
     if getattr(args, "retry_failed", False):
         n = folding.run.retry_failed(con, getattr(args, "since", None))
         since = getattr(args, "since", None)
@@ -1044,6 +1048,8 @@ def main(argv=None):
     fo.add_argument("--since", help="with --retry-failed: only photos captured on or after this date (YYYY-MM-DD)")
     fo.add_argument("--reclassify", action="store_true", dest="reclassify",
                     help="re-run the checks over the existing readings and rebuild the rolls (no photo reads / no Gemini)")
+    fo.add_argument("--redate", action="store_true", dest="redate",
+                    help="re-apply the arrival-year date rule to existing readings (idempotent; skips owner-edited rows)")
     ga = sub.add_parser("gate")                           # 0.24 Gate: run the pipeline / seed demo
     ga.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo gate reads")
     mg = sub.add_parser("morning")

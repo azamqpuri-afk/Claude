@@ -162,6 +162,54 @@ def _num(v):
         return None
 
 
+def _state_get(con, key):
+    try:
+        row = con.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+
+
+def _state_set(con, key, value):
+    with con:
+        con.execute("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+                    (key, str(value), str(value)))
+
+
+def redate(con, cfg):
+    """0.25.6 item 9 backfill: re-apply the arrival-year date rule to EXISTING folding readings, re-deriving each from
+    its raw_json (the written cut / last-cut dates) + the photo's arrival date. Idempotent (only writes a row that
+    actually changes) and SAFE (skips owner-edited rows, and any row whose raw_json has no readable written cut date,
+    so a truncated/garbled raw never clobbers a good reading). Rebuilds the rolls when anything changed. Returns the
+    number of rows changed."""
+    g = cfg["folding"]
+    before_days = int(g.get("date_before_days", 10) or 10)
+    after_days = int(g.get("date_after_days", 3) or 3)
+    rows = con.execute("SELECT id, photo_hash, cut_date, last_cut_date, COALESCE(date_bad, 0), raw_json "
+                       "FROM folding_readings WHERE edited_by IS NULL").fetchall()
+    arrivals, changed = {}, 0
+    for rid, ph, cur_cut, cur_last, cur_bad, raw in rows:
+        try:
+            f = json.loads(raw or "{}")
+        except (ValueError, TypeError):
+            continue                                       # unparseable (e.g. truncated) raw - never clobber
+        if not isinstance(f, dict) or not f.get("cut_date"):
+            continue                                       # no written cut date to re-derive from - leave the row
+        if ph not in arrivals:
+            arrivals[ph] = _arrival_date(con, ph)
+        cut_iso, last_iso, date_bad = _resolve_form_dates(f.get("cut_date"), f.get("last_cut_date"),
+                                                          arrivals[ph], before_days, after_days)
+        if (cut_iso or None) == (cur_cut or None) and (last_iso or None) == (cur_last or None) and date_bad == cur_bad:
+            continue
+        with con:
+            con.execute("UPDATE folding_readings SET cut_date = ?, last_cut_date = ?, date_bad = ? WHERE id = ?",
+                        (cut_iso, last_iso, date_bad, rid))
+        changed += 1
+    if changed:
+        engine.refresh(con, cfg)                           # corrected dates -> re-assemble the rolls
+    return changed
+
+
 def rename_photos(con, cfg, rename_fn=None, limit=50):
     """Give each read photo a tidy in-place name 'L05 - 14-12-2026 - 0915.jpg' (from a representative reading: loom +
     resolved cut date + cut time), via the owner's OAuth. Only renames when the current name differs, so it is
@@ -197,6 +245,12 @@ def run(con, cfg, as_of=None, max_reads=None):
     g = cfg["folding"]
     if not engine.enabled(cfg):
         return {"skipped": "folding disabled"}
+    if not _state_get(con, "redate_done"):                 # 0.25.6: one-time backfill of the date rule onto old reads
+        try:
+            redate(con, cfg)
+        except Exception:
+            pass
+        _state_set(con, "redate_done", "1")
     base = int(g.get("fraction_base", 16) or 16)
     key, done = _reads_today(con)
     cap = int(g.get("daily_read_limit", 0) or 0)
