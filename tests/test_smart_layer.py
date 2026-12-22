@@ -2859,6 +2859,21 @@ def test_v0254_prestart_doc_marked_final_stays_on_board():
         assert no not in {r["erp_no"] for r in gp["backfill"]}              # and gone from the sender backlog
 
 
+def test_v0256_date_keyed_printed_no_and_title():
+    # 0.25.6: a date-keyed doc type (erp_no IS the date) has no printed number, so _printed_no must not pull the month
+    # out of the middle segment; and card_title shows the date dd/mm/yyyy, not ISO. Signed name likewise drops the
+    # bogus middle segment.
+    from smart_layer.approvals import flow, drive
+    assert flow._printed_no("2026-12-20") == ""
+    assert flow._printed_no("IGP_YARN-626-20261212") == "626"
+    assert flow._printed_no("260262") == "260262"
+    t = flow.card_title({}, "DAILY_PRD", {"erp_no": "2026-12-20", "erp_date": "2026-12-20",
+                                          "name": "Daily Production", "summary": "Daily production"})
+    assert "20/12/2026" in t and " - 12 - " not in t and "2026-12-20" not in t
+    name, _tail = drive.signed_name("Daily Production", "", "2026-12-20", "PRD-20261220")
+    assert "20-12-2026" in name and " - 12 - " not in name
+
+
 def test_v0254_comment_thread_roles_and_sendback_kind():
     # 0.25.4: a permanent comment thread; a sender may comment only on its own doc types; send-back carries a kind.
     from smart_layer.approvals import engine as ap, flow

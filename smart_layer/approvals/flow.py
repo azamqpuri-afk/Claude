@@ -6,7 +6,18 @@ signed PDF to the owner's Drive, then record the snapshot hash + Drive reference
 sync, recheck() re-hashes the live ERP fields and flips an approved doc to 'changed' if the ERP was edited after
 signing. Every outward effect (ERP fetch, stamp, Drive) is injectable, so the whole path is unit-tested offline."""
 
+import re
+
 from . import engine, reports, sign, drive as drivemod
+
+_DATE_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}$")             # an erp_no that is itself a date (date-keyed doc types)
+
+
+def _dmy(iso):
+    """A YYYY-MM-DD date shown dd/mm/yyyy (owner date rule); anything else is returned unchanged."""
+    s = str(iso or "")[:10]
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", s)
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}" if m else str(iso or "")
 
 
 class ApprovalError(Exception):
@@ -236,15 +247,20 @@ def card_title(dc, doc_type, row):
     if no:
         parts.append(no)
     if row.get("erp_date"):
-        parts.append(str(row["erp_date"])[:10])
+        parts.append(_dmy(row["erp_date"]))               # dd/mm/yyyy (owner date rule), not ISO, inside the title
     if row.get("summary"):
         parts.append(str(row["summary"]))
     return " - ".join(parts)
 
 
 def _printed_no(erp_no):
-    """Pull the human document number out of an erp_no like 'IGP_YARN-626-20261212' -> '626' (middle segment)."""
-    bits = str(erp_no or "").split("-")
+    """Pull the human document number out of an erp_no like 'IGP_YARN-626-20261212' -> '626' (middle segment). For a
+    DATE-KEYED doc type the erp_no IS a date (2026-12-20); it has no printed number, so return '' rather than wrongly
+    picking the month out of the middle segment."""
+    s = str(erp_no or "")
+    if _DATE_KEY.match(s):
+        return ""
+    bits = s.split("-")
     return bits[1] if len(bits) >= 3 else (bits[0] if bits else "")
 
 
