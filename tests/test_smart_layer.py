@@ -5110,6 +5110,31 @@ def test_v0256_erp_above_scoreboard_demotes_form_flags():
     assert "scoreboard_low" in r2["flags"] and r2["verdict"] == "needs_you"
 
 
+def test_v0256_mixed_up_form_moved_to_other_loom():
+    # 0.25.6 item 17e: a form whose loom number was mis-written is an orphan on the loom it claims. When another loom
+    # has an UNPAIRED ERP roll within the window whose total matches the form (within mixed_up_tol_pct), the form is
+    # moved there (info 'moved from another loom — check'); a form that matches nothing is flagged 'unmatched'.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [("L9", "LOOM-9"), ("L35", "LOOM-35")])
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) VALUES (?,?,?,?,?,?,?,?)",
+                    [("2026-12-14", "9", "A", 200, 1, "Q", 0, "B"),       # loom 9's 14/12 roll has no form of its own
+                     ("2026-12-14", "35", "A", 400, 1, "Q", 1, "B")])     # loom 35's own roll (matched by its real form)
+    def rd(fid, loom, cd, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,'9:00 AM','SINGLE SIDE','Q',?,?,1)",
+                    (fid, "p%d" % fid, str(loom), cd, m, json.dumps([{"length": str(m)}])))
+    rd(1, 35, "2026-12-14", 400)                              # loom 35's real form -> its own 400 roll
+    rd(2, 35, "2026-12-14", 198)                              # mis-written as loom 35; really loom 9's 200 roll (−1%)
+    rd(3, 35, "2026-12-16", 777)                              # later, matches no ERP roll anywhere -> unmatched
+    con.commit()
+    rolls_out = rolls.assemble(con, _fold_cfg(valid_looms=[9, 35]), date(2026, 12, 16))
+    moved = [r for r in rolls_out if "moved_loom" in (r.get("info") or [])]
+    assert len(moved) == 1 and moved[0]["loom"] == 9 and moved[0]["moved_from_loom"] == 35
+    assert moved[0]["erp_total_m"] == 200.0 and moved[0]["erp_date"] == "2026-12-14"
+    assert any("unmatched_form" in (r.get("info") or []) for r in rolls_out)   # the 777 form matches nothing
+
+
 def test_v0256_cut_chain_pairing():
     # 0.25.6 item 17: pair by the CUT CHAIN, not the nearest date. Live loom 3: ERP 17/12 (265) is the 16/12 cut, which
     # has no form; ERP 19/12 (177) is the 18/12 form (its '475' is a mis-read 175). The 18/12 form's LAST CUT is 16/12,
@@ -5179,11 +5204,22 @@ def test_v0256_missing_form_chase():
     cfg = _fold_cfg(valid_looms=[7], start_date="2026-12-01")
     chase = verify.missing_form_chase(con, cfg, now=date(2026, 12, 20))
     assert [c["erp_date"] for c in chase] == ["2026-12-12"]        # 10/12 has a form; 12/12 does not
-    assert chase[0]["erp_m"] == 150.0 and chase[0]["days"] == 8
+    assert chase[0]["erp_m"] == 150.0 and chase[0]["days"] == 8 and chase[0]["kind"] == "no_form"
     # the 12/12 roll is not chased until it is more than 24h old
     assert verify.missing_form_chase(con, cfg, now=date(2026, 12, 12)) == []
     # folding off -> no chase
     assert verify.missing_form_chase(con, _fold_cfg(valid_looms=[7], enabled=False), now=date(2026, 12, 20)) == []
+    # (a) a roll whose form came in SHORT A SIDE is chased too, listing the absent sides
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L8', 'LOOM-8')")
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                "VALUES ('2026-12-14','8','A',300,3,'Q',0,'b2')")   # a 3-panel loom -> expects P.S, TK, R.S
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                "forms_total_m, pieces_json, ok) VALUES ('p8',0,'8','2026-12-14','9:00 AM','P.S','Q',100,?,1)",
+                (json.dumps([{"length": "100"}]),))
+    con.commit()
+    cfg2 = _fold_cfg(valid_looms=[7, 8], start_date="2026-12-01")
+    ch = {c["loom_no"]: c for c in verify.missing_form_chase(con, cfg2, now=date(2026, 12, 20))}
+    assert ch[8]["kind"] == "missing_side" and ch[8]["missing_sides"] == ["R.S", "TK"]
 
 
 def test_v0256_morning_line_shows_chase():

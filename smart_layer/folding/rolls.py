@@ -606,7 +606,59 @@ def assemble(con, cfg, as_of=None):
     # per-loom cross-roll work: previous cut, pairing to ERP, scoreboard window, median, the remaining checks.
     rolls.sort(key=lambda x: (x["loom"], x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
     rolls = _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg)
+    _match_mixed_up(rolls, erp, _f(g, "mixed_up_tol_pct", 3.0), int(g.get("pair_days_before", 1) or 1),
+                    int(g.get("pair_days_after", 2) or 2))
     return rolls
+
+
+def _match_mixed_up(rolls, erp, tol_pct, before, after):
+    """Item 17(e): a form whose loom number was mis-written lands as an orphan (no ERP roll on the loom it claims).
+    Match such an orphan to ANOTHER loom's UNPAIRED ERP roll within +/-before/after days whose total is within tol_pct
+    of the form - the form almost certainly belongs there. The orphan is moved to that loom and roll (info
+    'moved from loom X — check'); orphans that match nothing are left with info 'unmatched_form' for the review list.
+    Only annotates (no re-windowing) - the metres match is the evidence and the owner confirms."""
+    paired = set()                                            # (loom, date, sr) ERP rolls already taken by a form
+    orphans = []
+    for r in rolls:
+        if r.get("erp_date") is not None and r.get("erp_total_m") is not None:
+            paired.add((r["loom"], str(r["erp_date"])[:10], r.get("erp_sr") or 0))
+        elif r.get("forms_total_m"):                          # a form roll with no ERP of its own
+            orphans.append(r)
+    if not orphans:
+        return
+    free = []                                                 # unpaired ERP rolls across all looms
+    for loom, erps in erp.items():
+        for e in erps:
+            if (loom, str(e["date"])[:10], e.get("sr") or 0) not in paired:
+                free.append((loom, e))
+    for r in sorted(orphans, key=lambda x: -(x["forms_total_m"] or 0)):
+        rd, ft = _d(r["cut_date"]), r["forms_total_m"] or 0
+        best = None
+        for loom, e in free:
+            if loom == r["loom"]:                             # a mixed-up form belongs to a DIFFERENT loom
+                continue
+            ed, et = _d(e["date"]), e.get("total") or 0
+            if rd is None or ed is None or not et:
+                continue
+            dd = (ed - rd).days
+            if dd < -before or dd > after:
+                continue
+            gap = abs(ft - et)
+            if gap <= tol_pct / 100.0 * et and (best is None or gap < best[0]):
+                best = (gap, loom, e)
+        if best is None:
+            if "unmatched_form" not in r.setdefault("info", []):
+                r["info"].append("unmatched_form")
+            continue
+        _gap, loom, e = best
+        r["moved_from_loom"] = r["loom"]                      # remember the mis-written loom
+        r["loom"], r["erp_total_m"], r["erp_date"], r["erp_sr"] = loom, round(e["total"], 1), e["date"], e.get("sr") or 0
+        r["flags"] = [f for f in (r.get("flags") or []) if f != "no_erp"]
+        if "moved_loom" not in r.setdefault("info", []):
+            r["info"].append("moved_loom")
+        r["status"] = "accepted"
+        paired.add((loom, str(e["date"])[:10], e.get("sr") or 0))
+        free = [(lm, ee) for lm, ee in free if ee is not e]
 
 
 def _merge_partials(rolls, erp, erp_tol, sides_cfg, span=2):

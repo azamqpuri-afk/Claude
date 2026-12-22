@@ -1904,10 +1904,12 @@ async function loadFolding(){
   var chase=sum.chase||[];                     // 0.25.6: ERP rolls still waiting for a folding form (>24h)
   var chaseHtml="";
   if(chase.length){
-    var crows=chase.map(function(r){return '<tr><td>'+esc(r.loom)+'</td><td class="muted">'+dshort(r.erp_date)+'</td><td class="num">'+num(r.erp_m)+'</td><td class="num">'+num(r.days)+'d</td></tr>';}).join("");
+    var crows=chase.map(function(r){
+      var need = (r.missing_sides&&r.missing_sides.length) ? ('<span class="tag mid" style="font-size:10px">'+r.missing_sides.map(esc).join(", ")+' not received</span>') : '<span class="tag low" style="font-size:10px">no form</span>';
+      return '<tr><td>'+esc(r.loom)+'</td><td class="muted">'+dshort(r.erp_date)+'</td><td class="num">'+num(r.erp_m)+'</td><td>'+need+'</td><td class="num">'+num(r.days)+'d</td></tr>';}).join("");
     chaseHtml='<div class="card" style="margin-bottom:14px;border-left:3px solid var(--amber)"><div class="hd"><h3>⏳ Awaiting a folding form <span class="tag mid">'+chase.length+'</span></h3></div>'+
-      '<p class="muted" style="margin:2px 2px 8px">These ERP rolls have no folding form yet (more than a day after the cut). Please photograph and upload the form.</p>'+
-      '<div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>ERP date</th><th>ERP m</th><th>Waiting</th></tr></thead><tbody>'+crows+'</tbody></table></div></div>';
+      '<p class="muted" style="margin:2px 2px 8px">These ERP rolls have no folding form yet, or are missing a side, more than a day after the cut. Please photograph and upload the form(s).</p>'+
+      '<div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>ERP date</th><th>ERP m</th><th>Missing</th><th>Waiting</th></tr></thead><tbody>'+crows+'</tbody></table></div></div>';
   }
   $("#fold-body").innerHTML = chaseHtml + ((data.rolls||[]).length
     ? '<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>Cut</th><th>Quality</th><th>Forms m</th><th>ERP m</th><th>Diff</th><th>Scb m</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>'

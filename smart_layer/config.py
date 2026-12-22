@@ -102,6 +102,7 @@ DEFAULTS = {
         "forms_as_evidence": True,                # 0.25.6 item 17: the ERP-vs-scoreboard verdict decides; forms are evidence
         "verdict_tol_pct": 5.0,                   # 0.25.6: ERP within this % of the scoreboard (cut-to-cut) = OK regardless of forms
         "missing_form_hours": 24,                 # 0.25.6: chase a folding form not received this many hours after the ERP roll
+        "mixed_up_tol_pct": 3.0,                  # 0.25.6 item 17e: match a wrong-loom orphan form to another loom's open ERP roll within this %
         "users": [],                              # basic-auth logins for the production "Roll differences" screen (role = production)
         "token": ""},                             # device token for the production screen (like the floor token)
     "gate": {                                     # 0.24 Gate: read the gate-pass slip photos and compare vs the ERP gate pass

@@ -224,4 +224,5 @@ FLAG_LABELS = {
 INFO_LABELS = {"date_differs": "date differs on a form", "cut_time": "cut time?",
                "form_sum_minor": "pieces ≈ TOTAL box (minor)", "total_misread": "TOTAL box misread (FRESH+REJ agree)",
                "total_unread": "TOTAL box unreadable", "two_cuts_one_erp": "2 cuts in one ERP entry",
-               "date_from_photo": "date taken from the photo's other sides", "sides_from_photo": "sides read from one photo"}
+               "date_from_photo": "date taken from the photo's other sides", "sides_from_photo": "sides read from one photo",
+               "moved_loom": "moved from another loom — check", "unmatched_form": "form matches no ERP roll — check"}

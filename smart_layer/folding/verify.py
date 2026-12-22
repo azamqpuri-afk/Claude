@@ -335,7 +335,11 @@ def missing_form_chase(con, cfg, now=None, lookback_days=21):
     """0.25.6 item 17: the folding person's chase list — ERP production rolls that still have NO folding form more than
     [folding].missing_form_hours after the cut. A roll whose form was folded in from another cut (the '2 cuts in one
     ERP entry' case) counts as having a form. Returns [{loom_no, loom, erp_date, erp_m, days}], newest first; empty when
-    folding is off. The owner sees only the count (morning line); the folding kiosk shows the list."""
+    folding is off. The owner sees only the count (morning line); the folding kiosk shows the list.
+
+    Two kinds of entry, both past missing_form_hours: kind 'no_form' (an ERP roll with no folding form at all) and kind
+    'missing_side' (a roll whose form came in but is short a side, e.g. loom 35 19/12 missing R.S and TK). A missing-side
+    entry carries the absent side names in `missing_sides`; a no-form entry has an empty list."""
     g = cfg["folding"]
     if not g.get("enabled"):
         return []
@@ -343,26 +347,35 @@ def missing_form_chase(con, cfg, now=None, lookback_days=21):
     start = _rolls._d(g.get("start_date"))
     now = now if now is not None else date.today()
     lo = now - timedelta(days=lookback_days)
-    have_form = set()
-    for r in _rolls.assemble(con, cfg, now):
-        if r.get("erp_date") and r.get("erp_total_m") is not None:
-            have_form.add((r["loom"], str(r["erp_date"])[:10]))
-    erp_by_loom, _ = _rolls._erp_rolls(con)
     code_map = _rolls._loom_code_map(con)
     names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
-    out = []
+
+    def old_enough(ds):                                     # within the lookback, after the start date, past the wait
+        d = _rolls._d(ds)
+        return bool(d and d >= lo and not (start and d < start) and (now - d).days * 24 >= hours)
+
+    have_form, out = set(), []
+    for r in _rolls.assemble(con, cfg, now):
+        if not (r.get("erp_date") and r.get("erp_total_m") is not None):
+            continue
+        ds = str(r["erp_date"])[:10]
+        have_form.add((r["loom"], ds))
+        ms = [s for s in (r.get("sides_missing") or []) if s]   # a roll whose form is short a side
+        if ms and old_enough(ds):
+            out.append({"loom_no": r["loom"], "loom": names.get(code_map.get(r["loom"]), str(r["loom"])),
+                        "erp_date": ds, "erp_m": r.get("erp_total_m"), "days": (now - _rolls._d(ds)).days,
+                        "kind": "missing_side", "missing_sides": sorted(ms)})
+    erp_by_loom, _ = _rolls._erp_rolls(con)
     for loom, erps in erp_by_loom.items():
         merged = {}
         for e in erps:
             merged[str(e["date"])[:10]] = merged.get(str(e["date"])[:10], 0.0) + (e["total"] or 0)
-        for ds, m in merged.items():
-            d = _rolls._d(ds)
-            if d is None or d < lo or (start and d < start) or (loom, ds) in have_form:
-                continue
-            if (now - d).days * 24 < hours:                 # not old enough yet to chase
+        for ds, mm in merged.items():
+            if (loom, ds) in have_form or not old_enough(ds):
                 continue
             out.append({"loom_no": loom, "loom": names.get(code_map.get(loom), str(loom)),
-                        "erp_date": ds, "erp_m": round(m, 1), "days": (now - d).days})
+                        "erp_date": ds, "erp_m": round(mm, 1), "days": (now - _rolls._d(ds)).days,
+                        "kind": "no_form", "missing_sides": []})
     out.sort(key=lambda r: (r["erp_date"], r["loom_no"]), reverse=True)
     return out
 
