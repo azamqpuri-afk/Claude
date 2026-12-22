@@ -560,7 +560,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
             "sum_problems": sorted(sum_problems), "sum_infos": sorted(sum_infos), "n_forms": len(items),
             "flags": [], "info": [], "estimated_sides": {}, "est_total_m": None,
             "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "scoreboard_window": None,
-            "prev_cut_date": None, "status": "pending"}
+            "prev_cut_date": None, "verdict": None, "status": "pending"}
 
 
 def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg):
@@ -632,6 +632,12 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 r["scoreboard_m"], r["scoreboard_window"] = m, win
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
         _scoreboard_pass(rs, sb_tol)
+        # item 17: forms are evidence, the ERP-vs-scoreboard verdict decides. Only runs where a scoreboard window
+        # exists; a roll with no scoreboard keeps its form-based status. On by default.
+        if g.get("forms_as_evidence", True):
+            vtol = _f(g, "verdict_tol_pct", sb_tol)
+            for r in rs:
+                _verdict(r, vtol)
 
 
 def _median(vals):
@@ -730,6 +736,35 @@ def _finalize(r):
             r["status"] = "accepted"
     else:
         r["status"] = "problem"
+
+
+def _verdict(r, tol_pct):
+    """Item 17: forms are EVIDENCE; the ERP-roll-vs-scoreboard (cut-to-cut) verdict decides. When both are known:
+    - within tol  -> the roll is OK regardless of any form-reading problem (form_sum, unreadable piece, side missing,
+      forms != ERP ...): every such flag is demoted to INFO, so it never reaches the owner's 'needs you' queue;
+    - ERP below the scoreboard beyond tol -> a 'needs you' roll (scoreboard_low), forms attached as evidence;
+    - ERP above beyond tol -> info (sensor under-count), not a problem.
+    When there is no scoreboard basis (no ERP or no scoreboard window) the form-based status is left as it was."""
+    if r.get("erp_total_m") is None or not r.get("scoreboard_m"):
+        return
+    erp, scb = r["erp_total_m"], r["scoreboard_m"]
+    lo, hi = scb * (1 - tol_pct / 100.0), scb * (1 + tol_pct / 100.0)
+    if lo <= erp <= hi:                                    # ERP and scoreboard agree: OK, demote every flag to info
+        for f in (r.get("flags") or []):
+            if f not in r["info"]:
+                r["info"].append(f)
+        r["flags"] = []
+        r["verdict"] = "ok"
+        _finalize(r)
+    elif erp > hi:                                         # ERP above the scoreboard: sensor under-count, info only
+        if "erp_above" not in r["info"]:
+            r["info"].append("erp_above")
+        r["verdict"] = "ok"
+    else:
+        # ERP below the scoreboard beyond tol: a 'needs you' roll. Leave _scoreboard_pass's decision as it is - it
+        # has already reconciled a mis-split cut with the neighbour (marking 'cut_time' instead of scoreboard_low),
+        # which a per-roll verdict must not override. The form flags stay as evidence.
+        r["verdict"] = "needs_you" if "scoreboard_low" in (r.get("flags") or []) else r.get("verdict")
 
 
 def _scoreboard_pass(rs, sb_tol):

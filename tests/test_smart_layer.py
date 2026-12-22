@@ -4644,6 +4644,26 @@ def test_v0256_folding_redate_backfill():
     assert frun.redate(con, cfg) == 0                      # idempotent: nothing changes on a second run
 
 
+def test_v0256_forms_are_evidence_verdict():
+    # 0.25.6 item 17: forms are evidence; the ERP-vs-scoreboard (cut-to-cut) verdict decides. Within tol a form-reading
+    # problem is demoted to info (OK roll); ERP below scoreboard beyond tol stays a 'needs you' roll with the form
+    # flags as evidence; ERP above is info; no scoreboard basis leaves the form-based status.
+    from smart_layer.folding import rolls
+    r = {"erp_total_m": 190, "scoreboard_m": 188, "flags": ["form_sum"], "info": [], "sides_missing": None, "age_days": 2}
+    rolls._verdict(r, 5.0)
+    assert r["flags"] == [] and "form_sum" in r["info"] and r["status"] == "accepted" and r["verdict"] == "ok"
+    r2 = {"erp_total_m": 220, "scoreboard_m": 180, "flags": [], "info": [], "sides_missing": None, "age_days": 2}
+    rolls._verdict(r2, 5.0)
+    assert "erp_above" in r2["info"] and r2["verdict"] == "ok"
+    r3 = {"erp_total_m": 150, "scoreboard_m": 200, "flags": ["scoreboard_low", "form_sum"], "info": [],
+          "sides_missing": None, "age_days": 2}
+    rolls._verdict(r3, 5.0)
+    assert "scoreboard_low" in r3["flags"] and "form_sum" in r3["flags"] and r3["verdict"] == "needs_you"
+    r4 = {"erp_total_m": 100, "scoreboard_m": None, "flags": ["form_sum"], "info": [], "sides_missing": None, "age_days": 2}
+    rolls._verdict(r4, 5.0)
+    assert r4["flags"] == ["form_sum"]                     # no scoreboard: form-based status untouched
+
+
 def test_v0256_cut_to_cut_scoreboard_window():
     # 0.25.6 item 15: scoreboard metres are counted from the previous cut to this cut, over RUNNING time only, not by
     # whole days. A stop reduces the running seconds; a NULL-restart (open) stop counts as 0; no cut time -> fallback.

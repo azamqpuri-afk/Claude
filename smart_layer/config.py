@@ -99,6 +99,9 @@ DEFAULTS = {
         "date_before_days": 10,                   # 0.25.6: flag a form whose cut date is > this many days BEFORE arrival
         "date_after_days": 3,                     # 0.25.6: flag a form whose cut date is > this many days AFTER arrival
         "rename_photos": True,                    # 0.25.6: tidy photo names in place (L05 - 14-12-2026 - 0915.jpg) via owner OAuth
+        "forms_as_evidence": True,                # 0.25.6 item 17: the ERP-vs-scoreboard verdict decides; forms are evidence
+        "verdict_tol_pct": 5.0,                   # 0.25.6: ERP within this % of the scoreboard (cut-to-cut) = OK regardless of forms
+        "missing_form_hours": 24,                 # 0.25.6: chase a folding form not received this many hours after the ERP roll
         "users": [],                              # basic-auth logins for the production "Roll differences" screen (role = production)
         "token": ""},                             # device token for the production screen (like the floor token)
     "gate": {                                     # 0.24 Gate: read the gate-pass slip photos and compare vs the ERP gate pass
