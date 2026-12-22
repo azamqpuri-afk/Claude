@@ -2859,6 +2859,23 @@ def test_v0254_prestart_doc_marked_final_stays_on_board():
         assert no not in {r["erp_no"] for r in gp["backfill"]}              # and gone from the sender backlog
 
 
+def test_v0256_approval_card_surfaces_error():
+    # 0.25.6: a failed approve (e.g. the Approved subfolder missing) must show its error on the card, not leave the
+    # owner staring at a bare "Approving…". The board row already carries r.error (engine.queue); the card shows it.
+    import pathlib
+    from smart_layer.approvals import engine as ap
+    import smart_layer.web as webpkg
+    html = (pathlib.Path(webpkg.__file__).parent / "dashboard.html").read_text(encoding="utf-8")
+    assert "r.error" in html and "will retry on the next sync" in html
+    # the data path: queue() carries the stored error onto the row the card renders
+    con = store.open_store(":memory:")
+    ap._ensure(con, "GP_YARN", "X-1-20261220", "2026-12-20", 0)
+    con.execute("UPDATE approvals SET error='Approved subfolder not found' WHERE doc_type='GP_YARN' AND erp_no='X-1-20261220'")
+    con.commit()
+    q = ap.queue(con, {}, "GP_YARN", [{"erp_no": "X-1-20261220", "erp_date": "2026-12-20"}], {})
+    assert q[0]["error"] == "Approved subfolder not found"
+
+
 def test_v0256_date_keyed_printed_no_and_title():
     # 0.25.6: a date-keyed doc type (erp_no IS the date) has no printed number, so _printed_no must not pull the month
     # out of the middle segment; and card_title shows the date dd/mm/yyyy, not ISO. Signed name likewise drops the

@@ -4346,6 +4346,10 @@ function apprCard(r){
       + (r.signed_at?(' · returned '+apprDMY(r.signed_at)):'')
       + (rd!=null?(' · '+apprDaysWord(rd)+' ago'):'') + '</div>';
   }
+  // surface a stuck approve (e.g. the Approved subfolder missing) instead of leaving the owner on a bare "Approving…";
+  // the next live sync retries, so this is "will retry", not a dead end.
+  var enote = r.error ? ('<div style="margin-top:4px;font-size:12px;color:#b42318">⚠ '
+      + esc(String(r.error)).slice(0,200) + ' <span class="muted">(will retry on the next sync)</span></div>') : '';
   var thumb = apprWantsThumb(r.state)
     ? ('<img alt="" loading="lazy" src="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)
        + '" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onerror="this.style.display=\'none\'">')
@@ -4357,6 +4361,7 @@ function apprCard(r){
     +     '<span class="spacer" style="flex:1"></span><span class="muted">'+apprDMY(r.erp_date)+'</span></div>'
     +   '<div style="font-weight:600;margin:4px 0">'+esc(r.title || (r._tname+" "+r.erp_no))+'</div>'
     +   rnote
+    +   enote
     +   cline
     +   '<div class="appr-actions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"></div>'
     +   '<div class="appr-undo" style="display:none;margin-top:8px"></div>'
