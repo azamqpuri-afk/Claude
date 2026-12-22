@@ -4908,6 +4908,28 @@ def test_v0256_wildly_off_form_does_not_set_cut_time():
     assert "11/12/2026 3:30 PM" in w and "3:30 AM" not in w
 
 
+def test_v0256_wildly_off_form_time_kept_when_it_snaps():
+    # 0.25.6 item 17: a misread TOTAL does not make the TIME wrong. When a wildly-off form's cut time SNAPS to a real
+    # loom stop (within +/-10 min), that time is trusted for the cut (loom 35's 12:20) instead of falling to inference.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L50', 'LOOM-50')")
+    for d, m, sr in [("2026-12-17", 200, 1), ("2026-12-18", 200, 2)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "50", "A", m, 1, "Q", sr, "B"))
+    def rd(fid, cd, ct, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "forms_total_m, pieces_json, ok) VALUES (?,?,0,'50',?,?,'SINGLE SIDE','Q',?,?,1)",
+                    (fid, "p%d" % fid, cd, ct, m, json.dumps([{"length": str(m)}])))
+    rd(1, "2026-12-17", "9:00 AM", 200)
+    rd(2, "2026-12-18", "2:00 PM", 600)        # 600 vs ERP 200 is wildly off, but the time snaps to a stop
+    con.execute("INSERT INTO loom_stops (loom_code, stop_time, restart_time) VALUES ('L50','2026-12-18 14:00:00','2026-12-18 14:05:00')")
+    con.commit()
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[50]), date(2026, 12, 18))}
+    w = rs["2026-12-18"]["scoreboard_window"] or ""
+    assert "18/12/2026 2:00 PM" in w and "inferred cut" not in w
+
+
 def test_v0256_erp_above_scoreboard_demotes_form_flags():
     # 0.25.6 item 17: when the ERP is NOT below the scoreboard beyond tol (above OR within), the woven metres confirm
     # the ERP, so every form-reading flag is demoted to info - the roll is OK, not a false "needs you".

@@ -891,7 +891,11 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 if dt:
                     et, ft = erp_list[k].get("total") or 0, fr.get("forms_total_m")
                     if et and ft is not None and abs(ft - et) > 0.20 * abs(et):
-                        a_dt = dt                                  # wildly off -> keep as fallback, prefer the chain
+                        # metres wildly off: trust the time only if it SNAPS to a real stop (a misread total does not
+                        # make the TIME wrong - loom 35's 12:20 snaps; loom 9's bogus 3:36 does not), else prefer chain
+                        if _snap_cut(con, code_map.get(loom), dt, "end"):
+                            return dt
+                        a_dt = dt
                     else:
                         return dt
             nk = form_by_erp.get(tnext.get(k))                     # (b) next ERP roll's form last-cut, if dated here
