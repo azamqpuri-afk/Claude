@@ -5110,6 +5110,32 @@ def test_v0256_erp_above_scoreboard_demotes_form_flags():
     assert "scoreboard_low" in r2["flags"] and r2["verdict"] == "needs_you"
 
 
+def test_v0256_same_time_blank_sides_are_one_cut():
+    # 0.25.6 item 17: on a multi-panel loom the side labels are often blank or mis-read, so forms at the SAME cut time
+    # are the distinct sides of ONE cut, split by time not by label. Loom 22: three blank-side forms at 11:50 are one
+    # complete cut (not three rolls, not a false missing-side). Loom 34: two forms both read "P.S" are one cut short a
+    # side. missing_side fires on the FORM COUNT, not the labels.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [("L22", "LOOM-22"), ("L34", "LOOM-34")])
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) VALUES ('2026-12-20','22','A',720,3,'Q',0,'B')")
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) VALUES ('2026-12-21','34','A',765,3,'Q',1,'B')")
+    def rd(fid, loom, cd, ct, side, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,?,?,'Q',?,?,1)",
+                    (fid, "p%d" % fid, str(loom), cd, ct, side, m, json.dumps([{"length": str(m)}])))
+    rd(1, 22, "2026-12-20", "11:50 AM", "", 240.5)           # three blank-side forms, one cut
+    rd(2, 22, "2026-12-20", "11:50 AM", "", 239.5)
+    rd(3, 22, "2026-12-20", "11:50 AM", "", 240.5)
+    rd(4, 34, "2026-12-21", "10:00 AM", "P.S", 260.5)        # two forms both "P.S" -> one cut, a side short
+    rd(5, 34, "2026-12-21", "10:00 AM", "P.S", 254.5)
+    con.commit()
+    rs = {r["loom"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[22, 34]), date(2026, 12, 21))}
+    assert sum(1 for r in rolls.assemble(con, _fold_cfg(valid_looms=[22, 34]), date(2026, 12, 21)) if r["loom"] == 22) == 1
+    assert rs[22]["n_forms"] == 3 and rs[22]["forms_total_m"] == 720.5 and not rs[22].get("sides_missing")
+    assert rs[34]["n_forms"] == 2 and rs[34].get("sides_missing")      # one side short, by count
+
+
 def test_v0256_mixed_up_form_moved_to_other_loom():
     # 0.25.6 item 17e: a form whose loom number was mis-written is an orphan on the loom it claims. When another loom
     # has an UNPAIRED ERP roll within the window whose total matches the form (within mixed_up_tol_pct), the form is
@@ -5119,16 +5145,16 @@ def test_v0256_mixed_up_form_moved_to_other_loom():
     con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [("L9", "LOOM-9"), ("L35", "LOOM-35")])
     con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) VALUES (?,?,?,?,?,?,?,?)",
                     [("2026-12-14", "9", "A", 200, 1, "Q", 0, "B"),       # loom 9's 14/12 roll has no form of its own
-                     ("2026-12-14", "35", "A", 400, 1, "Q", 1, "B")])     # loom 35's own roll (matched by its real form)
+                     ("2026-12-10", "35", "A", 400, 1, "Q", 1, "B")])     # loom 35's own earlier roll (its real form)
     def rd(fid, loom, cd, m):
         con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
                     "forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,'9:00 AM','SINGLE SIDE','Q',?,?,1)",
                     (fid, "p%d" % fid, str(loom), cd, m, json.dumps([{"length": str(m)}])))
-    rd(1, 35, "2026-12-14", 400)                              # loom 35's real form -> its own 400 roll
+    rd(1, 35, "2026-12-10", 400)                              # loom 35's real form -> its own 10/12 roll
     rd(2, 35, "2026-12-14", 198)                              # mis-written as loom 35; really loom 9's 200 roll (−1%)
-    rd(3, 35, "2026-12-16", 777)                              # later, matches no ERP roll anywhere -> unmatched
+    rd(3, 35, "2026-12-12", 777)                              # matches no ERP roll; mill keyed past it -> unmatched
     con.commit()
-    rolls_out = rolls.assemble(con, _fold_cfg(valid_looms=[9, 35]), date(2026, 12, 16))
+    rolls_out = rolls.assemble(con, _fold_cfg(valid_looms=[9, 35]), date(2026, 12, 18))
     moved = [r for r in rolls_out if "moved_loom" in (r.get("info") or [])]
     assert len(moved) == 1 and moved[0]["loom"] == 9 and moved[0]["moved_from_loom"] == 35
     assert moved[0]["erp_total_m"] == 200.0 and moved[0]["erp_date"] == "2026-12-14"

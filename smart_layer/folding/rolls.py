@@ -582,17 +582,30 @@ def assemble(con, cfg, as_of=None):
         bydate = {}
         for r in rs:
             bydate.setdefault(r["cut_date"], []).append(r)
+        expected = len([s for s in sides_cfg if s]) or 1
         for cut_date, items in bydate.items():
+            # on a MULTI-panel loom the side labels are often blank or mis-read, so split cuts by TIME, not by the side
+            # label: forms within `window` minutes are the distinct sides of ONE cut (up to the expected side count);
+            # a form outside the window is the next cut. On a single-side (wide) loom keep the label split - each form
+            # is its own cut. bwidth comes from the ERP roll for this loom-date when present.
+            bw = ((erp_meta.get((loom, cut_date)) or {}).get("bwidth") or 1)
+            multi = expected > 1 and bw >= expected
             groups, cur = [], None
             for r in items:
                 mark = r["side"] or "_single"
-                if cur is None or mark in cur["sides"]:
-                    cur = {"cut_date": cut_date, "anchor": _mins(r["cut_time"]), "items": [], "sides": set()}
+                tmin = _mins(r["cut_time"])
+                if multi:
+                    far = cur is not None and cur["anchor"] is not None and tmin is not None and abs(tmin - cur["anchor"]) > window
+                    start_new = cur is None or len(cur["items"]) >= expected or far
+                else:
+                    start_new = cur is None or mark in cur["sides"]
+                if start_new:
+                    cur = {"cut_date": cut_date, "anchor": tmin, "items": [], "sides": set()}
                     groups.append(cur)
                 cur["items"].append(r)
                 cur["sides"].add(mark)
                 if cur["anchor"] is None:
-                    cur["anchor"] = _mins(r["cut_time"])
+                    cur["anchor"] = tmin
             for k, cl in enumerate(groups):
                 rb = _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
                                  sum_exact, sum_minor, unread_hi, unread_lo, absurd_m)
@@ -607,11 +620,11 @@ def assemble(con, cfg, as_of=None):
     rolls.sort(key=lambda x: (x["loom"], x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
     rolls = _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg)
     _match_mixed_up(rolls, erp, _f(g, "mixed_up_tol_pct", 3.0), int(g.get("pair_days_before", 1) or 1),
-                    int(g.get("pair_days_after", 2) or 2))
+                    int(g.get("pair_days_after", 2) or 2), as_of, _f(g, "missing_form_hours", 24.0))
     return rolls
 
 
-def _match_mixed_up(rolls, erp, tol_pct, before, after):
+def _match_mixed_up(rolls, erp, tol_pct, before, after, as_of=None, missing_form_hours=24.0):
     """Item 17(e): a form whose loom number was mis-written lands as an orphan (no ERP roll on the loom it claims).
     Match such an orphan to ANOTHER loom's UNPAIRED ERP roll within +/-before/after days whose total is within tol_pct
     of the form - the form almost certainly belongs there. The orphan is moved to that loom and roll (info
@@ -626,11 +639,26 @@ def _match_mixed_up(rolls, erp, tol_pct, before, after):
             orphans.append(r)
     if not orphans:
         return
-    free = []                                                 # unpaired ERP rolls across all looms
+    free, loom_max_erp, mill_max_erp = [], {}, None          # unpaired ERP rolls + the keyed-so-far ERP dates
     for loom, erps in erp.items():
         for e in erps:
+            ed = _d(e["date"])
+            if ed is not None:
+                loom_max_erp[loom] = max(loom_max_erp.get(loom) or ed, ed)
+                mill_max_erp = max(mill_max_erp or ed, ed)
             if (loom, str(e["date"])[:10], e.get("sr") or 0) not in paired:
                 free.append((loom, e))
+    as_of_d = _d(as_of)
+
+    def erp_had_a_chance(loom, rd):
+        # the ERP has had a chance to book this cut when the loom's own ERP is already keyed past it, OR the cut is
+        # well past the wait (missing_form_hours + a day) AND the mill has keyed ANY ERP after the cut. Until then the
+        # form is simply waiting for its ERP entry - not 'unmatched'.
+        lm = loom_max_erp.get(loom)
+        if lm is not None and (lm - rd).days > 1:
+            return True
+        old = as_of_d is not None and (as_of_d - rd).days * 24 >= (missing_form_hours + 24)
+        return bool(old and mill_max_erp is not None and mill_max_erp > rd)
     for r in sorted(orphans, key=lambda x: -(x["forms_total_m"] or 0)):
         rd, ft = _d(r["cut_date"]), r["forms_total_m"] or 0
         best = None
@@ -647,8 +675,8 @@ def _match_mixed_up(rolls, erp, tol_pct, before, after):
             if gap <= tol_pct / 100.0 * et and (best is None or gap < best[0]):
                 best = (gap, loom, e)
         if best is None:
-            if "unmatched_form" not in r.setdefault("info", []):
-                r["info"].append("unmatched_form")
+            if rd is not None and erp_had_a_chance(r["loom"], rd) and "unmatched_form" not in r.setdefault("info", []):
+                r["info"].append("unmatched_form")            # else: still waiting for its ERP entry -> no tag
             continue
         _gap, loom, e = best
         r["moved_from_loom"] = r["loom"]                      # remember the mis-written loom
@@ -1025,25 +1053,30 @@ def _median(vals):
     return vals[n // 2] if n % 2 else (vals[n // 2 - 1] + vals[n // 2]) / 2.0
 
 
-def _estimate_sides(r, g, sides_cfg, missing):
-    """Estimate each missing side of a multi-width roll as the mean of the present sides (to 1/16 m), but only when
-    the module is on AND the present sides agree within est_side_tol_pct (otherwise a present form is itself likely a
-    misread, so estimating would hide a real problem). Sets r['estimated_sides'] and r['est_total_m']; returns True
-    when an estimate was made."""
-    if not g.get("estimate_missing_sides", True):
+def _estimate_sides(r, g, missing_n, named):
+    """Estimate the `missing_n` missing side(s) of a multi-panel roll as the mean of the PRESENT forms (to 1/16 m),
+    but only when the module is on AND the present forms agree within est_side_tol_pct (otherwise a present form is
+    itself likely a misread, so estimating would hide a real problem). Uses the per-side metres when the side labels
+    are readable, else the per-form average (blank/duplicate labels). Sets r['estimated_sides'] and r['est_total_m'];
+    returns True when an estimate was made."""
+    if not g.get("estimate_missing_sides", True) or missing_n <= 0:
         return False
     side_m = r.get("side_m") or {}
     vals = [side_m[s] for s in r["sides_present"] if side_m.get(s)]
+    nforms = r.get("n_forms", 0) or 0
+    if len(vals) < 2 and nforms >= 2 and r.get("forms_total_m"):
+        vals = [r["forms_total_m"] / nforms] * nforms       # labels blank/dup -> the per-form average
     if not vals:
         return False
     if len(vals) >= 2:
         mean = sum(vals) / len(vals)
         tol = _f(g, "est_side_tol_pct", 5.0)
         if not mean or (max(vals) - min(vals)) / mean * 100.0 > tol:
-            return False                                   # present sides disagree -> likely a misread, don't estimate
-    est = round(sum(vals) / len(vals) * 16) / 16.0         # mean of the present sides, to the nearest sixteenth
-    r["estimated_sides"] = {s: est for s in missing}
-    r["est_total_m"] = round((r["forms_total_m"] or 0) + est * len(missing), 1)
+            return False                                   # present forms disagree -> likely a misread, don't estimate
+    est = round(sum(vals) / len(vals) * 16) / 16.0         # mean of the present forms, to the nearest sixteenth
+    keys = named if named else ["side%d" % (i + 1) for i in range(missing_n)]
+    r["estimated_sides"] = {s: est for s in keys}
+    r["est_total_m"] = round((r["forms_total_m"] or 0) + est * missing_n, 1)
     return True
 
 
@@ -1061,20 +1094,26 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
     # expected sides from the ERP panel count: 3 panels -> the configured sides; 1 -> a single form (no side). A roll
     # with a "SINGLE SIDE" form covers the whole cut on one form, so no panel is missing and nothing is estimated -
     # it is judged on its real forms total against the ERP, like a complete roll.
+    # expected sides from the ERP panel count: a multi-panel loom should have one form per side. Count the FORMS, not
+    # the side LABELS (the labels are often blank or mis-read on a multi-panel loom), so a cut read as 3 blank forms is
+    # complete, and a cut with 2 forms is short one side. Name the missing side(s) only when the present labels are
+    # readable and distinct; otherwise report the count.
     bw = r.get("bwidth_expected")
-    estimated = False
-    if bw and bw >= len(sides_cfg) and not r.get("single_side"):
-        missing = [s for s in sides_cfg if s not in r["sides_present"]]
-        if missing:
-            r["sides_missing"] = missing
-            # a cut on a multi-width loom always has every side, so a missing form is a photo/OCR miss, not missing
-            # fabric. When the present sides agree, estimate each missing side as their mean (rounded to 1/16 m) and
-            # judge the roll on real+estimated; the missing form is then INFO ("send photo"), not a review item.
-            estimated = _estimate_sides(r, g, sides_cfg, missing)
+    expected, nforms = len(sides_cfg), (r.get("n_forms", 0) or 0)
+    estimated = missing_n = 0
+    if bw and bw >= expected and not r.get("single_side"):
+        missing_n = max(0, expected - nforms)
+        if missing_n > 0:
+            present_labels = [s for s in r["sides_present"] if s]
+            named = [s for s in sides_cfg if s not in present_labels] if len(present_labels) == nforms else []
+            r["sides_missing"] = named if named else ["%d side" % missing_n]
+            # a cut on a multi-panel loom always has every side, so a short form count is a photo/OCR miss, not missing
+            # fabric. Estimate the missing side(s) and judge the roll on real+estimated; else it is a review item.
+            estimated = _estimate_sides(r, g, missing_n, named)
             if not estimated and age_days >= 1:
-                flags.append("sides_missing")             # couldn't estimate (sides disagree / no base) -> review
+                flags.append("sides_missing")             # couldn't estimate (forms disagree / no base) -> review
     # check 2: forms total vs the ERP roll (using real+estimated when a side was estimated). A complete roll, or an
-    # estimated one, uses the flat erp_tol; a roll still short with no estimate scales the ERP by the sides present.
+    # estimated one, uses the flat erp_tol; a roll still short with no estimate scales the ERP by the forms present.
     cmp_total = r["est_total_m"] if estimated else r["forms_total_m"]
     # 0.25.6: forms-vs-ERP tolerance is at least 3 m OR 1% of the ERP roll (a tight 2 m default false-flagged a 0.4%
     # gap on a ~700 m roll). The item-17 verdict demotes this to info anyway when the ERP agrees with the scoreboard.
@@ -1084,10 +1123,9 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
             if abs(cmp_total - r["erp_total_m"]) > etol:
                 flags.append("erp_mismatch")              # estimate does not match -> review, both totals shown
                 flags.append("sides_missing")             # ... with the missing side noted as the likely cause
-        elif r.get("sides_missing"):
-            present, expected = len(r["sides_present"]), len(sides_cfg)
-            if present and expected:
-                scaled = r["erp_total_m"] * present / expected
+        elif missing_n > 0:
+            if nforms and expected:
+                scaled = r["erp_total_m"] * nforms / expected
                 if abs(r["forms_total_m"] - scaled) > max(scaled * 0.02, 3.0):
                     flags.append("erp_mismatch")
         elif abs(r["forms_total_m"] - r["erp_total_m"]) > etol:
