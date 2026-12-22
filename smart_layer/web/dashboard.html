@@ -712,6 +712,7 @@
 
     <!-- 0.24: Weft check — weft issued to looms vs the scoreboard's plan at the count margin -->
     <div id="wv-weftview" hidden>
+      <div id="wv-weftstock" style="margin-bottom:16px"></div>
       <div class="tools" style="flex-wrap:wrap"><span class="count" id="wc-note"></span>
         <span class="spacer" style="flex:1"></span>
         <a class="btn ghost" href="api/looms/weftcheck?fmt=pdf">⤓ PDF</a>
@@ -1836,7 +1837,7 @@ function wvSetView(v){
   if(v==="rollcheck" && !STATIC_DATA) loadProdVerify();                // 0.24.2: per-roll ERP production check table
   if(v==="month" && !STATIC_DATA) loadMonthCheck();   // 0.24: month-end closing check
   if(v==="ledger" && !STATIC_DATA) loadLoomLedger();  // 0.24: loom ledger
-  if(v==="weft" && !STATIC_DATA) loadWeftCheck();     // 0.24: weft-issue check
+  if(v==="weft" && !STATIC_DATA){ loadWeftCheck(); loadWeftStock(); }   // 0.24 weft-issue check + 0.25.6 weft live stock
   setTimeout(()=>Object.values(charts).forEach(ch=>ch.resize()),40);
 }
 // 0.23.0: Live floor (beam balance + efficiency), the same grid the floor display shows, refreshing on its own timer
@@ -3345,6 +3346,23 @@ function pvRender(){
   el.querySelectorAll(".pv-r").forEach(function(tr){ tr.onclick=function(){ openLedgerFor(tr.dataset.loom, tr.dataset.from, tr.dataset.to); }; });
 }
 
+async function loadWeftStock(){                        // 0.25.6 item 11: weft live stock per count
+  var box=$("#wv-weftstock"); if(!box) return;
+  box.innerHTML="";
+  var d; try{ d=await (await fetch("api/looms/weftstock")).json(); }catch(e){ return; }
+  if(!d || !(d.rows||[]).length) return;               // off / no openings set -> show nothing
+  var t=d.totals||{};
+  var rows=(d.rows||[]).map(function(r){
+    var dc=(r.diff<0?'style="color:var(--amber)"':(r.diff>0?'style="color:var(--teal-deep)"':''));
+    var al=r.alert?' <span class="tag mid" style="font-size:10px">needs attention</span>':'';
+    return '<tr><td>'+esc(r.count)+'</td><td class="num">'+num(r.opening)+'</td><td class="num">'+num(r.receipts)+'</td><td class="num">'+num(r.outs)+'</td><td class="num">'+num(r.consumption)+'</td><td class="num">'+num(r.pool)+'</td><td class="num">'+num(r.floor)+'</td><td class="num">'+num(r.godown)+'</td><td class="num muted">'+num(r.erp_godown)+'</td><td class="num" '+dc+'>'+(r.diff>=0?"+":"")+num(r.diff)+al+'</td></tr>';
+  }).join("");
+  var hd='<div class="hd"><h3>🧵 Weft live stock'+(d.opening_date?(' <span class="muted" style="font-weight:400;font-size:12px">opening '+dshort(d.opening_date)+'</span>'):'')+'</h3>'+
+    '<span class="spacer" style="flex:1"></span><a class="btn ghost" href="api/looms/weftstock?fmt=pdf">⤓ PDF</a> <a class="btn ghost" href="api/looms/weftstock?fmt=xlsx">⤓ Excel</a></div>';
+  box.innerHTML='<div class="card">'+hd+
+    '<p class="muted" style="margin:2px 2px 8px">Godown by production (opening + receipts − issues − woven) vs the ERP godown stock (kg, converted from cones). + = gain, − = loss. '+num(Math.round(t.godown||0))+' vs '+num(Math.round(t.erp_godown||0))+' kg, net '+((t.diff||0)>=0?"+":"")+num(Math.round(t.diff||0))+' kg · '+(d.alerts||[]).length+' need attention.</p>'+
+    '<div class="tscroll"><table class="edtbl"><thead><tr><th>Count</th><th>Opening</th><th>Receipts</th><th>Out</th><th>Consumed</th><th>Pool</th><th>On looms</th><th>Godown</th><th>ERP godown</th><th>Diff</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+}
 async function loadWeftCheck(){
   $("#wc-body").innerHTML='<p class="muted">Loading…</p>';
   try{

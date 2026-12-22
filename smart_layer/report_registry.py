@@ -70,6 +70,8 @@ REPORTS = {
     "folding-pieces": (_folding_pieces,              "Folding: piece log", False),
     "month-check":  (_month_check,                  "Weaving: month-end closing check (ERP vs scoreboard)", False),
     "weft-check":   (_weft_check,                   "Yarn: weft-issue check (issued vs scoreboard plan)", False),
+    "weft-stock":   (lambda con, cfg, day=None: __import__("smart_layer.textile.weft_stock", fromlist=["report"]).report(con, cfg),
+                     "Yarn: weft live stock (pool vs ERP godown)", False),
     "closing-stock": (_closing_stock,                "Closing: physical stock count vs system (fabric + yarn)", False),
     "prodverify":   (_prodverify,                   "Weaving: ERP production check (per roll vs forms + scoreboard)", False),
     "weft-consumption": (sizing.weft_consumption,    "Yarn: weft consumption vs issued", False),
@@ -99,6 +101,7 @@ RANGE = {"unbalanced", "store-expense", "issue-slips", "store-returns", "loom-co
 # Reports not listed here have section "" and appear only in the full Reports tab. Kept generic - no mill specifics.
 SECTIONS = {
     "production": "weaving", "value": "weaving", "contracts": "weaving", "month-check": "weaving", "weft-check": "weaving",
+    "weft-stock": "weaving",
     "prodverify": "weaving",
     "beams": "beams", "weekly-beams": "beams", "sizers": "beams", "empty-beams": "beams",
     "sizer-ledger": "sizing", "sized-closing": "sizing", "weft-consumption": "sizing",

@@ -389,6 +389,9 @@ def morning_summary(cfg, con, d=None):
     fold_line = _folding_line(con, cfg)                     # 0.24: one folding line (rolls / OK / need you)
     if fold_line:
         body += f"\n{fold_line}"
+    ws_line = _weft_stock_line(con, cfg, d)                 # 0.25.6 item 11: weekly weft live-stock gain/loss
+    if ws_line:
+        body += f"\n{ws_line}"
     outbox.queue(con, f"morning-{d.isoformat()}", f"Morning summary {dmy(d)}", body, tags="sunrise")
     outbox.flush(con, cfg)
     outbox.prune(con)                                      # keep the outbox from growing forever (daily)
@@ -427,6 +430,26 @@ def _folding_line(con, cfg):
         if not total:                                    # no rolls read yet — still raise a read alarm or the chase
             return f"📒 Folding: no rolls read{health}{chase}"
         return f"📒 Folding: {total} roll(s) · {c.get('accepted', 0)} OK · {c.get('problem', 0)} need you{health}{chase}"
+    except Exception:
+        return None
+
+
+def _weft_stock_line(con, cfg, d):
+    """0.25.6 item 11: a WEEKLY weft live-stock line in the morning summary - the net gain/loss vs the ERP godown and
+    how many counts need attention. Only on the configured weekday (default Monday) and only when weft stock is on."""
+    try:
+        from .textile import weft_stock
+        if not weft_stock.enabled(cfg):
+            return None
+        if (d or date.today()).weekday() != int(cfg["weft_stock"].get("summary_weekday", 0) or 0):
+            return None                                     # weekly, not daily
+        pos = weft_stock.positions(con, cfg)
+        if not pos["rows"]:
+            return None
+        t = pos["totals"]
+        n = len(pos["alerts"])
+        tail = f" · ⚠️ {n} count(s) need you" if n else ""
+        return f"🧵 Weft stock: godown {t['godown']:,.0f} vs ERP {t['erp_godown']:,.0f} kg (net {t['diff']:+,.0f}){tail}"
     except Exception:
         return None
 

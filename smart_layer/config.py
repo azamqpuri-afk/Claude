@@ -273,6 +273,7 @@ DEFAULTS = {
         "opening_kg": {},                 # opening loose-weft kg per count label, e.g. { "52/1 CTN" = 1840.0, "34/1 PC" = 520 }
         "waste_pct": 5.0,                 # weft waste/crimp added to the woven consumption (the owner's sheet uses 1.05)
         "ne_m_per_kg": 1693.3,            # metres of 1-Ne yarn per kg for the consumption (the owner's sheet constant)
+        "summary_weekday": 0,             # weekday (0=Mon) to put the weft-stock net gain/loss in the morning summary
         "alert_pct": 2.0,                 # Needs Attention when |diff| is beyond this % of the count's period consumption
         "alert_kg": 50.0,                 # ... AND beyond this many kg (both must be exceeded); also any negative godown
         "count_alias": {},                # map a movement/contract count label to the stock's label, e.g. { "52/1 COTTON" = "52/1 CTN" }

@@ -1393,6 +1393,23 @@ class App:
     def weft_check_report(self):
         return self._weft_call("weft_issue_report", None)
 
+    def weft_stock(self):
+        """0.25.6 item 11: the weft live-stock ledger per count (pool / floor / godown-by-production vs ERP godown)."""
+        from ..textile import weft_stock
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return weft_stock.positions(con, self.cfg)
+        finally:
+            con.close()
+
+    def weft_stock_report(self):
+        from ..textile import weft_stock
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return weft_stock.report(con, self.cfg)
+        finally:
+            con.close()
+
     def scoreboard_live(self):
         """The live running-shift scoreboard efficiency (reuses the Overview tile source) + the sensor live panel."""
         from . import data as _data, looms
@@ -1643,7 +1660,7 @@ def get_response(app, path, query, check_licence=True):
                 "/api/edits", "/api/edits/detail",
                 "/api/looms/efficiency", "/api/looms/days", "/api/looms/list",
                 "/api/looms/ledger", "/api/looms/ledger-all", "/api/looms/monthcheck", "/api/looms/weftcheck",
-                "/api/looms/weftmonthly", "/api/looms/prodverify",
+                "/api/looms/weftmonthly", "/api/looms/weftstock", "/api/looms/prodverify",
                 "/api/stock-counts", "/api/stock-count", "/api/closing-stock",
                 "/api/scoreboard", "/api/scoreboard/trend", "/api/scoreboard/live", "/api/sensor/episode",
                 "/api/weaving/sized-beams", "/api/weft",
@@ -1788,6 +1805,11 @@ def get_response(app, path, query, check_licence=True):
             return 200, app.weft_check(), "application/json", {}
         if path == "/api/looms/weftmonthly":             # 0.24: per-family month-by-month surplus vs contract (both bases)
             return 200, app.weft_monthly(), "application/json", {}
+        if path == "/api/looms/weftstock":               # 0.25.6 item 11: weft live stock per count
+            fmt = params.get("fmt", "json")
+            if fmt in ("pdf", "csv", "xlsx", "excel"):
+                return _report_body(app, app.weft_stock_report(), "weft-stock", date.today().isoformat(), fmt, cell)
+            return 200, app.weft_stock(), "application/json", {}
         if path == "/api/stock-counts":                  # 0.24: list the stock-count vouchers
             return 200, app.stock_counts(), "application/json", {}
         if path == "/api/stock-count":                   # 0.24: one voucher (id), or a fresh prefill (new=1)

@@ -1327,6 +1327,16 @@ def test_v0256_weft_live_stock():
     # 34/1 PC: nothing in the pool but 500 issued -> godown -500 -> alert
     assert r["34/1 PC"]["godown"] == -500.0 and r["34/1 PC"]["alert"] is True
     assert not weft_stock.enabled(config.Config({**config.DEFAULTS}, Path(".")))   # off until openings are set
+    assert weft_stock.enabled(cfg)
+    rep = weft_stock.report(con, cfg)                         # the downloadable ledger renders
+    assert rep.title == "Weft live stock" and any("52/1 CTN" in str(row[0]) for row in rep.rows)
+    # the weekly morning line fires on the configured weekday and carries the net gain/loss
+    import smart_layer.pushes as P
+    from datetime import date as _date
+    mon = _date(2026, 12, 7)                                  # a Monday (weekday 0)
+    line = P._weft_stock_line(con, cfg, mon)
+    assert line and "Weft stock" in line
+    assert P._weft_stock_line(con, cfg, _date(2026, 12, 8)) is None   # Tuesday -> not the weekly day
 
 
 def test_v0256_long_stop_push():
