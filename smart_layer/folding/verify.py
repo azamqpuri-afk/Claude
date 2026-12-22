@@ -152,10 +152,15 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
     names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
     # item 15: a roll assembled from forms carries its CUT-TO-CUT scoreboard window; use it (keyed loom + ERP date)
     # instead of the whole-day sum, so the roll check matches the folding scoreboard check. No form -> whole-day below.
-    scb_by_ld = {}
+    scb_by_ld, degen = {}, set()
     for r in allrolls:
-        if r.get("erp_date") is not None and r.get("scoreboard_m") is not None:
-            scb_by_ld[(r["loom"], str(r["erp_date"])[:10], r.get("erp_sr") or 0)] = (r["scoreboard_m"], r.get("scoreboard_window"))
+        if r.get("erp_date") is None:
+            continue
+        kk = (r["loom"], str(r["erp_date"])[:10], r.get("erp_sr") or 0)
+        if r.get("scoreboard_m") is not None:
+            scb_by_ld[kk] = (r["scoreboard_m"], r.get("scoreboard_window"))
+        elif r.get("window_degenerate"):                   # cut coincides with the previous: no real window of its own
+            degen.add(kk)
 
     # the window
     lo, hi = _dt(d_from), _dt(d_to)
@@ -214,12 +219,16 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             # item 17(#5): a formless single sub-roll gets a 17c INFERRED cut-to-cut window (accumulate the scoreboard
             # from the previous cut to this roll's ERP metres, snap to a stop) instead of the whole-day sum that
             # over-counts the metres woven after the cut. Falls back to whole days when the inference cannot resolve.
+            formless = (loom, ds, sr) not in form_ld           # a sub-roll with no folding form of its own
             iw = (_infer_window(con, code_map, loom, code, prev_cut_dt, merged[loom][key]["erp_m"], ds)
-                  if (folding_on and cc is None and ndate[ds] <= 1 and code and prev_cut_dt is not None) else None)
+                  if (folding_on and cc is None and formless and (loom, ds, sr) not in degen
+                      and ndate[ds] <= 1 and code and prev_cut_dt is not None) else None)
             if cc is not None:
                 scb, win_label = cc[0], cc[1]
             elif iw is not None:
                 scb, win_label, this_cut_dt = iw
+            elif (loom, ds, sr) in degen:                      # degenerate window (coincident cut) -> keep None so the
+                scb, win_label = None, None                    # roll-check group-reconciles it with its sibling
             elif ndate[ds] <= 1 and win_from:                  # a single sub-roll that day -> whole-day fallback is safe
                 scb = _rolls._scoreboard_between(con, code_map, loom, _rolls._d(win_from), _rolls._d(win_to))
                 win_label = None

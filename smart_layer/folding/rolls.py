@@ -882,32 +882,36 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             if k in inferred_cut:
                 return inferred_cut[k]
             fr = rs[form_by_erp[k]] if k in form_by_erp else None
-            # (a) the roll's own paired form supplies the cut time. When its metres disagree with the ERP roll by more
-            # than 20% the form may be a mis-read or mis-paired (e.g. loom 9's 514 vs ERP 301), so its written time is
-            # held as a LAST RESORT: try the chain (b)/(c) first, and only use (a) if they give nothing.
+            # (b) the chain candidate: the NEXT ERP roll's form 'last cut', when dated on this ERP roll's date or the
+            # day before (the ERP entry is usually keyed the morning after the cut). Computed up front so it can win
+            # over a wildly-off own form below.
+            b_dt = None
+            nk = form_by_erp.get(tnext.get(k))
+            if nk is not None:
+                nf = rs[nk]
+                lc, ed = _d(nf.get("last_cut_date")), _d(erp_list[k]["date"])
+                if lc is not None and ed is not None and 0 <= (ed - lc).days <= 1:
+                    b_dt = _cut_dt(nf.get("last_cut_date"), nf.get("last_cut_time"))
+            # (a) the roll's own paired form supplies the cut time. When its metres are within 20% of the ERP roll it is
+            # trusted outright. When they are wildly off (a mis-read/mis-paired total, e.g. loom 9's 514 vs ERP 301) the
+            # time is suspect: if the chain (b) points to a cut more than 6 h away it wins; otherwise the own time is
+            # trusted only if it SNAPS to a real stop (a misread total does not make the TIME wrong - loom 35's 12:20
+            # snaps), else it is held as a last resort behind (b)/(c).
             a_dt = None
             if fr and fr.get("cut_time"):
                 dt = _cut_dt(fr.get("cut_date") or erp_list[k]["date"], fr["cut_time"])
                 if dt:
                     et, ft = erp_list[k].get("total") or 0, fr.get("forms_total_m")
                     if et and ft is not None and abs(ft - et) > 0.20 * abs(et):
-                        # metres wildly off: trust the time only if it SNAPS to a real stop (a misread total does not
-                        # make the TIME wrong - loom 35's 12:20 snaps; loom 9's bogus 3:36 does not), else prefer chain
+                        if b_dt is not None and abs((b_dt - dt).total_seconds()) > 6 * 3600:
+                            return b_dt
                         if _snap_cut(con, code_map.get(loom), dt, "end"):
                             return dt
                         a_dt = dt
                     else:
                         return dt
-            nk = form_by_erp.get(tnext.get(k))                     # (b) next ERP roll's form last-cut, if dated here
-            if nk is not None:
-                nf = rs[nk]
-                lc, ed = _d(nf.get("last_cut_date")), _d(erp_list[k]["date"])
-                # the ERP entry is usually keyed the morning after the cut, so accept a last-cut on the ERP date OR the
-                # day before it (ERP date = last-cut, or last-cut + 1 day).
-                if lc is not None and ed is not None and 0 <= (ed - lc).days <= 1:
-                    dt = _cut_dt(nf.get("last_cut_date"), nf.get("last_cut_time"))
-                    if dt:
-                        return dt
+            if b_dt is not None:                                   # (b) the chain cut
+                return b_dt
             if infer and tprev.get(k) is not None:                 # (c) infer from the previous cut + this ERP metres
                 code = code_map.get(loom)
                 prev = _erp_cut(tprev.get(k), infer=True)
@@ -941,6 +945,12 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 prev_dt = _erp_cut(prev_ei, infer=True)
                 day_from = _d(erp_list[prev_ei]["date"])
                 m, win, _approx = cut_to_cut_meters(con, code_map, loom, this_dt, prev_dt, day_from, rd)
+                # a DEGENERATE window: this cut coincides with the previous one (two cuts booked a few minutes apart, so
+                # one roll's real window landed on its sibling). Its scoreboard span is ~0, which is not this roll's
+                # production - drop it to None so the roll-check reconciles it with the sibling that carries the window.
+                if this_dt is not None and prev_dt is not None and 0 <= (this_dt - prev_dt).total_seconds() < 600:
+                    m = None
+                    r["window_degenerate"] = True          # cut coincides with the previous -> reconcile with the sibling
                 if win and this_dt is not None and ei in inferred_cut:
                     win = win + " (inferred cut)"          # mark a window whose end we had to infer
                 r["scoreboard_m"], r["scoreboard_window"] = m, win

@@ -5048,6 +5048,30 @@ def test_v0256_wildly_off_form_does_not_set_cut_time():
     assert "11/12/2026 3:30 PM" in w and "3:30 AM" not in w
 
 
+def test_v0256_chain_overrides_snapped_wildly_off_form():
+    # 0.25.6 item 17, live loom 9 12/12: the 12/12 ERP roll's own form (66, "3:36 AM") is 514 vs ERP 301 (>20% off) and
+    # its time happens to snap to a stop at 3:28 - but the NEXT form (255) puts the last-cut at 11/12 3:30 PM, a date
+    # 12 h away. When the own form is wildly off AND the chain's last-cut is >6 h away, the chain wins: the 12/12 roll
+    # ends at 11/12 3:30 PM (from the 08/12 cut), not at its own snapped 3:28/3:36 AM.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L9', 'LOOM-9')")
+    for d, m, sr in [("2026-12-08", 200, 1), ("2026-12-12", 301, 2), ("2026-12-15", 314, 3)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "9", "A", m, 1, "Q", sr, "B"))
+    def rd(fid, cd, ct, lcd, lct, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,'9',?,?,'SINGLE SIDE','Q',?,?,?,?,1)",
+                    (fid, "p%d" % fid, cd, ct, lcd, lct, m, json.dumps([{"length": str(m)}])))
+    rd(66, "2026-12-12", "3:36 AM", "2026-12-08", "3:07 PM", 514)       # 514 vs ERP 301 -> wildly off
+    rd(255, "2026-12-15", "9:00 AM", "2026-12-11", "3:30 PM", 335)      # next form's last-cut = 11/12 3:30 PM
+    con.execute("INSERT INTO loom_stops (loom_code, stop_time, restart_time) VALUES ('L9','2026-12-12 03:28:00','2026-12-12 03:40:00')")
+    con.commit()
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[9]), date(2026, 12, 15))}
+    w12 = rs["2026-12-12"]["scoreboard_window"] or ""
+    assert "11/12/2026 3:30 PM" in w12 and "3:28" not in w12 and "3:36" not in w12
+
+
 def test_v0256_wildly_off_form_time_kept_when_it_snaps():
     # 0.25.6 item 17: a misread TOTAL does not make the TIME wrong. When a wildly-off form's cut time SNAPS to a real
     # loom stop (within +/-10 min), that time is trusted for the cut (loom 35's 12:20) instead of falling to inference.
