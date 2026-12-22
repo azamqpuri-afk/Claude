@@ -1299,36 +1299,52 @@ def test_v0256_change_password(tmp_path):
 
 
 def test_v0256_long_stop_push():
-    # 0.25.6 item 6: push a loom stopped at least [monitor].long_stop_minutes. A still-open stop counts to 'now' and
-    # alerts even on the first run; completed historical stops are seeded on the first run (no backlog blast) and a new
-    # one pushes on the next run; a short stop never pushes; each stop pushes once.
+    # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress
+    # only as the loom's LATEST open episode on a FRESH scoreboard copy; every other NULL-restart row counts as 0 s.
+    # Completed episodes use stop->restart; >summary_over looms collapse to one push; a daily cap bounds it.
     from datetime import datetime as _dtm
     import smart_layer.pushes as P
-    con = store.open_store(":memory:")
-    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
-                    [("L7", "LOOM-7"), ("L9", "LOOM-9"), ("L11", "LOOM-11")])
-    con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
-                    [("2026-12-20", "7", "2026-12-20 08:00:00", "2026-12-20 11:00:00"),    # 3h completed
-                     ("2026-12-20", "9", "2026-12-20 09:30:00", None),                     # still open -> 2h30 at 12:00
-                     ("2026-12-20", "11", "2026-12-20 10:30:00", "2026-12-20 11:15:00")])  # 45m -> never
-    con.commit()
-    cfg = {"notify": {}, "monitor": {"long_stop_minutes": 120, "long_stop_lookback_days": 2}}
+    cfg = {"notify": {}, "monitor": {"long_stop_minutes": 120, "long_stop_lookback_days": 2,
+                                     "long_stop_fresh_minutes": 40, "long_stop_summary_over": 3, "long_stop_daily_cap": 10}}
     sent = []
     orig = P.notify.send
     P.notify.send = lambda cfg, title, body, **k: sent.append((title, body, k))
     try:
-        now = _dtm(2026, 12, 20, 12, 0, 0)
-        n = P.long_stops(cfg, con, now=now)                 # first run: still-open loom 9 pushes, completed loom 7 seeded
-        assert n == 1 and any("LOOM-9" in t for t, _b, _k in sent) and not any("LOOM-7" in t for t, _b, _k in sent)
-        assert not any("LOOM-11" in t for t, _b, _k in sent)       # the 45-minute stop never alerts
-        assert P.long_stops(cfg, con, now=now) == 0          # nothing new -> no repeat
-        # a NEW completed 2h+ stop on the next run pushes once
-        con.execute("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES "
-                    "('2026-12-20','7','2026-12-20 13:00:00','2026-12-20 15:30:00')")
+        # (A) the blast guard: 50 looms each with an UNCLOSED stop 3h ago and NOTHING newer -> the copy is stale and no
+        # open stop is trusted -> ZERO pushes (the old code would have queued ~50 "still stopped").
+        con = store.open_store(":memory:")
+        con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [(f"L{i}", f"LOOM-{i}") for i in range(1, 60)])
+        con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
+                        [("2026-12-20", str(i), "2026-12-20 09:00:00", None) for i in range(1, 51)])
         con.commit()
-        assert P.long_stops(cfg, con, now=_dtm(2026, 12, 20, 16, 0, 0)) == 1
+        assert P.long_stops(cfg, con, now=_dtm(2026, 12, 20, 12, 0, 0)) == 0   # stale (latest row 3h old) -> nothing
+        assert not sent
+
+        # (B) one genuinely in-progress stop on a FRESH copy -> exactly one push; a short stop and a stale open never fire
+        con = store.open_store(":memory:")
+        con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
+                        [("L7", "LOOM-7"), ("L9", "LOOM-9"), ("L11", "LOOM-11")])
+        con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
+                        [("2026-12-20", "9", "2026-12-20 09:30:00", None),                     # open 2h30 (the latest)
+                         ("2026-12-20", "11", "2026-12-20 11:40:00", "2026-12-20 11:55:00")])  # recent -> keeps copy fresh, 15m
+        con.commit()
+        n = P.long_stops(cfg, con, now=_dtm(2026, 12, 20, 12, 0, 0))
+        assert n == 1 and any("LOOM-9" in t and "still stopped" in b for t, b, _k in sent)
+        assert not any("LOOM-11" in t for t, _b, _k in sent)      # the 15-minute stop never alerts
+        assert P.long_stops(cfg, con, now=_dtm(2026, 12, 20, 12, 0, 0)) == 0   # same episode -> no repeat
+
+        # (C) many completed 2h+ stops in one tick collapse to ONE summary push
+        con = store.open_store(":memory:")
+        con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [(f"L{i}", f"LOOM-{i}") for i in (19, 20, 21, 22, 32)])
+        con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
+                        [("2026-12-20", str(i), "2026-12-20 06:00:00", "2026-12-20 09:00:00") for i in (19, 20, 21, 22, 32)])
+        store.set_state(con, "long_stops_seeded", True)      # an already-running install (not the first, backlog-seeding run)
+        con.commit()
+        sent.clear()
+        n = P.long_stops(cfg, con, now=_dtm(2026, 12, 20, 9, 30, 0))
+        assert n == 1 and len(sent) == 1 and "5 looms" in sent[0][0]           # one summary, not five pushes
         # off when the threshold is 0
-        assert P.long_stops({"notify": {}, "monitor": {"long_stop_minutes": 0}}, con, now=now) == 0
+        assert P.long_stops({"notify": {}, "monitor": {"long_stop_minutes": 0}}, con, now=_dtm(2026, 12, 20, 12, 0, 0)) == 0
     finally:
         P.notify.send = orig
 

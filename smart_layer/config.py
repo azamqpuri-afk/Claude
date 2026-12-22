@@ -123,9 +123,14 @@ DEFAULTS = {
     "monitor": {                                  # loom-monitor (scoreboard) efficiency
         "exclude_looms": [],                      # loom numbers to leave out of shed/mill scoreboard eff (idle/retired looms)
         "auto_exclude_idle": True,                # also drop looms with 0 production AND stopped the whole shift from the LIVE tile
-        "long_stop_minutes": 120,                 # 0.25.6 item 6: push a loom stopped at least this long (a still-open
+        "long_stop_minutes": 120,                 # 0.25.6 item 6: push a loom stopped at least this long (an in-progress
                                                   # stop counts to 'now'); 0 turns the alert off. Needs loom_stops data.
-        "long_stop_lookback_days": 2},            # only consider stops within this many days, so old data is not re-alerted
+        "long_stop_lookback_days": 2,             # only consider stops within this many days, so old data is not re-alerted
+        "long_stop_fresh_minutes": 40,            # an in-progress (open) stop is trusted only if the scoreboard copy is
+                                                  # this fresh; stale -> push nothing (the 'not updating' alert covers it)
+        "long_stop_merge_minutes": 2,             # merge stop rows within this many minutes into ONE stop episode
+        "long_stop_summary_over": 3,              # more than this many looms in one tick -> a single summary push
+        "long_stop_daily_cap": 10},               # never send more than this many long-stop pushes in a day
     "approvals": {                                # 0.25 Approvals: sign ERP gate-pass / doc PDFs and file them on the owner's Drive
         "enabled": False,                         # OFF until a mill turns it on
         "start_date": "",                         # go-live date: docs on/after this are the live queue

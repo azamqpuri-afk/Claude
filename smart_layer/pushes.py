@@ -152,13 +152,19 @@ def _stop_dt(v):
 
 
 def long_stops(cfg, con, now=None):
-    """0.25.6 item 6: push each loom stop that has lasted at least [monitor].long_stop_minutes (default 120). A stop
-    with no restart yet counts from its start to `now`, so a loom down right now raises the alarm. Deduped per
-    (loom, stop_time); quiet-hours aware; the first run seeds the dedupe set so an existing backlog is not sent at once.
-    Needs loom_stops data (optional) and is off when long_stop_minutes is 0."""
+    """0.25.6 item 6: push looms stopped at least [monitor].long_stop_minutes (default 120).
+
+    The scoreboard's stop log is noisy: most stops are logged with NO restart and are never closed, and a loom that
+    stays down has its restart rewritten to the poll time. So a NULL restart does NOT mean "still stopped": a stop is
+    IN PROGRESS only when it is the loom's LATEST stop episode, still open, AND the scoreboard copy is fresh (< fresh
+    minutes). Every other open row counts as 0 s. Completed episodes use stop->restart. Rows within merge_minutes are
+    one episode (one push per loom per episode). More than summary_over looms in one tick collapse to ONE summary push,
+    and no more than daily_cap pushes go out in a day. Quiet-hours aware; needs loom_stops; off when the threshold is 0.
+    """
     if _quiet(cfg):
         return 0
-    mins = float(cfg["monitor"].get("long_stop_minutes", 120) or 0)
+    m = cfg["monitor"]
+    mins = float(m.get("long_stop_minutes", 120) or 0)
     if mins <= 0:
         return 0
     try:
@@ -167,44 +173,86 @@ def long_stops(cfg, con, now=None):
     except Exception:
         return 0
     now = now or datetime.now()
-    look = int(cfg["monitor"].get("long_stop_lookback_days", 2) or 2)
+    look = int(m.get("long_stop_lookback_days", 2) or 2)
+    fresh_s = float(m.get("long_stop_fresh_minutes", 40) or 40) * 60.0
+    merge_s = float(m.get("long_stop_merge_minutes", 2) or 2) * 60.0
+    summary_over = int(m.get("long_stop_summary_over", 3) or 3)
+    cap = int(m.get("long_stop_daily_cap", 10) or 10)
     since = (now - timedelta(days=look)).date().isoformat()
-    rows = con.execute("""SELECT loom_code, stop_time, restart_time FROM loom_stops
-                          WHERE stop_time IS NOT NULL AND COALESCE(stop_date, '') >= ? ORDER BY stop_time""",
-                       (since,)).fetchall()
-    first_run = store.get_state(con, "long_stops_seeded", None) is None
-    done = set(store.get_state(con, "long_stops_pushed", []) or [])
-    names = {}                                            # key by code AND by loom number, so 'L9' and '9' both resolve
-    for code, nm in con.execute("SELECT loom_code, loom_name FROM looms"):
-        names[str(code)] = nm
-        if _lnum(code) is not None:
-            names.setdefault(str(_lnum(code)), nm)
-    sent, seen = 0, set()
-    for loom, st, rt in rows:
+    byloom, latest = {}, None
+    for loom, st, rt in con.execute("""SELECT loom_code, stop_time, restart_time FROM loom_stops
+            WHERE stop_time IS NOT NULL AND COALESCE(stop_date, '') >= ? ORDER BY loom_code, stop_time""", (since,)):
         sdt = _stop_dt(st)
         if sdt is None:
             continue
-        edt = _stop_dt(rt) if rt else now
-        if edt is None or edt < sdt:
-            continue
-        dur = (edt - sdt).total_seconds() / 60.0
-        if dur < mins:
-            continue
-        key = f"{loom}|{str(st)[:19]}"
-        seen.add(key)
-        # on the first run skip COMPLETED historical stops (seed only) but still alert a loom that is DOWN RIGHT NOW
-        if (first_run and rt) or key in done:
-            continue
-        hh, mm = int(dur // 60), int(dur % 60)
-        nm = names.get(str(loom)) or (names.get(str(_lnum(loom))) if _lnum(loom) is not None else None) or f"loom {loom}"
-        still = " · still stopped" if not rt else ""
-        outbox.queue(con, f"longstop-{key}", f"⏸️ {nm} stopped {hh}h {mm:02d}m{still}",
-                     f"{nm} stopped at {dmy_time(sdt)} — down {hh}h {mm:02d}m{still}.", priority="high", tags="warning")
-        sent += 1
+        rdt = _stop_dt(rt)
+        latest = max(x for x in (latest, sdt, rdt) if x is not None)
+        byloom.setdefault(str(loom), []).append((sdt, rdt))
+    if latest is None:
+        return 0
+    data_fresh = (now - latest).total_seconds() <= fresh_s          # trust an OPEN stop only on a fresh scoreboard copy
+    cands = []                                                      # (loom, start_dt, dur_min, open)
+    for loom, lst in byloom.items():
+        eps = []                                                    # merge rows within merge_s into one episode
+        for sdt, rdt in lst:
+            if eps and (sdt - eps[-1]["last"]).total_seconds() <= merge_s:
+                eps[-1]["last"], eps[-1]["end"] = sdt, rdt          # extend; the last row's restart is the episode end
+            else:
+                eps.append({"start": sdt, "last": sdt, "end": rdt})
+        for i, ep in enumerate(eps):
+            if ep["end"] is None:                                   # open: counts only as the latest episode on fresh data
+                if i != len(eps) - 1 or not data_fresh:
+                    continue
+                dur, is_open = (now - ep["start"]).total_seconds() / 60.0, True
+            else:
+                dur, is_open = (ep["end"] - ep["start"]).total_seconds() / 60.0, False
+            if dur >= mins:
+                cands.append((loom, ep["start"], dur, is_open))
+    first_run = store.get_state(con, "long_stops_seeded", None) is None
+    done = set(store.get_state(con, "long_stops_pushed", []) or [])
+    key = lambda c: f"{c[0]}|{c[1].isoformat()[:19]}"              # noqa: E731
+    seen = {key(c) for c in cands}
+    # first run: seed COMPLETED episodes (no backlog blast) but still alert a loom that is in-progress right now
+    new = [c for c in cands if key(c) not in done and not (first_run and not c[3])]
     store.set_state(con, "long_stops_pushed", sorted(done | seen)[-5000:])
     store.set_state(con, "long_stops_seeded", True)
-    if sent:
-        outbox.flush(con, cfg)
+    if not new:
+        return 0
+    day = now.date().isoformat()                                   # daily cap, reset each day
+    dc = store.get_state(con, "long_stops_day", None) or {}
+    used = int(dc.get(day, 0)) if isinstance(dc, dict) else 0
+    if used >= cap:
+        return 0
+
+    def nm(loom):
+        return names.get(str(loom)) or (names.get(str(_lnum(loom))) if _lnum(loom) is not None else None) or f"loom {loom}"
+    names = {}
+    for code, name in con.execute("SELECT loom_code, loom_name FROM looms"):
+        names[str(code)] = name
+        if _lnum(code) is not None:
+            names.setdefault(str(_lnum(code)), name)
+    looms_hit = sorted({c[0] for c in new}, key=lambda x: (_lnum(x) if _lnum(x) is not None else 1 << 30))
+    sent = 0
+    if len(looms_hit) > summary_over or used + len(new) > cap:      # collapse to ONE summary push (shed-wide / many)
+        names_list = ", ".join(str(_lnum(x) if _lnum(x) is not None else x) for x in looms_hit)
+        hrs = int(mins // 60)
+        outbox.queue(con, f"longstops-{day}-{int(now.timestamp())}", f"⏸️ {len(looms_hit)} looms stopped >{hrs}h",
+                     f"{len(looms_hit)} looms stopped over {hrs}h: {names_list}.", priority="high", tags="warning")
+        sent = 1
+    else:
+        for loom, start, dur, is_open in sorted(new, key=lambda c: c[1]):
+            hh, mm = int(dur // 60), int(dur % 60)
+            still = " · still stopped" if is_open else ""
+            outbox.queue(con, f"longstop-{key((loom, start, dur, is_open))}", f"⏸️ {nm(loom)} stopped {hh}h {mm:02d}m{still}",
+                         f"{nm(loom)} stopped at {dmy_time(start)} — down {hh}h {mm:02d}m{still}.", priority="high", tags="warning")
+            sent += 1
+    if isinstance(dc, dict):
+        dc = {k: v for k, v in dc.items() if k >= since}           # prune old days
+    else:
+        dc = {}
+    dc[day] = used + sent
+    store.set_state(con, "long_stops_day", dc)
+    outbox.flush(con, cfg)
     return sent
 
 
