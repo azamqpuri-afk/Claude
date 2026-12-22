@@ -300,11 +300,18 @@ def _folding_line(con, cfg):
             health = " · ⚠️ " + ", ".join(bits)
             if h["last_error"]:
                 health += f" (last: {h['last_error'][:70]})"
-        if not total and not health:
+        chase = ""                                       # 0.25.6: ERP rolls still waiting for a folding form (>24h)
+        try:
+            n = len(folding.verify.missing_form_chase(con, cfg))
+            if n:
+                chase = f" · ⏳ {n} roll(s) awaiting a form"
+        except Exception:
+            pass
+        if not total and not health and not chase:
             return None
-        if not total:                                    # no rolls but reads are failing — still raise the alarm
-            return f"📒 Folding: no rolls read{health}"
-        return f"📒 Folding: {total} roll(s) · {c.get('accepted', 0)} OK · {c.get('problem', 0)} need you{health}"
+        if not total:                                    # no rolls read yet — still raise a read alarm or the chase
+            return f"📒 Folding: no rolls read{health}{chase}"
+        return f"📒 Folding: {total} roll(s) · {c.get('accepted', 0)} OK · {c.get('problem', 0)} need you{health}{chase}"
     except Exception:
         return None
 

@@ -252,6 +252,42 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             "total": len(rows)}
 
 
+def missing_form_chase(con, cfg, now=None, lookback_days=21):
+    """0.25.6 item 17: the folding person's chase list — ERP production rolls that still have NO folding form more than
+    [folding].missing_form_hours after the cut. A roll whose form was folded in from another cut (the '2 cuts in one
+    ERP entry' case) counts as having a form. Returns [{loom_no, loom, erp_date, erp_m, days}], newest first; empty when
+    folding is off. The owner sees only the count (morning line); the folding kiosk shows the list."""
+    g = cfg["folding"]
+    if not g.get("enabled"):
+        return []
+    hours = float(g.get("missing_form_hours", 24) or 24)
+    start = _rolls._d(g.get("start_date"))
+    now = now if now is not None else date.today()
+    lo = now - timedelta(days=lookback_days)
+    have_form = set()
+    for r in _rolls.assemble(con, cfg, now):
+        if r.get("erp_date") and r.get("erp_total_m") is not None:
+            have_form.add((r["loom"], str(r["erp_date"])[:10]))
+    erp_by_loom, _ = _rolls._erp_rolls(con)
+    code_map = _rolls._loom_code_map(con)
+    names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+    out = []
+    for loom, erps in erp_by_loom.items():
+        merged = {}
+        for e in erps:
+            merged[str(e["date"])[:10]] = merged.get(str(e["date"])[:10], 0.0) + (e["total"] or 0)
+        for ds, m in merged.items():
+            d = _rolls._d(ds)
+            if d is None or d < lo or (start and d < start) or (loom, ds) in have_form:
+                continue
+            if (now - d).days * 24 < hours:                 # not old enough yet to chase
+                continue
+            out.append({"loom_no": loom, "loom": names.get(code_map.get(loom), str(loom)),
+                        "erp_date": ds, "erp_m": round(m, 1), "days": (now - d).days})
+    out.sort(key=lambda r: (r["erp_date"], r["loom_no"]), reverse=True)
+    return out
+
+
 def summary_line(d):
     """The one-line morning summary, e.g. 'ERP production 07-Dec: 34 rolls — 29 ✓, 2 ◐, 1 ⚠, 2 ❌ (loom 6, loom 22)'."""
     parts = ", ".join(f"{n} {ic}" for n, ic in _disp(d["counts"]) if n)

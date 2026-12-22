@@ -1900,9 +1900,17 @@ async function loadFolding(){
       '<td>'+esc(r.quality||"—")+'</td><td class="num">'+num(r.forms_total_m)+(r.est_total_m!=null?' <span style="color:var(--amber)">(est '+num(r.est_total_m)+')</span>':"")+'</td><td class="num">'+num(r.erp_total_m)+'</td>'+
       '<td class="num" '+dc+'>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</td><td class="num muted">'+num(r.scoreboard_m)+'</td><td>'+st+' '+flags+' '+info+'</td></tr>';
   }).join("");
-  $("#fold-body").innerHTML = (data.rolls||[]).length
+  var chase=sum.chase||[];                     // 0.25.6: ERP rolls still waiting for a folding form (>24h)
+  var chaseHtml="";
+  if(chase.length){
+    var crows=chase.map(function(r){return '<tr><td>'+esc(r.loom)+'</td><td class="muted">'+dshort(r.erp_date)+'</td><td class="num">'+num(r.erp_m)+'</td><td class="num">'+num(r.days)+'d</td></tr>';}).join("");
+    chaseHtml='<div class="card" style="margin-bottom:14px;border-left:3px solid var(--amber)"><div class="hd"><h3>⏳ Awaiting a folding form <span class="tag mid">'+chase.length+'</span></h3></div>'+
+      '<p class="muted" style="margin:2px 2px 8px">These ERP rolls have no folding form yet (more than a day after the cut). Please photograph and upload the form.</p>'+
+      '<div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>ERP date</th><th>ERP m</th><th>Waiting</th></tr></thead><tbody>'+crows+'</tbody></table></div></div>';
+  }
+  $("#fold-body").innerHTML = chaseHtml + ((data.rolls||[]).length
     ? '<div class="card"><div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>Cut</th><th>Quality</th><th>Forms m</th><th>ERP m</th><th>Diff</th><th>Scb m</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>'
-    : '<p class="cnote">'+(probonly?"Nothing needs a look — every roll matches the ERP.":"No folding rolls yet. Turn on [folding] and sync, or seed the demo.")+'</p>';
+    : '<p class="cnote">'+(probonly?"Nothing needs a look — every roll matches the ERP.":"No folding rolls yet. Turn on [folding] and sync, or seed the demo.")+'</p>');
   var pq=(sum.by_quality||[]).map(function(q){return '<tr><td>'+esc(q.quality||"—")+'</td><td class="num">'+num(q.meters)+'</td><td class="num">'+(q.rejection_pct==null?"—":q.rejection_pct+"%")+'</td></tr>';}).join("");
   if(pq) $("#fold-body").innerHTML += '<div class="card" style="margin-top:14px"><div class="hd"><h3>By quality</h3></div><div class="tscroll"><table class="edtbl"><thead><tr><th>Quality</th><th>Metres</th><th>Rejection %</th></tr></thead><tbody>'+pq+'</tbody></table></div></div>';
   if($("#fold-probonly")) $("#fold-probonly").onchange=loadFolding;

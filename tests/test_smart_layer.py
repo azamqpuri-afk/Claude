@@ -4729,6 +4729,44 @@ def test_v0256_loom35_two_cuts_one_erp():
     assert not any("no_erp" in (r.get("flags") or []) for r in rolls_out)
 
 
+def test_v0256_missing_form_chase():
+    # 0.25.6 item 17: the folding person's chase list — ERP production rolls with NO folding form more than
+    # missing_form_hours (24h) after the cut. A roll that has a form, and a roll not yet 24h old, are excluded.
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L7', 'LOOM-7')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    [("2026-12-10", "7", "A", 200, 1, "Q", 0, "b1"), ("2026-12-12", "7", "A", 150, 1, "Q", 1, "b1")])
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                "forms_total_m, pieces_json, ok) VALUES ('p1',0,'7','2026-12-10','9:00 AM','SINGLE SIDE','Q',200,?,1)",
+                (json.dumps([{"length": "200"}]),))
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[7], start_date="2026-12-01")
+    chase = verify.missing_form_chase(con, cfg, now=date(2026, 12, 20))
+    assert [c["erp_date"] for c in chase] == ["2026-12-12"]        # 10/12 has a form; 12/12 does not
+    assert chase[0]["erp_m"] == 150.0 and chase[0]["days"] == 8
+    # the 12/12 roll is not chased until it is more than 24h old
+    assert verify.missing_form_chase(con, cfg, now=date(2026, 12, 12)) == []
+    # folding off -> no chase
+    assert verify.missing_form_chase(con, _fold_cfg(valid_looms=[7], enabled=False), now=date(2026, 12, 20)) == []
+
+
+def test_v0256_morning_line_shows_chase():
+    # 0.25.6 item 17: the owner's morning folding line surfaces the count of ERP rolls still awaiting a form.
+    from datetime import timedelta
+    import smart_layer.pushes as P
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L7', 'LOOM-7')")
+    old = (date.today() - timedelta(days=4)).isoformat()      # an ERP roll from 4 days ago, no folding form
+    con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                "VALUES (?,?,?,?,?,?,?,?)", (old, "7", "A", 150, 1, "Q", 0, "b1"))
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[7], start_date="2026-01-01")
+    line = P._folding_line(con, cfg)
+    assert line and "awaiting a form" in line and "1 roll" in line
+
+
 def test_v0256_forms_are_evidence_verdict():
     # 0.25.6 item 17: forms are evidence; the ERP-vs-scoreboard (cut-to-cut) verdict decides. Within tol a form-reading
     # problem is demoted to info (OK roll); ERP below scoreboard beyond tol stays a 'needs you' roll with the form

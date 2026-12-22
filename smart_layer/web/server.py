@@ -1045,7 +1045,12 @@ class App:
         from .. import folding
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
-            return folding.engine.summary(con, self.cfg, day)
+            out = folding.engine.summary(con, self.cfg, day)
+            try:
+                out["chase"] = folding.verify.missing_form_chase(con, self.cfg)   # 0.25.6: ERP rolls still awaiting a form
+            except Exception:
+                out["chase"] = []
+            return out
         finally:
             con.close()
 
