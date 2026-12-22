@@ -4779,6 +4779,33 @@ def test_v0256_cut_with_no_later_erp_waits():
     assert r22["last_cut_date"] == "2026-12-21"           # majority last-cut date, not the mis-read 12/12
 
 
+def test_v0256_dedup_and_ampm_across_photos():
+    # 0.25.6 item 17, live loom 2: the same cut was photographed twice (df0f, ea88), each photo a P.S (75.25) + TK
+    # (73.25); one side's time read '2:50 AM' instead of '2:50 PM'. The duplicate panels must be dropped and the AM/PM
+    # flip fixed, so it is ONE roll (148.5, cut 2:50 PM) paired to the one 16/12 ERP roll - not two half rolls.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L2', 'LOOM-2')")
+    for d, m, sr in [("2026-12-13", 160, 1), ("2026-12-16", 149, 2)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "2", "A", m, 1, "Q", sr, "B"))
+    def rd(fid, ct, side, m, ph):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, forms_total_m, pieces_json, ok) VALUES (?,?,0,'2','2026-12-16',?,?,'Q','2026-12-13',?,?,1)",
+                    (fid, ph, ct, side, m, json.dumps([{"length": str(m)}])))
+    rd(301, "2:50 AM", "P.S", 75.25, "df0f")      # one side's AM/PM mis-read
+    rd(300, "2:50 PM", "TK", 73.25, "df0f")
+    rd(190, "2:50 PM", "P.S", 75.25, "ea88")      # the same cut, second photo
+    rd(189, "2:50 PM", "TK", 73.25, "ea88")
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[2])
+    out = rolls.assemble(con, cfg, date(2026, 12, 16))
+    assert len(out) == 1                                     # one cut, not two half rolls
+    r = out[0]
+    assert r["forms_total_m"] == 148.5 and r["erp_total_m"] == 149.0 and r["cut_time"] == "2:50 PM"
+    assert sorted(r["sides_present"]) == ["P.S", "TK"]
+
+
 def test_v0256_cut_chain_pairing():
     # 0.25.6 item 17: pair by the CUT CHAIN, not the nearest date. Live loom 3: ERP 17/12 (265) is the 16/12 cut, which
     # has no form; ERP 19/12 (177) is the 18/12 form (its '475' is a mis-read 175). The 18/12 form's LAST CUT is 16/12,

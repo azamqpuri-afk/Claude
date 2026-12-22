@@ -455,6 +455,43 @@ def _photo_cuts(readings, window, sides_cfg):
                 r.setdefault("pinfo", set()).add("sides_from_photo")
 
 
+def _canonical_cut(readings):
+    """Item 17(#3): reconcile a loom's forms on ONE cut date across DIFFERENT photos.
+    (1) AM/PM flip - when forms share the same clock H:MM but disagree on AM/PM (a mis-read tick), take the majority
+        meridiem (e.g. one '2:50 AM' among three '2:50 PM' becomes PM).
+    (2) duplicate photo - drop a form that repeats another's (side, metres); the same panel photographed twice would
+        otherwise split the cut into two rolls. Mutates cut times in place; returns the kept readings."""
+    from collections import defaultdict, Counter
+    byld = defaultdict(list)
+    for r in readings:
+        if r.get("cut_date"):
+            byld[(r["loom"], r["cut_date"])].append(r)
+    for grp in byld.values():
+        clock = defaultdict(list)                       # forms sharing a 12-hour clock position (H:MM mod 12h)
+        for r in grp:
+            mm = _mins(r["cut_time"])
+            ct = (r.get("cut_time") or "").upper()
+            if mm is not None and ("AM" in ct or "PM" in ct):
+                clock[mm % 720].append(r)
+        for forms in clock.values():
+            ap = Counter("PM" if _mins(r["cut_time"]) >= 720 else "AM" for r in forms)
+            if len(ap) > 1:
+                maj = ap.most_common(1)[0][0]
+                for r in forms:
+                    cur = "PM" if _mins(r["cut_time"]) >= 720 else "AM"
+                    if cur != maj:
+                        r["cut_time"] = re.sub(r"(?i)\b(am|pm)\b", maj, r["cut_time"])
+                        r.setdefault("pinfo", set()).add("time_from_photo")
+        seen = set()                                    # (2) drop a duplicate panel photographed twice
+        for r in sorted(grp, key=lambda x: (x.get("id") or 0)):
+            key = (r["side"], round(r["forms_total_m"] or 0, 1))
+            if r["side"] and r.get("forms_total_m") is not None and key in seen:
+                r["_drop"] = True
+            else:
+                seen.add(key)
+    return [r for r in readings if not r.get("_drop")]
+
+
 def _readings(con, start):
     """The per-form OCR readings that carry a loom and a cut date, newest first. One photo can yield several."""
     rows = []
@@ -528,6 +565,7 @@ def assemble(con, cfg, as_of=None):
 
     readings = _readings(con, start)
     _photo_cuts(readings, window, sides_cfg)     # item 17(a): same-photo side-collision -> one cut
+    readings = _canonical_cut(readings)          # item 17(#3): AM/PM flip + drop a duplicate photo of one cut
     erp, erp_meta = _erp_rolls(con)
     code_map = _loom_code_map(con)
 
