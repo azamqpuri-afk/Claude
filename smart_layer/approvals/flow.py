@@ -8,7 +8,7 @@ signing. Every outward effect (ERP fetch, stamp, Drive) is injectable, so the wh
 
 import re
 
-from . import engine, reports, sign, drive as drivemod
+from . import engine, reports, sign, drive as drivemod, veriflog
 
 _DATE_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}$")             # an erp_no that is itself a date (date-keyed doc types)
 
@@ -183,9 +183,13 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
     display = row_name(doctype_cfg, doc_type, row)                   # per-row doc_name / type name
     printed = str(row.get("doc_no") or row.get("printed_no") or _printed_no(erp_no) or "")
     name, tail = drivemod.signed_name(display, printed, erp_date, code, version=version)
+    # a random public verify code for this signed version; the QR points at the public verify page when configured
+    vcode = engine.new_verify_code()
+    stamp_time = _approve_stamp_time()
     signed, _placement = (stamp_fn or sign.stamp_pdf)(
         pdf, signature, payload, dict(doctype_cfg.get("stamp") or {}),
-        signer=str(acfg.get("signer_name") or ""), approved_at=_approve_stamp_time(), ref=tail)
+        signer=str(acfg.get("signer_name") or ""), approved_at=stamp_time, ref=tail,
+        qr_content=(veriflog.verify_url(cfg, vcode) or None))
 
     # 3. file into the owner's Drive
     dv = drive_obj
@@ -202,9 +206,89 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
                                    archive_folder=(acfg.get("archive_folder") or "Archive"),
                                    replace=(version > 1), replaced_as=replaced_as)
 
-    # 4. record the snapshot + Drive ref, finalise this version
-    return engine.record_approval(con, doc_type, erp_no, snap_hash, snap_json,
-                                  res["file_id"], res["name"], sign.qr_text(payload), who)
+    # 4. record the snapshot + Drive ref + the verify code, finalise this version (qr_payload keeps the full JSON)
+    r = engine.record_approval(con, doc_type, erp_no, snap_hash, snap_json,
+                               res["file_id"], res["name"], sign.qr_text(payload), who, verify_code=vcode)
+    # 5. best-effort: append a row to the public Verification Log sheet. A failure MUST NOT undo the approve (the doc
+    #    is signed + filed); sync_pending() retries unlogged rows on the next sync.
+    _log_verification(con, cfg, doc_type, erp_no, display, printed, erp_date, who, stamp_time, vcode, "APPROVED")
+    return r
+
+
+def _log_verification(con, cfg, doc_type, erp_no, display, printed, erp_date, who, approved_at, vcode, status):
+    """Append one approved row to the owner's Verification Log sheet, best-effort. Marks verify_logged=1 on success;
+    on any failure it is swallowed and left for sync_pending() to retry. No-op when the feature is not configured."""
+    if not veriflog.enabled(cfg):
+        return
+    try:
+        svc, err = veriflog.service(cfg)
+        if not svc:
+            return
+        veriflog.ensure_header(svc, cfg["approvals"].get("verification_sheet_id"))
+        veriflog.append(svc, cfg["approvals"].get("verification_sheet_id"),
+                        veriflog.row_values(vcode, display, printed, erp_date, who, approved_at, status))
+        with con:
+            con.execute("UPDATE approvals SET verify_logged=1 WHERE doc_type=? AND erp_no=? AND verify_code=?",
+                        (doc_type, erp_no, vcode))
+    except Exception:
+        pass                                               # never block the approve; sync_pending() will retry
+
+
+def _dmy_time(iso):
+    """A stored ISO timestamp shown 'dd/mm/yyyy hh:mm AM/PM' (owner date rule), for a reconstructed log row."""
+    from datetime import datetime
+    s = str(iso or "")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:len("2026-12-20 09:15:00")], fmt).strftime("%d/%m/%Y %I:%M %p")
+        except ValueError:
+            continue
+    return _dmy(iso)
+
+
+def sync_verifications(con, cfg):
+    """Retry the Verification Log append for approved rows whose earlier write failed (verify_logged=0). Best-effort,
+    bounded; returns the count newly logged. No-op when the feature is off. A reconstructed row uses the doc_type as
+    the type label (the pretty display name is only available at approve time); the common path logs on the first try."""
+    if not veriflog.enabled(cfg):
+        return 0
+    rows = con.execute("SELECT doc_type, erp_no, verify_code, decided_by, decided_at, erp_date FROM approvals "
+                       "WHERE state='approved' AND COALESCE(verify_logged,0)=0 AND verify_code IS NOT NULL "
+                       "AND verify_code!='' ORDER BY id LIMIT 50").fetchall()
+    if not rows:
+        return 0
+    svc, _err = veriflog.service(cfg)
+    if not svc:
+        return 0
+    sid = cfg["approvals"].get("verification_sheet_id")
+    try:
+        veriflog.ensure_header(svc, sid)
+    except Exception:
+        return 0
+    n = 0
+    for dt, no, vcode, who, decided_at, erp_date in rows:
+        try:
+            veriflog.append(svc, sid, veriflog.row_values(vcode, dt, "", erp_date, who, _dmy_time(decided_at), "APPROVED"))
+            with con:
+                con.execute("UPDATE approvals SET verify_logged=1 WHERE doc_type=? AND erp_no=? AND verify_code=?",
+                            (dt, no, vcode))
+            n += 1
+        except Exception:
+            break                                          # sheet is down; stop and retry on the next sync
+    return n
+
+
+def _reconcile_status(cfg, verify_code, status):
+    """Best-effort: set a signed version's row in the Verification Log to WITHDRAWN / CHANGED. Swallows every error
+    (the status in the sheet is a convenience; the signed PDF and the approve record are the source of truth)."""
+    if not (veriflog.enabled(cfg) and str(verify_code or "").strip()):
+        return
+    try:
+        svc, err = veriflog.service(cfg)
+        if svc:
+            veriflog.set_status(svc, cfg["approvals"].get("verification_sheet_id"), verify_code, status)
+    except Exception:
+        pass
 
 
 def board(con, cfg, mapping, role):
@@ -450,6 +534,7 @@ def withdraw(con, cfg, mapping, doc_type, erp_no, reason, who, *, to_sender=Fals
                                cur["pdf_name"], wname, new_bytes=restamped)
 
     engine.withdraw(con, doc_type, erp_no, reason, who, wname)       # mark the signed version withdrawn (kept as history)
+    _reconcile_status(cfg, cur.get("verify_code"), "WITHDRAWN")      # best-effort: flip the public verify row
     engine.new_version(con, doc_type, erp_no, erp_date, who)         # reopen a clean version for re-approval
     if to_sender:
         engine.send_back(con, doc_type, erp_no, reason, who)
@@ -468,4 +553,8 @@ def recheck(con, cfg, mapping, doc_type, erp_no):
     if not row:
         return engine.current(con, doc_type, erp_no)
     nd = int(cfg["approvals"].get("snapshot_round", 3) or 3)
-    return engine.detect_change(con, doc_type, erp_no, engine.snapshot_hash(snapshot_fields(row), nd))
+    before = engine.current(con, doc_type, erp_no)
+    r = engine.detect_change(con, doc_type, erp_no, engine.snapshot_hash(snapshot_fields(row), nd))
+    if r and r.get("state") == "changed" and (before or {}).get("state") == "approved":
+        _reconcile_status(cfg, r.get("verify_code"), "CHANGED")      # ERP edited after signing: flag it on the public row
+    return r

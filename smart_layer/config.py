@@ -138,6 +138,8 @@ DEFAULTS = {
         #                                           each type's own subfolder is found BY NAME under it (drive_folder in the mapping)
         "test_folder_id": "",                     # SAFETY: while set, signed PDFs file here instead of approved_folder_id, so a
         #                                           build can be validated end-to-end before the owner's real folders are touched
+        "verify_base_url": "",                    # public Apps Script /exec URL for the QR verify page; empty = JSON-in-QR
+        "verification_sheet_id": "",              # the owner's private "Verification Log" Google Sheet id (set at install)
         "archive_folder": "Archive",              # replaced copies move to "Archive/<same subfolder name>" under Approved
         "file_prefix": "SL",                      # signed-file name prefix: "<prefix>(<approval id>) - SIGNED - <code>-<yyyymmdd>.pdf"
         "share_viewers": [],                      # emails to add as Viewer on folders WE create in the approvals tree

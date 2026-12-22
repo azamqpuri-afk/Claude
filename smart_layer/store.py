@@ -244,8 +244,13 @@ def create(con):
                 " snapshot_hash TEXT, snapshot_json TEXT, pdf_drive_id TEXT, pdf_name TEXT, qr_payload TEXT, "
                 " finalised INTEGER DEFAULT 0, reminded_at TEXT, error TEXT, created_at TEXT, updated_at TEXT, "
                 " UNIQUE(doc_type, erp_no, version))")
-    if "error" not in [r[1] for r in con.execute("PRAGMA table_info(approvals)")]:   # migrate a pre-0.25.0 store
+    _appr_cols = [r[1] for r in con.execute("PRAGMA table_info(approvals)")]
+    if "error" not in _appr_cols:                                   # migrate a pre-0.25.0 store
         con.execute("ALTER TABLE approvals ADD COLUMN error TEXT")
+    if "verify_code" not in _appr_cols:                             # 0.25.6: random public verify code (QR -> Sheet page)
+        con.execute("ALTER TABLE approvals ADD COLUMN verify_code TEXT")
+    if "verify_logged" not in _appr_cols:                           # 0.25.6: 1 once the verify row reached the log sheet
+        con.execute("ALTER TABLE approvals ADD COLUMN verify_logged INTEGER DEFAULT 0")
     # 0.25.4: a permanent comment thread per document (send-back correction/question, approve notes, sender replies).
     # Kept across re-approval versions and withdrawals - never deleted - so it is keyed by (doc_type, erp_no), not version.
     con.execute("CREATE TABLE IF NOT EXISTS approval_comments "

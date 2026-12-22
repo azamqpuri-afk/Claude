@@ -213,7 +213,7 @@ def _stamp_text_lines(signer, approved_at, ref, one_line):
 
 
 def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_white=245,
-              signer=None, approved_at=None, ref=None):
+              signer=None, approved_at=None, ref=None, qr_content=None):
     """Stamp the signature + a QR of `payload` onto the ERP PDF at the type's box (or a clear fallback). Returns
     (signed_bytes, placement) where placement = {how, page, x, y, w, h, qr_text}. The source page count is preserved
     and no ERP data is altered - this only overlays on top. `positions` may be injected (tests); otherwise they are
@@ -241,7 +241,9 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
     except Exception as exc:
         raise SignError(f"could not read the signature image: {str(exc)[:80]}")
 
-    text = qr_text(payload)
+    # the QR encodes the public verify URL when one is given (short, easy to scan), else the stable JSON payload. The
+    # DB keeps the JSON (qr_payload) regardless; placement.qr_text reflects what the QR actually encodes.
+    text = str(qr_content) if qr_content else qr_text(payload)
     qr = _qr_image(text)
 
     inset = 2.0

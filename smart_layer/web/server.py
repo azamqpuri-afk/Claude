@@ -2097,8 +2097,9 @@ def handler(app):
 
         def do_GET(self):
             p0 = self.path.partition("?")[0]
-            if p0 == "/verify" or p0.startswith("/verify/"):            # 0.25: the ONE page reachable with no login
-                return self._verify(p0[len("/verify/"):] if p0.startswith("/verify/") else "")
+            # 0.25.6: the anonymous /verify page is dropped. The QR now points at a standalone public Apps Script page
+            # (backed by the owner's Verification Log sheet); the owner's own detailed check stays INSIDE the dashboard
+            # behind login, reachable from the approval card. So /verify falls through to the normal auth gate below.
             # the home-screen icon + manifest are fetched before sign-in, so serve them with no auth
             if p0 in ("/manifest.webmanifest", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
                 code, body, ctype, hdrs = get_response(app, p0, "")
@@ -2168,14 +2169,6 @@ def handler(app):
                     return self._emit(404, {"error": "no photo"}, "application/json; charset=utf-8", {})
                 return self._emit(200, data, mime, {"Cache-Control": "max-age=300"})
             self._emit(*get_response(app, path, query))
-
-        def _verify(self, code):
-            code = _unquote(code).strip()[:64]
-            ip = self.client_address[0] if self.client_address else "?"
-            if not app.verify_allow(ip):
-                return self._emit(429, _verify_html(None, too_many=True), "text/html; charset=utf-8", {"Retry-After": "30"})
-            data = app.approvals_verify(code) if re.fullmatch(r"[0-9a-fA-F]{6,64}", code or "") else None
-            return self._emit(200 if data else 404, _verify_html(data), "text/html; charset=utf-8", {})
 
         def _emit(self, code, body, ctype, headers):
             """Send a (code, body, ctype, headers) tuple from get_response: body is bytes or a JSON-able object."""

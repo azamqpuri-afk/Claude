@@ -2728,6 +2728,164 @@ class _FakeDrive:
         self.files[file_id]["data"] = data
 
 
+class _Exec:
+    def __init__(self, fn):
+        self._fn = fn
+
+    def execute(self):
+        return self._fn()
+
+
+class _FakeSheets:
+    # an in-memory stand-in for a googleapiclient Sheets v4 service: svc.spreadsheets().values().<op>(...).execute()
+    def __init__(self):
+        self.data = []                                     # rows (row 0 is the header once written)
+
+    def spreadsheets(self):
+        return self
+
+    def values(self):
+        return self
+
+    def get(self, spreadsheetId=None, range=None):
+        rng = range
+        def run():
+            if rng == "A1:G1":
+                return {"values": [self.data[0]]} if self.data else {}
+            if rng == "A:A":
+                return {"values": [[r[0]] for r in self.data]}
+            return {"values": [list(r) for r in self.data]}
+        return _Exec(run)
+
+    def update(self, spreadsheetId=None, range=None, valueInputOption=None, body=None):
+        rng, vals = range, (body or {}).get("values") or [[]]
+        def run():
+            if rng == "A1:G1":
+                if self.data:
+                    self.data[0] = list(vals[0])
+                else:
+                    self.data.append(list(vals[0]))
+            elif rng and rng.startswith("G"):
+                i = int(rng[1:]) - 1
+                while len(self.data[i]) < 7:
+                    self.data[i].append("")
+                self.data[i][6] = vals[0][0]
+            return {}
+        return _Exec(run)
+
+    def append(self, spreadsheetId=None, range=None, valueInputOption=None, insertDataOption=None, body=None):
+        vals = (body or {}).get("values") or [[]]
+        def run():
+            self.data.append(list(vals[0]))
+            return {}
+        return _Exec(run)
+
+
+def test_v0256_veriflog_sheet_ops_and_verify_url():
+    # 0.25.6: the Verification Log sheet primitives + the QR verify URL builder.
+    from smart_layer.approvals import veriflog as vl
+    s = _FakeSheets()
+    vl.ensure_header(s, "SID")
+    assert s.data[0] == vl.HEADER                          # header written once
+    vl.ensure_header(s, "SID")
+    assert len(s.data) == 1                                # not duplicated
+    vl.append(s, "SID", vl.row_values("abc123", "Daily Production", "", "2026-12-20", "Azam Puri",
+                                      "20/12/2026 09:15 AM", "APPROVED"))
+    assert s.data[1][0] == "abc123" and s.data[1][3] == "20/12/2026" and s.data[1][6] == "APPROVED"
+    assert vl.set_status(s, "SID", "abc123", "WITHDRAWN") is True and s.data[1][6] == "WITHDRAWN"
+    assert vl.set_status(s, "SID", "nope", "CHANGED") is False
+    # verify_url: base?c=code when a base is set, "" otherwise
+    on = config.Config({"approvals": {"verify_base_url": "https://x/exec", "verification_sheet_id": "SID"}}, ROOT)
+    off = config.Config({"approvals": {}}, ROOT)
+    assert vl.verify_url(on, "abc123") == "https://x/exec?c=abc123"
+    assert vl.enabled(on) is True and vl.enabled(off) is False
+    assert vl.verify_url(off, "abc123") == ""
+
+
+def test_v0256_qr_encodes_verify_url_or_json():
+    # 0.25.6: the stamped QR encodes the short verify URL when given, else the stable JSON payload.
+    from io import BytesIO
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+    from smart_layer.approvals import sign as sg
+    b = BytesIO(); c = canvas.Canvas(b, pagesize=(612, 792)); c.showPage(); c.save(); blank = b.getvalue()
+    sb = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
+    payload = sg.build_qr_payload("DAILY_PRD", "2026-12-20", "2026-12-20", 1, "hhhh")
+    stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 220, "y": 380, "box_w": 170, "box_h": 44}
+    _s, place = sg.stamp_pdf(blank, sig, payload, stamp, positions=[], qr_content="https://x/exec?c=abc123")
+    assert place["qr_text"] == "https://x/exec?c=abc123"
+    _s2, place2 = sg.stamp_pdf(blank, sig, payload, stamp, positions=[])
+    assert place2["qr_text"].startswith("{") and '"snapshot_hash"' in place2["qr_text"]
+
+
+def test_v0256_approve_logs_verification_and_status_reconciles(monkeypatch):
+    # 0.25.6: on approve, a row is appended to the Verification Log (best-effort, never blocks); withdraw flips it to
+    # WITHDRAWN; a failed append is retried by sync_verifications.
+    from io import BytesIO
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+    from smart_layer.approvals import engine as ap, flow, veriflog
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) "
+                "VALUES ('2026-12-02','622','IGP_YARN','A',3)")
+    con.commit()
+    pbuf = BytesIO(); pc = canvas.Canvas(pbuf, pagesize=(612, 792)); pc.drawString(72, 700, "IGP YARN 622"); pc.showPage(); pc.save()
+    sbuf = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sbuf, "PNG"); sig = sbuf.getvalue()
+    d = _FakeDrive(); root = "ROOT"; d.create_folder(root, "Yarn Received (Yarn From Party)")
+    cfg = config.Config({"approvals": {"approved_folder_id": root, "snapshot_round": 3,
+                                       "verify_base_url": "https://x/exec", "verification_sheet_id": "SID"}}, ROOT)
+    sheet = _FakeSheets()
+    monkeypatch.setattr(veriflog, "service", lambda cfg: (sheet, None))
+
+    no = "IGP_YARN-622-20261202"
+    ap.mark_final(con, "GP_YARN", no, "2026-12-02", "accountant", urgent=False)
+    r = flow.approve(con, cfg, m, "GP_YARN", no, "owner",
+                     fetch_fn=lambda dc, base, row: (pbuf.getvalue(), "u"), drive_obj=d, signature=sig)
+    # a verify code was stored, and a log row (header + 1) appended with APPROVED
+    code = r["verify_code"]
+    assert code and len(code) >= 12
+    assert sheet.data[0] == veriflog.HEADER
+    assert any(row[0] == code and row[6] == "APPROVED" for row in sheet.data[1:])
+    assert ap.current(con, "GP_YARN", no)["verify_logged"] == 1
+
+    # withdraw flips the public row to WITHDRAWN
+    flow.withdraw(con, cfg, m, "GP_YARN", no, "wrong party", "owner", drive_obj=d)
+    assert any(row[0] == code and row[6] == "WITHDRAWN" for row in sheet.data[1:])
+
+
+def test_v0256_verification_log_retry_when_sheet_was_down(monkeypatch):
+    # 0.25.6: if the sheet write fails at approve time the approve still succeeds (doc signed/filed); sync_verifications
+    # logs it later once the sheet is reachable.
+    from io import BytesIO
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+    from smart_layer.approvals import engine as ap, flow, veriflog
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) "
+                "VALUES ('2026-12-02','623','IGP_YARN','B',4)")
+    con.commit()
+    pbuf = BytesIO(); pc = canvas.Canvas(pbuf, pagesize=(612, 792)); pc.drawString(72, 700, "IGP YARN 623"); pc.showPage(); pc.save()
+    sbuf = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sbuf, "PNG"); sig = sbuf.getvalue()
+    d = _FakeDrive(); root = "ROOT"; d.create_folder(root, "Yarn Received (Yarn From Party)")
+    cfg = config.Config({"approvals": {"approved_folder_id": root, "snapshot_round": 3,
+                                       "verify_base_url": "https://x/exec", "verification_sheet_id": "SID"}}, ROOT)
+    no = "IGP_YARN-623-20261202"
+    monkeypatch.setattr(veriflog, "service", lambda cfg: (None, "sheet down"))   # sheet unreachable at approve time
+    ap.mark_final(con, "GP_YARN", no, "2026-12-02", "accountant", urgent=False)
+    r = flow.approve(con, cfg, m, "GP_YARN", no, "owner",
+                     fetch_fn=lambda dc, base, row: (pbuf.getvalue(), "u"), drive_obj=d, signature=sig)
+    assert r["state"] == "approved" and r["verify_logged"] == 0          # approve succeeded; log pending
+
+    sheet = _FakeSheets()                                                 # sheet back up
+    monkeypatch.setattr(veriflog, "service", lambda cfg: (sheet, None))
+    assert flow.sync_verifications(con, cfg) == 1
+    assert any(row[0] == r["verify_code"] and row[6] == "APPROVED" for row in sheet.data[1:])
+    assert ap.current(con, "GP_YARN", no)["verify_logged"] == 1
+    assert flow.sync_verifications(con, cfg) == 0                         # nothing left to retry
+
+
 def test_v0254_approvals_drive_naming_and_filing():
     # 0.25.4: the signed PDF files into Approved/<drive_folder> with a human name (type - no - dd-mm-yyyy); its stable
     # identity tail lives in the Drive file DESCRIPTION; a re-sign archives the prior copy as "(vN - replaced)" and the

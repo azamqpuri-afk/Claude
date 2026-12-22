@@ -120,16 +120,27 @@ def mark_pending(con, doc_type, erp_no, erp_date, who, urgent=False):
     return current(con, doc_type, erp_no)
 
 
-def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, who):
-    """The owner signed: finalise this version, store the ERP snapshot (to detect a later edit) and the signed PDF ref."""
+def new_verify_code():
+    """A short, unguessable public verification code for a signed version (printed in the QR as ?c=<code>). NOT the
+    readable Ref and not derived from the ERP number — a scanner must not be able to guess another document's code."""
+    import secrets
+    return secrets.token_urlsafe(12)
+
+
+def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, who,
+                    verify_code=None):
+    """The owner signed: finalise this version, store the ERP snapshot (to detect a later edit), the signed PDF ref and
+    the public verify code (generated here when not supplied, so every approved version always has one)."""
     r = current(con, doc_type, erp_no)
     if not r:
         return None
     now = _now()
+    code = str(verify_code or "").strip() or new_verify_code()
     with con:
         con.execute("UPDATE approvals SET state='approved', finalised=1, decided_by=?, decided_at=?, snapshot_hash=?, "
-                    "snapshot_json=?, pdf_drive_id=?, pdf_name=?, qr_payload=?, reason=NULL, error=NULL, updated_at=? "
-                    "WHERE id=?", (who, now, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, now, r["id"]))
+                    "snapshot_json=?, pdf_drive_id=?, pdf_name=?, qr_payload=?, verify_code=?, reason=NULL, error=NULL, "
+                    "updated_at=? WHERE id=?",
+                    (who, now, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, code, now, r["id"]))
     return current(con, doc_type, erp_no)
 
 

@@ -245,6 +245,7 @@ def _cmd_sync(cfg, args):
                     from . import outbox as _outbox
                     if _aflow.reminders(st, cfg):
                         _outbox.flush(st, cfg)
+                    _aflow.sync_verifications(st, cfg)       # 0.25.6: retry any Verification Log rows that failed to append
                 except Exception as _ex:
                     print(f"approvals reminder skipped: {type(_ex).__name__}: {_ex}"[:120])
         return _sync_exit(res)                           # 0.25.3: Folding/Gate ticks run in cmd_sync AFTER this lock frees
