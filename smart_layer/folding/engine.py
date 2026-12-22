@@ -67,7 +67,8 @@ def refresh(con, cfg, as_of=None):
                  r["forms_total_m"], r["erp_total_m"], r["erp_date"], r["scoreboard_m"],
                  json.dumps({"flags": r["flags"], "folder": r["folder_flags"], "owner": r["owner_flags"],
                              "info": r.get("info") or [], "estimated_sides": r.get("estimated_sides") or {},
-                             "est_total_m": r.get("est_total_m"), "action": act}), r["status"], _now(), _now()))
+                             "est_total_m": r.get("est_total_m"), "window": r.get("scoreboard_window"),
+                             "action": act}), r["status"], _now(), _now()))
             for p in r["pieces"]:
                 con.execute("INSERT INTO folding_pieces (roll_id, loom, cut_date, side, quality, seq, length_m, "
                             "grade, rejected, source, photo_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",

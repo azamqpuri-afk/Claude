@@ -4587,6 +4587,46 @@ def test_v0254_smarter_sum_check():
     assert "form_sum" not in rs[7]["flags"] and "total_unread" in rs[7]["info"]
 
 
+def test_v0256_cut_to_cut_scoreboard_window():
+    # 0.25.6 item 15: scoreboard metres are counted from the previous cut to this cut, over RUNNING time only, not by
+    # whole days. A stop reduces the running seconds; a NULL-restart (open) stop counts as 0; no cut time -> fallback.
+    from datetime import datetime
+    from smart_layer.folding import rolls
+    cm = {9: "L9"}
+
+    def fresh(stops=()):
+        con = store.open_store(":memory:")
+        con.execute("INSERT INTO loom_monitor (read_date, loom_code, shift, meters, shift_sec) VALUES "
+                    "('2026-12-20','L9','1',120,43200)")      # day shift 06:00-18:00, 120 m, 12 h, (stops added below)
+        for st, rt in stops:
+            con.execute("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES "
+                        "('2026-12-20','L9',?,?)", (st, rt))
+        con.commit()
+        return con
+
+    w0, w1 = datetime(2026, 12, 20, 8, 0), datetime(2026, 12, 20, 10, 0)   # a 2-hour window (7200 s)
+    # no stops: 7200 running sec at 120/43200 m/s = 20.0 m
+    assert rolls._window_meters(fresh(), "L9", w0, w1) == pytest.approx(20.0, abs=0.1)
+    # a 600 s stop inside the window: denom 42600, running 6600 -> 6600*120/42600
+    m = rolls._window_meters(fresh([("2026-12-20 09:00:00", "2026-12-20 09:10:00")]), "L9", w0, w1)
+    assert m == pytest.approx(6600 * 120 / 42600, abs=0.1) and m < 20.0
+    # a NULL-restart (open) stop counts as 0 s -> metres unchanged from the no-stop case
+    assert rolls._window_meters(fresh([("2026-12-20 09:00:00", None)]), "L9", w0, w1) == pytest.approx(20.0, abs=0.1)
+
+    # snapping: a >=60 s stop near a cut sets the window edge to its restart (start) / its start (end)
+    con = fresh([("2026-12-20 07:56:00", "2026-12-20 08:00:00"), ("2026-12-20 10:00:00", "2026-12-20 10:02:00")])
+    assert rolls._snap_cut(con, "L9", datetime(2026, 12, 20, 7, 58), "start") == datetime(2026, 12, 20, 8, 0)
+    assert rolls._snap_cut(con, "L9", datetime(2026, 12, 20, 10, 1), "end") == datetime(2026, 12, 20, 10, 0)
+    mt, win, approx = rolls.cut_to_cut_meters(con, cm, 9, datetime(2026, 12, 20, 10, 1),
+                                              datetime(2026, 12, 20, 7, 58), None, None)
+    assert approx is False and "→" in win and mt == pytest.approx(20.0, abs=0.2)   # 08:00 -> 10:00 running window
+
+    # fallback: no cut time -> whole-day sum, marked approximate
+    from datetime import date as _D
+    m2, win2, approx2 = rolls.cut_to_cut_meters(fresh(), cm, 9, None, None, _D(2026, 12, 19), _D(2026, 12, 20))
+    assert approx2 is True and "approx" in win2 and m2 == pytest.approx(120.0, abs=0.1)
+
+
 def test_v0256_folding_date_rule_year_from_arrival_review_and_rename():
     # 0.25.6 item 9: the cut date's YEAR comes from the photo's arrival date (day/month from the form); a form whose
     # cut date is unreadable or outside the arrival window is held OUT of the counts into a review queue; photos are

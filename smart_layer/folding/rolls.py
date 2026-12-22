@@ -144,6 +144,164 @@ def _scoreboard_between(con, code_map, loom_no, d_from, d_to):
     return round(row[0], 1) if row and row[0] is not None else None
 
 
+# ---- cut-to-cut scoreboard window (0.25.6 item 15) -------------------------------------------
+# The scoreboard must be counted from the PREVIOUS cut to THIS cut, not by whole calendar days, or a roll picks up
+# metres from before/after it and false-flags "ERP below scoreboard". We snap each cut to the nearby loom stop that
+# brackets it, then sum only the RUNNING time inside the window against each shift's metres-per-running-second.
+
+def _dt(v):
+    """Parse a stored datetime ('YYYY-MM-DD HH:MM:SS' or ISO 'T') to a datetime, or None."""
+    if not v:
+        return None
+    s = str(v).strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:len("2026-12-20 09:15:00")], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _cut_dt(date_iso, time_str):
+    """A cut's datetime from its form date + form time ('9:16 AM'); None if either is missing/unreadable."""
+    d = _d(date_iso)
+    mins = parse.parse_time(time_str)
+    if d is None or mins is None:
+        return None
+    return datetime(d.year, d.month, d.day) + timedelta(minutes=mins)
+
+
+def _dmy_dt(dt):
+    return "%02d/%02d/%04d %s" % (dt.day, dt.month, dt.year, dt.strftime("%I:%M %p").lstrip("0"))
+
+
+def _shift_interval(read_date_iso, shift):
+    """The clock interval a loom_monitor shift covers: a DAY shift (1/A/day) = 06:00-18:00 of read_date; a NIGHT shift
+    (2/B/N/night) = 18:00 of read_date -> 06:00 the next day. Returns (start_dt, end_dt) or None."""
+    d = _d(read_date_iso)
+    if d is None:
+        return None
+    s = str(shift or "").strip().upper()
+    base = datetime(d.year, d.month, d.day)
+    if s in ("2", "B", "N", "NIGHT"):
+        start = base + timedelta(hours=18)
+        return start, start + timedelta(hours=12)
+    start = base + timedelta(hours=6)
+    return start, start + timedelta(hours=12)
+
+
+def _overlap_sec(a0, a1, b0, b1):
+    lo, hi = max(a0, b0), min(a1, b1)
+    return max(0.0, (hi - lo).total_seconds())
+
+
+def _loom_stops(con, code, lo_dt, hi_dt):
+    """loom_stops (stop_dt, restart_dt|None) that overlap [lo, hi], oldest first. An open stop (NULL restart) is kept
+    so the caller can treat it as 0 running-seconds effect per the mill's rule."""
+    try:
+        rows = con.execute(
+            "SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? "
+            "AND stop_time <= ? AND (restart_time IS NULL OR restart_time >= ?) ORDER BY stop_time",
+            (code, hi_dt.isoformat(sep=" "), lo_dt.isoformat(sep=" "))).fetchall()
+    except Exception:
+        return []
+    out = []
+    for st, rt in rows:
+        sdt = _dt(st)
+        if sdt is not None:
+            out.append((sdt, _dt(rt)))
+    return out
+
+
+def _stopped_sec(stops, lo_dt, hi_dt):
+    """Seconds stopped within [lo, hi]. A stop with a NULL restart counts as 0 s (an open/unknown stop is not counted
+    as downtime, per the verified method)."""
+    tot = 0.0
+    for sdt, rdt in stops:
+        if rdt is None:
+            continue
+        tot += _overlap_sec(sdt, rdt, lo_dt, hi_dt)
+    return tot
+
+
+def _window_meters(con, code, win_start, win_end):
+    """Scoreboard metres woven between two datetimes, counting only RUNNING time. For each loom_monitor shift that
+    overlaps the window: metres-per-running-second = shift meters / (shift_sec - shift stopped sec); add
+    (window running sec in this shift) x that rate. Returns metres or None when no shift overlaps."""
+    if win_end <= win_start:
+        return None
+    lo_d = (win_start.date() - timedelta(days=1)).isoformat()
+    hi_d = win_end.date().isoformat()
+    try:
+        rows = con.execute(
+            "SELECT read_date, shift, COALESCE(meters, 0), shift_sec FROM loom_monitor "
+            "WHERE loom_code = ? AND read_date >= ? AND read_date <= ?", (code, lo_d, hi_d)).fetchall()
+    except Exception:
+        return None
+    total, any_overlap = 0.0, False
+    for rd, shift, meters, shift_sec in rows:
+        iv = _shift_interval(rd, shift)
+        if not iv:
+            continue
+        s0, s1 = iv
+        if _overlap_sec(s0, s1, win_start, win_end) <= 0:
+            continue
+        any_overlap = True
+        stops = _loom_stops(con, code, s0, s1)
+        denom = (float(shift_sec) if shift_sec else (s1 - s0).total_seconds()) - _stopped_sec(stops, s0, s1)
+        if denom <= 0:
+            continue
+        rate = (meters or 0) / denom                       # metres per running second in this shift
+        run_in_win = max(0.0, _overlap_sec(s0, s1, win_start, win_end)
+                         - _stopped_sec(stops, max(s0, win_start), min(s1, win_end)))
+        total += run_in_win * rate
+    return round(total, 1) if any_overlap else None
+
+
+def _snap_cut(con, code, cut_dt, which):
+    """Snap a cut to the loom stop (>= 60 s) whose START is within +/-10 min of it. which='start' -> the stop's RESTART
+    (the window begins when weaving resumed after the previous cut); which='end' -> the stop's START (the window ends
+    when the loom stopped for this cut). Returns a datetime, or None when no such stop is near."""
+    lo = (cut_dt - timedelta(minutes=10)).isoformat(sep=" ")
+    hi = (cut_dt + timedelta(minutes=10)).isoformat(sep=" ")
+    try:
+        rows = con.execute("SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? AND stop_time >= ? "
+                           "AND stop_time <= ?", (code, lo, hi)).fetchall()
+    except Exception:
+        return None
+    best = None
+    for st, rt in rows:
+        sdt, rdt = _dt(st), _dt(rt)
+        if sdt is None:
+            continue
+        dur = (rdt - sdt).total_seconds() if rdt else 0.0
+        if dur < 60:
+            continue
+        gap = abs((sdt - cut_dt).total_seconds())
+        if best is None or gap < best[0]:
+            best = (gap, sdt, rdt)
+    if not best:
+        return None
+    _gap, sdt, rdt = best
+    return (rdt or sdt) if which == "start" else sdt
+
+
+def cut_to_cut_meters(con, code_map, loom_no, this_cut_dt, prev_cut_dt, day_from, day_to):
+    """Scoreboard metres for one roll, counted from the PREVIOUS cut to THIS cut. Snaps each cut to the bracketing
+    stop; counts only running time between them. Falls back to the whole-day sum (marked approximate) when a cut time
+    is unknown. Returns (metres, window_label, approx)."""
+    code = code_map.get(loom_no)
+    if code is None:
+        return None, None, False
+    if this_cut_dt is None or prev_cut_dt is None:
+        return _scoreboard_between(con, code_map, loom_no, day_from, day_to), "approx. window (no cut time)", True
+    start = _snap_cut(con, code, prev_cut_dt, "start") or prev_cut_dt
+    end = _snap_cut(con, code, this_cut_dt, "end") or this_cut_dt
+    if end <= start:
+        return _scoreboard_between(con, code_map, loom_no, day_from, day_to), "approx. window (no cut time)", True
+    return _window_meters(con, code, start, end), f"{_dmy_dt(start)} → {_dmy_dt(end)}", False
+
+
 # ---- roll assembly --------------------------------------------------------------------------
 
 def _readings(con, start):
@@ -392,8 +550,8 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
             "bwidth_expected": meta.get("bwidth"), "single_side": single_side,
             "sum_problems": sorted(sum_problems), "sum_infos": sorted(sum_infos), "n_forms": len(items),
             "flags": [], "info": [], "estimated_sides": {}, "est_total_m": None,
-            "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "prev_cut_date": None,
-            "status": "pending"}
+            "erp_total_m": None, "erp_date": None, "scoreboard_m": None, "scoreboard_window": None,
+            "prev_cut_date": None, "status": "pending"}
 
 
 def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg):
@@ -451,9 +609,18 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 r["erp_date"] = e["date"]
                 if e.get("bwidth"):
                     r["bwidth_expected"] = e["bwidth"]
-            # scoreboard window from the previous cut to this cut. On the first roll there is no previous cut, so the
-            # window would run back to the epoch - leave it NULL. The low check itself runs in _scoreboard_pass.
-            r["scoreboard_m"] = None if prev is None else _scoreboard_between(con, code_map, loom, _d(r["prev_cut_date"]), rd)
+            # scoreboard window from the previous cut to this cut (item 15: cut-to-cut, not whole days). On the first
+            # roll there is no previous cut, so leave it NULL. The low check itself runs in _scoreboard_pass.
+            if prev is None:
+                r["scoreboard_m"], r["scoreboard_window"] = None, None
+            else:
+                this_dt = _cut_dt(r["cut_date"], r.get("cut_time"))
+                prev_dt = _cut_dt(prev["cut_date"], prev.get("cut_time"))
+                if prev_dt is None:                        # no previous cut TIME: use this roll's written last-cut
+                    prev_dt = _cut_dt(r.get("last_cut_date") or r["prev_cut_date"], r.get("last_cut_time"))
+                m, win, _approx = cut_to_cut_meters(con, code_map, loom, this_dt, prev_dt,
+                                                    _d(r["prev_cut_date"]), rd)
+                r["scoreboard_m"], r["scoreboard_window"] = m, win
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
         _scoreboard_pass(rs, sb_tol)
 
