@@ -4685,20 +4685,20 @@ def test_v0256_window_anchored_on_erp_rolls():
 
 
 def test_v0256_loom35_two_cuts_one_erp():
-    # 0.25.6 item 17(a)+(b), from the live loom-35 data: a photo (5eb2) holds three panels of ONE 19/12 cut, all mis-read
-    # as side 'P.S' with one date read as 18/12. (a) same-photo + same-time folds them into one cut on the majority date
-    # (19/12) with the three sides. That 19/12 cut has no ERP roll of its own (the ERP booked it with the 21/12 roll), so
-    # (b) merges it forward into the 21/12 ERP roll (info 'two_cuts_one_erp'); the 21/12 roll pairs the full ERP day and
-    # its window anchors on the PREVIOUS ERP roll's cut (17/12), not on the intermediate 19/12 cut.
+    # 0.25.6 item 17, from the live loom-35 data. A photo (5eb2) holds three panels of ONE 19/12 cut, all mis-read as
+    # side 'P.S' with one date read as 18/12; (a) folds them into one cut on the majority date (19/12). The ERP booked
+    # TWO cuts on 21/12 as two sub-rolls (sr15/16 = 243, sr17/18 = 384). The CUT CHAIN pairs the 19/12 cut (last cut
+    # 17/12) to the sub-roll after the 17/12 ERP roll (the 243 one) and the real 21/12 cut to the 384 one - NOT a
+    # merge, and NOT by nearest date. Each roll's window runs from the previous ERP roll's cut.
     from smart_layer.folding import rolls
     con = store.open_store(":memory:")
     con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L35', 'LOOM-35')")
-    erp = [("2026-12-12", "A", 265), ("2026-12-12", "B", 322), ("2026-12-15", "A", 265), ("2026-12-15", "B", 304),
-           ("2026-12-16", "A", 140), ("2026-12-16", "B", 111), ("2026-12-17", "A", 165), ("2026-12-17", "B", 202),
-           ("2026-12-21", "A", 382), ("2026-12-21", "B", 245)]
-    for i, (d, sh, m) in enumerate(erp):
+    erp = [("2026-12-17", "A", 165, 7), ("2026-12-17", "B", 202, 8),          # one 17/12 roll = 367
+           ("2026-12-21", "A", 165, 15), ("2026-12-21", "B", 78, 16),         # 21/12 sub-roll 1 = 243
+           ("2026-12-21", "A", 217, 17), ("2026-12-21", "B", 167, 18)]        # 21/12 sub-roll 2 = 384 (shift A repeats)
+    for d, sh, m, sr in erp:
         con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
-                    "VALUES (?,?,?,?,?,?,?,?)", (d, "35", sh, m, 1, "Q", i, "2578"))
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "35", sh, m, 1, "Q", sr, "2578"))
     def rd(fid, cd, ct, side, lcd, lct, m, ph):
         con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
                     "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,1)",
@@ -4716,17 +4716,50 @@ def test_v0256_loom35_two_cuts_one_erp():
     cfg = _fold_cfg(valid_looms=[35])
     rolls_out = rolls.assemble(con, cfg, date(2026, 12, 21))
     rs = {(r["loom"], r["cut_date"]): r for r in rolls_out}
-    # (a): the three 5eb2 panels are ONE 19/12 cut, not three rolls, and do not survive as a standalone roll after (b)
-    assert (35, "2026-12-18") not in rs and (35, "2026-12-19") not in rs
-    # (b): the 21/12 roll pairs the full ERP day and carries the folded 19/12 cut
+    # (a): the three 5eb2 panels are ONE 19/12 cut, not three rolls
+    assert (35, "2026-12-18") not in rs
+    r19 = rs[(35, "2026-12-19")]
+    assert round(r19["forms_total_m"]) == 255 and "sides_from_photo" in (r19.get("info") or [])
+    # the cut chain pairs the 19/12 cut to the 243 sub-roll, its window from the previous ERP roll's cut (17/12)
+    assert r19["erp_total_m"] == 243.0
+    w19 = r19["scoreboard_window"] or ""
+    assert "17/12/2026" in w19 and "19/12/2026" in w19
+    # and the real 21/12 cut to the 384 sub-roll, its window from the 19/12 cut
     r21 = rs[(35, "2026-12-21")]
-    assert r21["erp_total_m"] == 627.0 and "two_cuts_one_erp" in (r21.get("info") or [])
-    assert round(r21["merged_m"]) == 255              # the 19/12 cut (84.5 + 87.25 + 83.0) folded in
-    # (d): the window anchors on the previous ERP roll's cut (17/12), not on the intermediate 19/12 cut
-    w = r21["scoreboard_window"] or ""
-    assert "17/12/2026" in w and "21/12/2026" in w and "19/12" not in w
-    # no owner-visible 'no ERP entry' problems remain for this loom
+    assert r21["erp_total_m"] == 384.0
+    w21 = r21["scoreboard_window"] or ""
+    assert "19/12/2026" in w21 and "21/12/2026" in w21
+    # nothing was merged (two real ERP sub-rolls), and no owner-visible 'no ERP entry' problem remains
+    assert "two_cuts_one_erp" not in (r21.get("info") or []) and "two_cuts_one_erp" not in (r19.get("info") or [])
     assert not any("no_erp" in (r.get("flags") or []) for r in rolls_out)
+
+
+def test_v0256_cut_chain_pairing():
+    # 0.25.6 item 17: pair by the CUT CHAIN, not the nearest date. Live loom 3: ERP 17/12 (265) is the 16/12 cut, which
+    # has no form; ERP 19/12 (177) is the 18/12 form (its '475' is a mis-read 175). The 18/12 form's LAST CUT is 16/12,
+    # so it belongs to the ERP roll AFTER the 16/12 cut (17/12) -> ERP 19/12, not the nearer-by-date ERP 17/12.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L3', 'LOOM-3')")
+    for i, (d, m) in enumerate([("2026-12-11", 313), ("2026-12-14", 297), ("2026-12-17", 265), ("2026-12-19", 177)]):
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "3", "A", m, 1, "Q", i, "B"))
+    def rd(fid, cd, ct, lcd, lct, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,1)",
+                    (fid, "p%d" % fid, "3", cd, ct, "SINGLE SIDE", "Q", lcd, lct, m, json.dumps([{"length": str(m)}])))
+    rd(1, "2026-12-11", "3:45 PM", None, None, 313.75)
+    rd(2, "2026-12-13", "3:05 PM", "2026-12-10", None, 297)
+    rd(3, "2026-12-18", "2:45 PM", "2026-12-16", "2:52 PM", 475)      # last cut 16/12 -> belongs to ERP 19/12
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[3])
+    rs = {(r["loom"], r["cut_date"]): r for r in rolls.assemble(con, cfg, date(2026, 12, 19))}
+    r18 = rs[(3, "2026-12-18")]
+    assert r18["erp_total_m"] == 177.0 and r18["erp_date"] == "2026-12-19"     # chain, not nearest-date ERP 17/12
+    w = r18["scoreboard_window"] or ""
+    assert "16/12/2026" in w and "18/12/2026" in w                            # prev-roll cut from the next form's last-cut
+    # the 16/12 cut (ERP 17/12, 265) has no form -> it is not wrongly given the 18/12 form
+    assert not any(r.get("erp_date") == "2026-12-17" for r in rs.values())
 
 
 def test_v0256_missing_form_chase():

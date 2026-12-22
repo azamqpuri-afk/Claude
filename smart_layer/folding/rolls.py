@@ -725,18 +725,41 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
         roll_erp = {}       # roll_index -> erp_index
         used_erp = set()
         used_roll = set()
-        # pass 1: pairs within the metre tolerance, smallest total gap first (then nearest date, then earliest roll)
+        # pass 1 (METRES first): pair a form roll to the ERP sub-roll whose total matches within the tolerance - the
+        # larger of erp_tol_m and 2% of the ERP total - smallest gap first. This catches a form that is clearly the same
+        # roll even when its date is a day or two off (e.g. loom 5's 133.75 form mis-dated to 17/12 is ERP 18/12's 133).
         for ri, ei, dd, td in sorted(cand, key=lambda c: (c[3], c[2], c[0])):
-            if td > erp_tol or ri in used_roll or ei in used_erp:
+            if ri in used_roll or ei in used_erp:
                 continue
-            roll_erp[ri] = ei
+            etol = max(erp_tol, 0.02 * abs(erp_list[ei]["total"] or 0))
+            if td <= etol:
+                roll_erp[ri] = ei
+                used_roll.add(ri)
+                used_erp.add(ei)
+        # pass 2 (the CUT CHAIN): a form whose LAST CUT is roll k's cut belongs to the NEXT ERP sub-roll (k+1). ERP
+        # entries are usually keyed the morning after the cut, so match an ERP roll dated on the last-cut date OR the
+        # day after. This pairs by the roll sequence, not the nearest date - loom 3's 18/12 form (last cut 16/12)
+        # belongs to ERP 19/12, not the nearer ERP 17/12 (which is itself the un-formed 16/12 cut).
+        erp_order = sorted(range(len(erp_list)), key=lambda i: (str(erp_list[i]["date"])[:10], erp_list[i].get("sr") or 0))
+        pos = {ei: p for p, ei in enumerate(erp_order)}
+        for ri in sorted((i for i in range(len(rs)) if i not in used_roll), key=lambda i: rs[i]["cut_date"]):
+            lc = _d(rs[ri].get("last_cut_date"))
+            if lc is None:
+                continue
+            k = next((ei for ei in erp_order if _d(erp_list[ei]["date"]) is not None
+                      and 0 <= (_d(erp_list[ei]["date"]) - lc).days <= 1), None)
+            if k is None:
+                continue
+            nxt = next((erp_order[p] for p in range(pos[k] + 1, len(erp_order)) if erp_order[p] not in used_erp), None)
+            if nxt is None:
+                continue
+            delta = (_d(erp_list[nxt]["date"]) - _d(rs[ri]["cut_date"])).days
+            if delta < -before or delta > after:
+                continue
+            roll_erp[ri] = nxt
             used_roll.add(ri)
-            used_erp.add(ei)
-        # pass 2: leftovers paired to the nearest-date unused ERP (then smallest total gap).
-        # Only pair within a day of the ERP cut: a form and its ERP roll share the cut
-        # date (give-or-take a day). An intermediate form (no ERP roll of its own, e.g.
-        # loom 35's 19/12 part-form) must NOT be pulled onto a distant ERP roll (17/12)
-        # and steal its real cut — it stays unpaired and is absorbed into its window roll.
+            used_erp.add(nxt)
+        # pass 3: any leftover paired to the nearest-date unused ERP (then smallest total gap), within a day of the cut.
         for ri, ei, dd, td in sorted(cand, key=lambda c: (c[2], c[3], c[0])):
             if ri in used_roll or ei in used_erp or dd > 1:
                 continue
@@ -794,7 +817,10 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             nk = form_by_erp.get(k + 1)                            # (b) next ERP roll's form last-cut, if dated here
             if nk is not None:
                 nf = rs[nk]
-                if str(nf.get("last_cut_date") or "")[:10] == str(erp_list[k]["date"])[:10]:
+                lc, ed = _d(nf.get("last_cut_date")), _d(erp_list[k]["date"])
+                # the ERP entry is usually keyed the morning after the cut, so accept a last-cut on the ERP date OR the
+                # day before it (ERP date = last-cut, or last-cut + 1 day).
+                if lc is not None and ed is not None and 0 <= (ed - lc).days <= 1:
                     dt = _cut_dt(nf.get("last_cut_date"), nf.get("last_cut_time"))
                     if dt:
                         return dt
