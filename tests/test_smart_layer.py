@@ -1339,6 +1339,37 @@ def test_v0256_weft_live_stock():
     assert P._weft_stock_line(con, cfg, _date(2026, 12, 8)) is None   # Tuesday -> not the weekly day
 
 
+def test_v0256_weft_stock_consumption_by_code():
+    # 0.25.6 item 11 fix: consumption is attributed by the contract's WEFT YARN CODE (via the same code->label map as
+    # the movements) at the yarn's measured ACTUAL count, not by parsing the quality text. Labels group case/space-
+    # insensitively; warp-only counts (to_sizer) are hidden; a contract with no weft code is tracked as unmapped.
+    from pathlib import Path
+    from smart_layer.textile import weft_stock
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO contracts (contract_no, width_in, weft_count, picks_per_inch, weft_yarn, quality) "
+                "VALUES ('70', 46, 52, 54, 'Y52', '90x82 54/54')")           # weft code Y52; actual count 54
+    con.execute("INSERT INTO contracts (contract_no, width_in, weft_count, picks_per_inch, weft_yarn, quality) "
+                "VALUES ('88', 50, 40, 40, NULL, 'plain')")                  # no weft code -> unmapped
+    con.executemany("INSERT INTO yarn_movements (yarn_code, yarn_name, move_type, move_date, kg) VALUES (?,?,?,?,?)",
+                    [("Y52", "52/1 CTN", "party_receipt", "2026-12-02", 100),
+                     ("Y30", "30/1 PC", "to_sizer", "2026-12-02", 900)])     # 30/1 PC is WARP (to_sizer only)
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, contract_no, meters) VALUES ('2026-12-03','L5','70',120)")
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, contract_no, meters) VALUES ('2026-12-03','L6','88',120)")
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters, picks_per_inch) VALUES (?,?,?,?)",
+                    [("2026-12-03", "L5", 100, 54), ("2026-12-03", "L6", 100, 40)])
+    con.commit()
+    data = {**config.DEFAULTS,
+            "weft_stock": {**config.DEFAULTS["weft_stock"], "enabled": True, "opening_date": "2026-11-30",
+                           "opening_kg": {"52/1 ctn": 500.0}},               # lowercase -> must merge with "52/1 CTN"
+            "gully": {**config.DEFAULTS["gully"], "actual_count": {"52/1 CTN": 54}}}
+    cfg = config.Config(data, Path("."))
+    d = weft_stock.positions(con, cfg)
+    r = {x["count"].upper(): x for x in d["rows"]}
+    assert len(d["rows"]) == 1 and "52/1 CTN" in r                           # one merged weft row; 30/1 PC (warp) hidden
+    assert r["52/1 CTN"]["consumption"] > 0                                  # attributed via the weft code, not 0
+    assert d["unmapped_contracts"] >= 1 and d["unmapped_kg"] > 0             # contract 88 has no weft code -> tracked
+
+
 def test_v0256_long_stop_push():
     # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress
     # only as the loom's LATEST open episode on a FRESH scoreboard copy; every other NULL-restart row counts as 0 s.

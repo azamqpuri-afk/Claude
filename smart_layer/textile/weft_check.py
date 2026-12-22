@@ -153,11 +153,14 @@ def _contract_plies(con, cfg):
     return out, plies
 
 
-def _attributed(con, cfg, ne=None, waste=None):
+def _attributed(con, cfg, ne=None, waste=None, count_override=None):
     """(contract, read_date, kg) per scoreboard reading, attributed by the beam on the loom (carry-forward fallback).
     The weft count is divided by the yarn's plies, and the panels are capped to a sane reed width (a stale 3-panel
     count on a 118" loom would otherwise treble the weft). `ne` (metres per kg of 1-Ne yarn) and `waste` (fraction)
-    override the weft-check basis - the weft-stock ledger passes the owner's sheet basis (1693.3 m/kg, 5% waste)."""
+    override the weft-check basis - the weft-stock ledger passes the owner's sheet basis (1693.3 m/kg, 5% waste).
+    `count_override` {contract: count} replaces the weft count AND the ply for that contract (the weft-stock ledger
+    passes the yarn's measured actual count, which already accounts for ply)."""
+    count_override = count_override or {}
     w0, ne0, _ = _cfg(cfg)
     waste = w0 if waste is None else waste
     ne = ne0 if ne is None else ne
@@ -182,8 +185,11 @@ def _attributed(con, cfg, ne=None, waste=None):
         panels = float(pieces or 1)
         if width_in and panels * float(width_in) > max_reed:   # cap impossible panel counts to the real reed width
             panels = max(1.0, float(int(max_reed / float(width_in))))
-        ply = max(cplies.get(cno, 1), plies(style))            # the scoreboard style can also carry the ply (DOUB)
-        eff_count = float(weft_count) / float(ply or 1)
+        if count_override.get(cno):                            # the measured actual count (already net of ply)
+            eff_count = float(count_override[cno])
+        else:
+            ply = max(cplies.get(cno, 1), plies(style))        # the scoreboard style can also carry the ply (DOUB)
+            eff_count = float(weft_count) / float(ply or 1)
         kg = float(p) * float(width_in) * panels * IN_TO_M * (1 + waste) / (eff_count * ne)
         out.append((cno, str(rd), kg))
     return out
