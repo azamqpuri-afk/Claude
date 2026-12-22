@@ -213,8 +213,21 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
                 flags, est = fm["flags"], fm["est"]
                 status = "off" if ("erp_mismatch" in flags or "scoreboard_low" in flags) else ("estimate" if est else "verified")
                 reason, ref = _reason_folding(status, flags, est), folding_m
-            elif folding_on and not before_start and any_forms and fm is None:     # a form is genuinely missing
-                status, reason, ref = "missing", "no folding form", None
+            elif folding_on and not before_start and any_forms and fm is None:     # no folding form for this ERP roll
+                # item 17: a missing form is NOT automatically a problem - the ERP-vs-scoreboard verdict still decides.
+                # Within tol -> OK (verified), with the roll going on the folding person's missing-form chase list, not
+                # the owner's queue. Only ERP below the scoreboard beyond tol makes it a 'needs you' roll.
+                vtol = float(pc.get("tol_pct", 5.0) or 5.0)
+                scb = s["scb"]
+                if scb:
+                    if erp_m < scb * (1 - vtol / 100.0):
+                        status, reason, ref = "off", "ERP below scoreboard — form missing", scb
+                    elif erp_m > scb * (1 + vtol / 100.0):
+                        status, reason, ref = "verified", "above scoreboard — form missing", scb
+                    else:
+                        status, reason, ref = "verified", "form missing (ERP ≈ scoreboard)", scb
+                else:
+                    status, reason, ref = "missing", "no folding form", None
             else:                                                                  # ERP vs scoreboard, both neighbours
                 prev_s = seq[i - 1] if i > 0 else None
                 nxt_s = seq[i + 1] if i + 1 < len(seq) else None

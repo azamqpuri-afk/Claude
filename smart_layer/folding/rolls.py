@@ -295,6 +295,99 @@ def _snap_cut(con, code, cut_dt, which):
     return (rdt or sdt) if which == "start" else sdt
 
 
+def _running_segments(con, code, lo_dt, hi_dt):
+    """The RUNNING intervals (shift time minus stops) between lo_dt and hi_dt, oldest first, each as
+    (seg_start, seg_end, rate) where rate = the shift's metres per running second. Used to walk the scoreboard
+    forward and find where a target number of metres is reached (cut-time inference)."""
+    if hi_dt <= lo_dt:
+        return []
+    lo_d = (lo_dt.date() - timedelta(days=1)).isoformat()
+    hi_d = hi_dt.date().isoformat()
+    try:
+        rows = con.execute("SELECT read_date, shift, COALESCE(meters,0), shift_sec FROM loom_monitor "
+                           "WHERE loom_code = ? AND read_date >= ? AND read_date <= ?", (code, lo_d, hi_d)).fetchall()
+    except Exception:
+        return []
+    agg = {}
+    for rd, shift, meters, shift_sec in rows:
+        a = agg.setdefault((rd, shift), {"m": 0.0, "sec": 0.0, "has_sec": False})
+        a["m"] += meters or 0
+        if shift_sec is not None:
+            a["sec"] += float(shift_sec)
+            a["has_sec"] = True
+    segs = []
+    for (rd, shift), a in sorted(agg.items()):
+        iv = _shift_interval(rd, shift)
+        if not iv:
+            continue
+        s0, s1 = iv
+        lo = max(s0, lo_dt)
+        hi = min(s1, hi_dt)
+        if hi <= lo:
+            continue
+        stops = _loom_stops(con, code, s0, s1)
+        denom = (a["sec"] if a["has_sec"] else (s1 - s0).total_seconds()) - _stopped_sec(stops, s0, s1)
+        rate = (a["m"] / denom) if denom > 0 else 0.0
+        # running sub-intervals of [lo, hi] = [lo, hi] minus the stops
+        cuts = [(lo, hi)]
+        for sdt, rdt in stops:
+            if rdt is None:
+                continue
+            nxt = []
+            for a0, a1 in cuts:
+                if rdt <= a0 or sdt >= a1:                 # stop outside this piece
+                    nxt.append((a0, a1)); continue
+                if sdt > a0:
+                    nxt.append((a0, min(sdt, a1)))
+                if rdt < a1:
+                    nxt.append((max(rdt, a0), a1))
+            cuts = [(x, y) for x, y in nxt if y > x]
+        for a0, a1 in cuts:
+            segs.append((a0, a1, rate))
+    segs.sort(key=lambda s: s[0])
+    return segs
+
+
+def _infer_cut_time(con, code, start_dt, target_m, hi_bound):
+    """Item 17c: infer a cut time when a roll has no form/last-cut. From start_dt, accumulate the scoreboard RUNNING
+    metres (the per-shift rate) until they reach target_m; snap the crossing to the nearest loom stop of 60-300 s
+    within +/-60 min. Returns a datetime, or None (caller falls back to whole days)."""
+    if not target_m or start_dt is None or hi_bound is None or hi_bound <= start_dt:
+        return None
+    acc, cross = 0.0, None
+    for s0, s1, rate in _running_segments(con, code, start_dt, hi_bound):
+        if rate <= 0:
+            continue
+        seg_m = (s1 - s0).total_seconds() * rate
+        if acc + seg_m >= target_m:
+            need_sec = (target_m - acc) / rate
+            cross = s0 + timedelta(seconds=need_sec)
+            break
+        acc += seg_m
+    if cross is None:
+        return None
+    # snap to the nearest 60-300 s stop whose start is within +/-60 min of the crossing
+    lo = (cross - timedelta(minutes=60)).isoformat(sep=" ")
+    hi = (cross + timedelta(minutes=60)).isoformat(sep=" ")
+    try:
+        rows = con.execute("SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? AND stop_time >= ? "
+                           "AND stop_time <= ?", (code, lo, hi)).fetchall()
+    except Exception:
+        rows = []
+    best = None
+    for st, rt in rows:
+        sdt, rdt = _dt(st), _dt(rt)
+        if sdt is None:
+            continue
+        dur = (rdt - sdt).total_seconds() if rdt else 0.0
+        if dur < 60 or dur > 300:
+            continue
+        gap = abs((sdt - cross).total_seconds())
+        if best is None or gap < best[0]:
+            best = (gap, sdt)
+    return best[1] if best else cross
+
+
 def cut_to_cut_meters(con, code_map, loom_no, this_cut_dt, prev_cut_dt, day_from, day_to):
     """Scoreboard metres for one roll, counted from the PREVIOUS cut to THIS cut. Snaps each cut to the bracketing
     stop; counts only running time between them. Falls back to the whole-day sum (marked approximate) when a cut time
@@ -609,13 +702,17 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             used_erp.add(ei)
 
         form_by_erp = {ei: ri for ri, ei in roll_erp.items()}      # which form roll is paired to each ERP roll
+        inferred_cut = {}                                          # item 17c cache: ERP index -> inferred cut dt
 
-        def _erp_cut(k):
-            """The cut datetime of ERP roll erp_list[k], resolved: (a) its own paired form's cut time; (b) the NEXT
-            ERP roll's form 'last cut' when that date = this ERP roll's date; else None (whole-day fallback). (Item 17
-            inference is a later step.)"""
+        def _erp_cut(k, infer=False):
+            """The cut datetime of ERP roll erp_list[k], resolved in order: (a) its own paired form's cut time; (b) the
+            NEXT ERP roll's form 'last cut' when that date = this ERP roll's date; (c) item 17c inference (only when
+            infer=True) from the PREVIOUS cut + this roll's ERP metres; else None (whole-day fallback). An inferred cut
+            is cached so the next roll reuses it as its previous cut."""
             if k is None or k < 0 or k >= len(erp_list):
                 return None
+            if k in inferred_cut:
+                return inferred_cut[k]
             fr = rs[form_by_erp[k]] if k in form_by_erp else None
             if fr and fr.get("cut_time"):                          # (a)
                 dt = _cut_dt(fr.get("cut_date") or erp_list[k]["date"], fr["cut_time"])
@@ -628,6 +725,14 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                     dt = _cut_dt(nf.get("last_cut_date"), nf.get("last_cut_time"))
                     if dt:
                         return dt
+            if infer and k > 0:                                    # (c) infer from the previous cut + this ERP metres
+                code = code_map.get(loom)
+                prev = _erp_cut(k - 1, infer=True)
+                hi_bound = datetime.combine(_d(erp_list[k]["date"]), datetime.min.time()) + timedelta(hours=30)
+                dt = _infer_cut_time(con, code, prev, erp_list[k].get("total"), hi_bound) if (code and prev) else None
+                if dt:
+                    inferred_cut[k] = dt
+                    return dt
             return None
 
         for i, r in enumerate(rs):
@@ -647,10 +752,12 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             if ei is None or ei <= 0:
                 r["scoreboard_m"], r["scoreboard_window"] = None, None
             else:
-                this_dt = _erp_cut(ei)
-                prev_dt = _erp_cut(ei - 1)
+                this_dt = _erp_cut(ei, infer=True)
+                prev_dt = _erp_cut(ei - 1, infer=True)
                 day_from = _d(erp_list[ei - 1]["date"])
                 m, win, _approx = cut_to_cut_meters(con, code_map, loom, this_dt, prev_dt, day_from, rd)
+                if win and this_dt is not None and ei in inferred_cut:
+                    win = win + " (inferred cut)"          # mark a window whose end we had to infer
                 r["scoreboard_m"], r["scoreboard_window"] = m, win
             _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg)
         _scoreboard_pass(rs, sb_tol)
@@ -721,18 +828,21 @@ def _run_checks(r, g, erp_tol, sb_tol, miss_pct, med, wait_h, as_of, sides_cfg):
     # check 2: forms total vs the ERP roll (using real+estimated when a side was estimated). A complete roll, or an
     # estimated one, uses the flat erp_tol; a roll still short with no estimate scales the ERP by the sides present.
     cmp_total = r["est_total_m"] if estimated else r["forms_total_m"]
+    # 0.25.6: forms-vs-ERP tolerance is at least 3 m OR 1% of the ERP roll (a tight 2 m default false-flagged a 0.4%
+    # gap on a ~700 m roll). The item-17 verdict demotes this to info anyway when the ERP agrees with the scoreboard.
+    etol = max(erp_tol, 3.0, 0.01 * abs(r["erp_total_m"])) if r["erp_total_m"] is not None else erp_tol
     if r["erp_total_m"] is not None:
         if estimated:
-            if abs(cmp_total - r["erp_total_m"]) > erp_tol:
+            if abs(cmp_total - r["erp_total_m"]) > etol:
                 flags.append("erp_mismatch")              # estimate does not match -> review, both totals shown
                 flags.append("sides_missing")             # ... with the missing side noted as the likely cause
         elif r.get("sides_missing"):
             present, expected = len(r["sides_present"]), len(sides_cfg)
             if present and expected:
                 scaled = r["erp_total_m"] * present / expected
-                if abs(r["forms_total_m"] - scaled) > scaled * 0.02:
+                if abs(r["forms_total_m"] - scaled) > max(scaled * 0.02, 3.0):
                     flags.append("erp_mismatch")
-        elif abs(r["forms_total_m"] - r["erp_total_m"]) > erp_tol:
+        elif abs(r["forms_total_m"] - r["erp_total_m"]) > etol:
             flags.append("erp_mismatch")
     elif age_days >= 1 and not estimated:
         flags.append("no_erp")                            # check 7: forms with no ERP after a day

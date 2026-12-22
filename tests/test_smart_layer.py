@@ -4644,6 +4644,24 @@ def test_v0256_folding_redate_backfill():
     assert frun.redate(con, cfg) == 0                      # idempotent: nothing changes on a second run
 
 
+def test_v0256_cut_time_inference():
+    # 0.25.6 item 17c: with no form time, infer the cut by walking the scoreboard RUNNING metres from the previous cut
+    # until they reach the ERP roll metres, then snap to the nearest 60-300 s stop within +/-60 min of that point.
+    from datetime import datetime
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO loom_monitor (read_date, loom_code, shift, meters, shift_sec) VALUES "
+                "('2026-12-21','L9','1',720,43200)")               # day shift 06:00-18:00, 720 m
+    con.execute("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES "
+                "('2026-12-21','L9','2026-12-21 07:00:00','2026-12-21 07:02:00')")   # a 120 s stop at 07:00
+    con.commit()
+    # ~60 m reached about 07:00 (1 m/min); the crossing snaps to the 07:00 stop
+    dt = rolls._infer_cut_time(con, "L9", datetime(2026, 12, 21, 6, 0), 60, datetime(2026, 12, 21, 18, 0))
+    assert dt == datetime(2026, 12, 21, 7, 0)
+    # a target that is never reached in the window -> None (caller falls back to whole days)
+    assert rolls._infer_cut_time(con, "L9", datetime(2026, 12, 21, 6, 0), 99999, datetime(2026, 12, 21, 18, 0)) is None
+
+
 def test_v0256_window_anchored_on_erp_rolls():
     # 0.25.6 item 17: the scoreboard window is anchored on ERP ROLLS (start = the cut of the PREVIOUS ERP roll), with
     # the cut time resolved (a) own form, (b) the next roll's form last-cut when dated at this ERP roll, (d) whole-day.
