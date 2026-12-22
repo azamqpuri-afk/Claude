@@ -134,6 +134,12 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
     erp_by_loom, _ = _rolls._erp_rolls(con)
     code_map = _rolls._loom_code_map(con)
     names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+    # item 15: a roll assembled from forms carries its CUT-TO-CUT scoreboard window; use it (keyed loom + ERP date)
+    # instead of the whole-day sum, so the roll check matches the folding scoreboard check. No form -> whole-day below.
+    scb_by_ld = {}
+    for r in allrolls:
+        if r.get("erp_date") is not None and r.get("scoreboard_m") is not None:
+            scb_by_ld[(r["loom"], str(r["erp_date"])[:10])] = (r["scoreboard_m"], r.get("scoreboard_window"))
 
     # the window
     lo, hi = _dt(d_from), _dt(d_to)
@@ -178,8 +184,13 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             prev = dates[i - 1] if i > 0 else None
             win_to = _cut(ds)                                  # shifted a day for a month-end roll (cut on the 1st)
             win_from = _cut(prev) if prev else None
-            scb = _rolls._scoreboard_between(con, code_map, loom, _rolls._d(win_from), _rolls._d(win_to)) if win_from else None
-            seq.append({"ds": ds, "prev": prev, "win_from": win_from, "win_to": win_to,
+            cc = scb_by_ld.get((loom, ds))                     # cut-to-cut window from the assembled form roll, if any
+            if cc is not None:
+                scb, win_label = cc[0], cc[1]
+            else:                                              # no form cut times for this roll -> whole-day fallback
+                scb = _rolls._scoreboard_between(con, code_map, loom, _rolls._d(win_from), _rolls._d(win_to)) if win_from else None
+                win_label = None
+            seq.append({"ds": ds, "prev": prev, "win_from": win_from, "win_to": win_to, "window": win_label,
                         "erp_m": round(merged[loom][ds]["erp_m"], 1),
                         "scb": (round(scb, 1) if scb is not None else None)})
         # running diff carries in ONLY the immediately previous roll's diff (not all history - old scoreboard gaps
@@ -216,7 +227,8 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             diff_pct = round(100.0 * (erp_m - ref) / ref, 1) if ref else None
             counts[status] = counts.get(status, 0) + 1
             rows.append({"loom": nm, "loom_no": loom, "erp_date": ds, "prev_cut_date": s["prev"],
-                         "win_from": s["win_from"] or s["prev"] or ds, "win_to": s["win_to"], "erp_m": erp_m,
+                         "win_from": s["win_from"] or s["prev"] or ds, "win_to": s["win_to"],
+                         "window": s.get("window"), "erp_m": erp_m,
                          "scoreboard_m": s["scb"], "folding_m": folding_m, "diff_m": diff_m, "diff_pct": diff_pct,
                          "running_diff_m": (round(run, 1) if seen else None), "status": status, "reason": reason})
     rows.sort(key=lambda r: (r["loom_no"], r["erp_date"]))

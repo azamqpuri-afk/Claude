@@ -238,8 +238,17 @@ def _window_meters(con, code, win_start, win_end):
             "WHERE loom_code = ? AND read_date >= ? AND read_date <= ?", (code, lo_d, hi_d)).fetchall()
     except Exception:
         return None
-    total, any_overlap = 0.0, False
+    # the scoreboard can SPLIT one shift into several records (e.g. a PC restart). Aggregate meters + shift_sec per
+    # (read_date, shift) first, so the shift's stops are counted ONCE against its own total time, not per split record.
+    agg = {}
     for rd, shift, meters, shift_sec in rows:
+        a = agg.setdefault((rd, shift), {"m": 0.0, "sec": 0.0, "has_sec": False})
+        a["m"] += meters or 0
+        if shift_sec is not None:
+            a["sec"] += float(shift_sec)
+            a["has_sec"] = True
+    total, any_overlap = 0.0, False
+    for (rd, shift), a in agg.items():
         iv = _shift_interval(rd, shift)
         if not iv:
             continue
@@ -248,10 +257,10 @@ def _window_meters(con, code, win_start, win_end):
             continue
         any_overlap = True
         stops = _loom_stops(con, code, s0, s1)
-        denom = (float(shift_sec) if shift_sec else (s1 - s0).total_seconds()) - _stopped_sec(stops, s0, s1)
+        denom = (a["sec"] if a["has_sec"] else (s1 - s0).total_seconds()) - _stopped_sec(stops, s0, s1)
         if denom <= 0:
             continue
-        rate = (meters or 0) / denom                       # metres per running second in this shift
+        rate = a["m"] / denom                              # metres per running second in this shift
         run_in_win = max(0.0, _overlap_sec(s0, s1, win_start, win_end)
                          - _stopped_sec(stops, max(s0, win_start), min(s1, win_end)))
         total += run_in_win * rate

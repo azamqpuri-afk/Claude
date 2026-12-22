@@ -4587,6 +4587,34 @@ def test_v0254_smarter_sum_check():
     assert "form_sum" not in rs[7]["flags"] and "total_unread" in rs[7]["info"]
 
 
+def test_v0256_roll_check_uses_cut_to_cut_scoreboard():
+    # 0.25.6 item 15: the roll check (verify.production_status) must show the SAME cut-to-cut scoreboard metres the
+    # folding scoreboard check (rolls.assemble) computes for a roll that has form cut times - not the old whole-day sum.
+    from smart_layer.folding import rolls, verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L9','LOOM-9')")
+    con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-19", "9", "A", 150, 1, "Q90"), ("2026-12-21", "9", "A", 190, 1, "Q90")])
+    def rd(cd, ct, m):
+        con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "forms_total_m, pieces_json, ok) VALUES (?,0,9,?,?,?,?,?,?,1)",
+                    ("h" + cd, cd, ct, "SINGLE SIDE", "Q90", m, json.dumps([{"length": str(m)}])))
+    rd("2026-12-19", "9:14 AM", 150)
+    rd("2026-12-21", "8:45 AM", 190)
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, shift, meters, shift_sec) VALUES (?,?,?,?,?)",
+                    [("2026-12-19", "L9", "1", 150, 43200), ("2026-12-20", "L9", "1", 120, 43200),
+                     ("2026-12-21", "L9", "1", 70, 43200)])
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[9])
+    rs = {(r["loom"], r["cut_date"]): r for r in rolls.assemble(con, cfg, date(2026, 12, 21))}
+    roll = rs[(9, "2026-12-21")]
+    assert roll["scoreboard_m"] is not None and roll["scoreboard_window"]      # a cut-to-cut window was computed
+    d = verify.production_status(con, cfg, as_of="2026-12-21")
+    row = [x for x in d["rows"] if x["loom_no"] == 9 and x["erp_date"] == "2026-12-21"][0]
+    assert row["scoreboard_m"] == roll["scoreboard_m"]         # the roll check uses the same cut-to-cut metres
+    assert row["window"] == roll["scoreboard_window"]
+
+
 def test_v0256_folding_redate_backfill():
     # 0.25.6: the one-time --redate backfill re-applies the arrival-year rule to EXISTING readings from raw_json +
     # captured_at. It is idempotent, skips owner-edited rows, and never clobbers a row whose raw_json has no cut date.
@@ -5739,6 +5767,31 @@ def test_v0240_month_check_over_info():
     d = looms.month_check(con, _mc_cfg(), "2026-10")
     r = d["rows"][0]
     assert r["over"] and not r["flag"] and d["info"] == 1          # ERP 20% ABOVE scoreboard -> info, not a flag
+
+
+def test_v0256_month_check_cut_to_cut_excludes_uncut_cloth():
+    # 0.25.6 item 15 part 2: the month check counts the scoreboard CUT-TO-CUT (up to the last in-month roll's cut), so
+    # cloth still on the looms after the last roll ("uncut since last roll") is shown separately and does NOT flag an
+    # open month. Previously it summed the whole calendar month and flagged the loom.
+    from datetime import timedelta
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    today = date.today()
+    mfirst = today.replace(day=1)
+    roll_day = mfirst + timedelta(days=1)                      # a roll early in the CURRENT (open) month
+    tail_day = roll_day + timedelta(days=1)                    # cloth woven AFTER that roll, not yet cut/booked
+    if tail_day > today:                                       # keep the fixture inside the month-to-date
+        roll_day, tail_day = mfirst, mfirst + timedelta(days=1)
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L50','LOOM-50')")
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, shift, meters) VALUES (?, '50','A',200)", (roll_day.isoformat(),))
+    con.execute("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?, 'L50', 200)", (roll_day.isoformat(),))
+    con.execute("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?, 'L50', 100)", (tail_day.isoformat(),))
+    con.commit()
+    d = looms.month_check(con, _mc_cfg(), today.strftime("%Y-%m"))
+    r = [x for x in d["rows"] if x["loom_no"] == 50][0]
+    assert r["erp_m"] == 200 and r["scb_m"] == 200            # scoreboard counted only up to the roll's cut
+    assert not r["flag"] and r["uncut_m"] == 100              # the 100 m tail is shown apart, not a shortfall
+    assert d["open"] is True and "to last cut" in d["label"]
 
 
 def test_v0240_monthclose_audit_finding():
