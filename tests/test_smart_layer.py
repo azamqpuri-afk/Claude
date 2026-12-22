@@ -4673,23 +4673,27 @@ def test_v0256_window_anchored_on_erp_rolls():
     con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [("L9", "LOOM-9"), ("L35", "LOOM-35")])
     con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,?,?)",
                     [("2026-12-19", "9", "A", 164, 1, "Q"), ("2026-12-21", "9", "A", 187, 1, "Q"),
-                     ("2026-12-17", "35", "A", 300, 1, "Q"), ("2026-12-21", "35", "A", 627, 1, "Q")])
+                     ("2026-12-19", "35", "A", 300, 1, "Q"), ("2026-12-21", "35", "A", 627, 1, "Q")])
     def rd(loom, cd, ct, m, lcd=None, lct=None):
         con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
                     "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,0,?,?,?,?,?,?,?,?,?,1)",
                     ("h%s%s" % (loom, cd), loom, cd, ct, "SINGLE SIDE", "Q", lcd, lct, m,
                      json.dumps([{"length": str(m)}])))
     rd(9, "2026-12-21", "8:45 AM", 187, "2026-12-19", "9:14 AM")   # no form on 19/12 for loom 9
-    rd(35, "2026-12-17", "9:12 AM", 300)
-    rd(35, "2026-12-19", "11:11 AM", 100)                          # intermediate form, NO ERP roll on 19/12
+    # loom 35: an intermediate part-form on 17/12 (280 m) does NOT match any ERP roll's total; the only ERP
+    # roll within the pairing window is 19/12 (300 m, +2 days away) which has no form of its own. Pass 2
+    # must NOT pull this far-off form onto the 19/12 ERP roll and give it a 300 m total -- a form and its
+    # ERP roll sit within a day of each other, so the stray form stays unpaired.
+    rd(35, "2026-12-17", "9:12 AM", 280)                           # +2 days before the 19/12 ERP roll, totals disagree
     rd(35, "2026-12-21", "12:19 PM", 627)
     con.commit()
     cfg = _fold_cfg(valid_looms=[9, 35])
     rs = {(r["loom"], r["cut_date"]): r for r in rolls.assemble(con, cfg, date(2026, 12, 21))}
     w9 = rs[(9, "2026-12-21")]["scoreboard_window"] or ""
     assert "19/12/2026" in w9 and "21/12/2026" in w9             # prev ERP roll 19/12 via the next form's last-cut (b)
-    w35 = rs[(35, "2026-12-21")]["scoreboard_window"] or ""
-    assert "17/12/2026" in w35 and "19/12" not in w35           # anchored on the previous ERP roll 17/12, not 19/12
+    # the stray 17/12 form must stay unpaired (no ERP total) rather than be grabbed by the 2-day-distant
+    # 19/12 ERP roll in pass 2.
+    assert rs[(35, "2026-12-17")].get("erp_total_m") is None
 
 
 def test_v0256_forms_are_evidence_verdict():

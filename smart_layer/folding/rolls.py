@@ -693,9 +693,13 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             roll_erp[ri] = ei
             used_roll.add(ri)
             used_erp.add(ei)
-        # pass 2: leftovers paired to the nearest-date unused ERP (then smallest total gap)
+        # pass 2: leftovers paired to the nearest-date unused ERP (then smallest total gap).
+        # Only pair within a day of the ERP cut: a form and its ERP roll share the cut
+        # date (give-or-take a day). An intermediate form (no ERP roll of its own, e.g.
+        # loom 35's 19/12 part-form) must NOT be pulled onto a distant ERP roll (17/12)
+        # and steal its real cut — it stays unpaired and is absorbed into its window roll.
         for ri, ei, dd, td in sorted(cand, key=lambda c: (c[2], c[3], c[0])):
-            if ri in used_roll or ei in used_erp:
+            if ri in used_roll or ei in used_erp or dd > 1:
                 continue
             roll_erp[ri] = ei
             used_roll.add(ri)
