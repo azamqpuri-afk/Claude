@@ -4886,6 +4886,44 @@ def test_v0256_dedup_and_ampm_across_photos():
     assert sorted(r["sides_present"]) == ["P.S", "TK"]
 
 
+def test_v0256_wildly_off_form_does_not_set_cut_time():
+    # 0.25.6 item 17, live loom 9: the 12/12 ERP roll (301) is paired to a form whose metres are wildly off (514), so
+    # its written time ('3:36 AM') is NOT trusted for the cut. The cut comes from the chain instead - the 15/12 form's
+    # last-cut, 11/12 3:30 PM - so the 15/12 roll's window starts there, not at a mis-read '12/12 3:30 AM'.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L9', 'LOOM-9')")
+    for d, m, sr in [("2026-12-12", 301, 1), ("2026-12-15", 314, 2)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "9", "A", m, 1, "Q", sr, "B"))
+    def rd(fid, cd, ct, lcd, lct, m):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,'9',?,?,'SINGLE SIDE','Q',?,?,?,?,1)",
+                    (fid, "p%d" % fid, cd, ct, lcd, lct, m, json.dumps([{"length": str(m)}])))
+    rd(66, "2026-12-12", "3:36 AM", "2026-12-08", "3:07 PM", 514)      # 514 vs ERP 301 -> wildly off, time not trusted
+    rd(255, "2026-12-15", "9:00 AM", "2026-12-11", "3:30 PM", 335.2)
+    con.commit()
+    rs = {r["cut_date"]: r for r in rolls.assemble(con, _fold_cfg(valid_looms=[9]), date(2026, 12, 15))}
+    w = rs["2026-12-15"]["scoreboard_window"] or ""
+    assert "11/12/2026 3:30 PM" in w and "3:30 AM" not in w
+
+
+def test_v0256_erp_above_scoreboard_demotes_form_flags():
+    # 0.25.6 item 17: when the ERP is NOT below the scoreboard beyond tol (above OR within), the woven metres confirm
+    # the ERP, so every form-reading flag is demoted to info - the roll is OK, not a false "needs you".
+    from smart_layer.folding import rolls
+    r = {"erp_total_m": 226, "scoreboard_m": 188, "flags": ["erp_mismatch", "form_sum"], "info": [],
+         "sides_missing": None, "age_days": 2}
+    rolls._verdict(r, 5.0)                                             # 226 is 20% ABOVE 188
+    assert r["flags"] == [] and r["verdict"] == "ok"
+    assert "erp_mismatch" in r["info"] and "erp_above" in r["info"]
+    # still a problem when the ERP is below the scoreboard beyond tol
+    r2 = {"erp_total_m": 150, "scoreboard_m": 200, "flags": ["scoreboard_low", "erp_mismatch"], "info": [],
+          "sides_missing": None, "age_days": 2}
+    rolls._verdict(r2, 5.0)
+    assert "scoreboard_low" in r2["flags"] and r2["verdict"] == "needs_you"
+
+
 def test_v0256_cut_chain_pairing():
     # 0.25.6 item 17: pair by the CUT CHAIN, not the nearest date. Live loom 3: ERP 17/12 (265) is the 16/12 cut, which
     # has no form; ERP 19/12 (177) is the 18/12 form (its '475' is a mis-read 175). The 18/12 form's LAST CUT is 16/12,

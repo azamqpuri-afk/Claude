@@ -882,10 +882,18 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             if k in inferred_cut:
                 return inferred_cut[k]
             fr = rs[form_by_erp[k]] if k in form_by_erp else None
-            if fr and fr.get("cut_time"):                          # (a)
+            # (a) the roll's own paired form supplies the cut time. When its metres disagree with the ERP roll by more
+            # than 20% the form may be a mis-read or mis-paired (e.g. loom 9's 514 vs ERP 301), so its written time is
+            # held as a LAST RESORT: try the chain (b)/(c) first, and only use (a) if they give nothing.
+            a_dt = None
+            if fr and fr.get("cut_time"):
                 dt = _cut_dt(fr.get("cut_date") or erp_list[k]["date"], fr["cut_time"])
                 if dt:
-                    return dt
+                    et, ft = erp_list[k].get("total") or 0, fr.get("forms_total_m")
+                    if et and ft is not None and abs(ft - et) > 0.20 * abs(et):
+                        a_dt = dt                                  # wildly off -> keep as fallback, prefer the chain
+                    else:
+                        return dt
             nk = form_by_erp.get(tnext.get(k))                     # (b) next ERP roll's form last-cut, if dated here
             if nk is not None:
                 nf = rs[nk]
@@ -904,7 +912,7 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
                 if dt:
                     inferred_cut[k] = dt
                     return dt
-            return None
+            return a_dt                                            # the wildly-off form's time, only if nothing better
 
         for i, r in enumerate(rs):
             rd = _d(r["cut_date"])
@@ -1055,17 +1063,15 @@ def _verdict(r, tol_pct):
         return
     erp, scb = r["erp_total_m"], r["scoreboard_m"]
     lo, hi = scb * (1 - tol_pct / 100.0), scb * (1 + tol_pct / 100.0)
-    if lo <= erp <= hi:                                    # ERP and scoreboard agree: OK, demote every flag to info
-        for f in (r.get("flags") or []):
-            if f not in r["info"]:
-                r["info"].append(f)
+    if erp >= lo:                                         # ERP is NOT below the scoreboard beyond tol (within or above):
+        for f in (r.get("flags") or []):                 # OK - the woven metres confirm the ERP, so every form-reading
+            if f not in r["info"]:                       # flag (form_sum, forms != ERP, a missing side ...) is demoted
+                r["info"].append(f)                      # to info and never reaches the owner's 'needs you' queue.
         r["flags"] = []
-        r["verdict"] = "ok"
-        _finalize(r)
-    elif erp > hi:                                         # ERP above the scoreboard: sensor under-count, info only
-        if "erp_above" not in r["info"]:
+        if erp > hi and "erp_above" not in r["info"]:    # ERP above the scoreboard: a sensor under-count, info only
             r["info"].append("erp_above")
         r["verdict"] = "ok"
+        _finalize(r)
     else:
         # ERP below the scoreboard beyond tol: a 'needs you' roll. Leave _scoreboard_pass's decision as it is - it
         # has already reconciled a mis-split cut with the neighbour (marking 'cut_time' instead of scoreboard_low),
