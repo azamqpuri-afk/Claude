@@ -406,6 +406,42 @@ def cut_to_cut_meters(con, code_map, loom_no, this_cut_dt, prev_cut_dt, day_from
 
 # ---- roll assembly --------------------------------------------------------------------------
 
+def _photo_cuts(readings, window, sides_cfg):
+    """Item 17(a): forms read from the SAME photo with the same/adjacent cut time are ONE cut - one photo of one
+    folding sheet cannot be two cuts. When such a group's side labels collide (e.g. all three panels read 'P.S'),
+    relabel them to the distinct expected sides so the clustering keeps them as one roll; when the group's cut dates
+    disagree (one side's date mis-read), move them all to the MAJORITY date (ties -> earliest). Only acts on a group of
+    2..len(sides) forms whose times sit within `window` minutes - a wide single-side loom (one form per photo) and a
+    photo holding genuinely separate cuts are left alone. Mutates the readings in place."""
+    from collections import Counter
+    groups = {}
+    for r in readings:
+        if r.get("hash"):
+            groups.setdefault((r["loom"], r["hash"]), []).append(r)
+    expected = [s for s in sides_cfg if s]
+    for grp in groups.values():
+        if len(grp) < 2 or len(grp) > max(2, len(expected)):
+            continue
+        if any(_is_single_side(r["side"]) for r in grp):     # wide single-side forms are each their own cut
+            continue
+        mins = [_mins(r["cut_time"]) for r in grp if _mins(r["cut_time"]) is not None]
+        if mins and (max(mins) - min(mins)) > window:         # times too far apart -> not one cut
+            continue
+        dates = Counter(r["cut_date"] for r in grp if r["cut_date"])
+        if len(dates) > 1:
+            top = max(dates.values())
+            md = min(d for d, c in dates.items() if c == top)
+            for r in grp:
+                if r["cut_date"] != md:
+                    r["cut_date"] = md
+                    r.setdefault("pinfo", set()).add("date_from_photo")
+        labels = [r["side"] for r in grp if r["side"]]
+        if len(labels) != len(set(labels)) and expected:      # a side collision -> relabel to the distinct sides
+            for i, r in enumerate(sorted(grp, key=lambda x: (x.get("id") or 0))):
+                r["side"] = expected[i] if i < len(expected) else r["side"]
+                r.setdefault("pinfo", set()).add("sides_from_photo")
+
+
 def _readings(con, start):
     """The per-form OCR readings that carry a loom and a cut date, newest first. One photo can yield several."""
     rows = []
@@ -478,6 +514,7 @@ def assemble(con, cfg, as_of=None):
     sides_cfg = [_side(s) for s in (g.get("sides") or ["P.S", "TK", "R.S"])]
 
     readings = _readings(con, start)
+    _photo_cuts(readings, window, sides_cfg)     # item 17(a): same-photo side-collision -> one cut
     erp, erp_meta = _erp_rolls(con)
     code_map = _loom_code_map(con)
 
@@ -517,7 +554,7 @@ def assemble(con, cfg, as_of=None):
 
     # per-loom cross-roll work: previous cut, pairing to ERP, scoreboard window, median, the remaining checks.
     rolls.sort(key=lambda x: (x["loom"], x["cut_date"], x["anchor_min"] if x["anchor_min"] is not None else -1))
-    _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg)
+    rolls = _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_pct, med_n, wait_h, before, after, sides_cfg)
     return rolls
 
 
@@ -626,6 +663,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
                                        base, exact_tol, minor_m, unread_hi, unread_lo, absurd_m)
         sum_problems.update(probs)
         sum_infos.update(infos)
+        sum_infos.update(it.get("pinfo") or [])              # item 17(a): photo-cut normalisation notes
         # a "SINGLE SIDE" form covers the whole cut on its own - it is not one of the P.S/TK/R.S panels, so it must
         # not count as a side nor leave the others "missing" (that would wrongly estimate a panel and mis-total).
         if _is_single_side(it["side"]):
@@ -664,6 +702,7 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
     byloom = defaultdict(list)
     for r in rolls:
         byloom[r["loom"]].append(r)
+    merged_ids = set()                      # item 17(b): orphan cuts folded into a later ERP roll (dropped from output)
     for loom, rs in byloom.items():
         rs.sort(key=lambda x: (x["cut_date"], _sortmin(x["cut_time"])))
         erp_list = [dict(e, used=False) for e in erp.get(loom, [])]   # the loom's A+B-paired ERP rolls
@@ -704,6 +743,36 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             roll_erp[ri] = ei
             used_roll.add(ri)
             used_erp.add(ei)
+
+        # item 17(b): a form cut left UNPAIRED after both passes (no ERP roll of its own within the window) is an
+        # intermediate cut the ERP booked together with a later roll. Fold it into the NEXT paired roll of this loom
+        # (info 'two_cuts_one_erp') so it is not an owner-visible 'no_erp' problem and does not anchor the next roll's
+        # window on an intermediate, non-ERP cut. A cut with no later paired roll is left alone (it waits for the ERP).
+        order = sorted(range(len(rs)), key=lambda i: (rs[i]["cut_date"],
+                                                      rs[i]["anchor_min"] if rs[i]["anchor_min"] is not None else -1))
+        drop = set()
+        for oi in order:
+            if oi in roll_erp or oi in drop:
+                continue
+            od = _d(rs[oi]["cut_date"])
+            tgt = next((ti for ti in order if ti in roll_erp and ti not in drop
+                        and od is not None and _d(rs[ti]["cut_date"]) is not None
+                        and _d(rs[ti]["cut_date"]) > od), None)
+            if tgt is None:
+                continue
+            t = rs[tgt]
+            t["forms_total_m"] = round((t["forms_total_m"] or 0) + (rs[oi]["forms_total_m"] or 0), 1)
+            t["merged_m"] = round((t.get("merged_m") or 0) + (rs[oi]["forms_total_m"] or 0), 1)
+            t["pieces"] = (t.get("pieces") or []) + (rs[oi].get("pieces") or [])
+            if "two_cuts_one_erp" not in t.setdefault("info", []):
+                t["info"].append("two_cuts_one_erp")
+            merged_ids.add(rs[oi]["roll_id"])
+            drop.add(oi)
+        if drop:
+            keep = [i for i in range(len(rs)) if i not in drop]
+            remap = {old: new for new, old in enumerate(keep)}
+            rs = [rs[i] for i in keep]
+            roll_erp = {remap[old]: ei for old, ei in roll_erp.items() if old in remap}
 
         form_by_erp = {ei: ri for ri, ei in roll_erp.items()}      # which form roll is paired to each ERP roll
         inferred_cut = {}                                          # item 17c cache: ERP index -> inferred cut dt
@@ -771,6 +840,7 @@ def _pair_and_check(con, rolls, erp, code_map, as_of, g, erp_tol, sb_tol, miss_p
             vtol = _f(g, "verdict_tol_pct", sb_tol)
             for r in rs:
                 _verdict(r, vtol)
+    return [r for r in rolls if r["roll_id"] not in merged_ids]
 
 
 def _median(vals):

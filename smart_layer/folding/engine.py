@@ -223,4 +223,5 @@ FLAG_LABELS = {
 # non-blocking annotations shown on a roll (never a review item): a form's date differed, or a cut time looks swapped.
 INFO_LABELS = {"date_differs": "date differs on a form", "cut_time": "cut time?",
                "form_sum_minor": "pieces ≈ TOTAL box (minor)", "total_misread": "TOTAL box misread (FRESH+REJ agree)",
-               "total_unread": "TOTAL box unreadable"}
+               "total_unread": "TOTAL box unreadable", "two_cuts_one_erp": "2 cuts in one ERP entry",
+               "date_from_photo": "date taken from the photo's other sides", "sides_from_photo": "sides read from one photo"}

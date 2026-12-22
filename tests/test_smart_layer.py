@@ -4665,35 +4665,68 @@ def test_v0256_cut_time_inference():
 def test_v0256_window_anchored_on_erp_rolls():
     # 0.25.6 item 17: the scoreboard window is anchored on ERP ROLLS (start = the cut of the PREVIOUS ERP roll), with
     # the cut time resolved (a) own form, (b) the next roll's form last-cut when dated at this ERP roll, (d) whole-day.
-    #  - loom 9: the previous ERP roll (19/12) has NO form, so the 21/12 form's last-cut (19/12) supplies its cut (b);
-    #  - loom 35: the 19/12 cut was entered into the 21/12 ERP roll (no ERP roll on 19/12), so the window must start at
-    #    the previous ERP roll 17/12, NOT at the intermediate 19/12 form.
+    # loom 9: the previous ERP roll (19/12) has NO form, so the 21/12 form's last-cut (19/12) supplies its cut (b).
     from smart_layer.folding import rolls
     con = store.open_store(":memory:")
-    con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [("L9", "LOOM-9"), ("L35", "LOOM-35")])
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L9', 'LOOM-9')")
     con.executemany("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality) VALUES (?,?,?,?,?,?)",
-                    [("2026-12-19", "9", "A", 164, 1, "Q"), ("2026-12-21", "9", "A", 187, 1, "Q"),
-                     ("2026-12-19", "35", "A", 300, 1, "Q"), ("2026-12-21", "35", "A", 627, 1, "Q")])
+                    [("2026-12-19", "9", "A", 164, 1, "Q"), ("2026-12-21", "9", "A", 187, 1, "Q")])
     def rd(loom, cd, ct, m, lcd=None, lct=None):
         con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
                     "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,0,?,?,?,?,?,?,?,?,?,1)",
                     ("h%s%s" % (loom, cd), loom, cd, ct, "SINGLE SIDE", "Q", lcd, lct, m,
                      json.dumps([{"length": str(m)}])))
     rd(9, "2026-12-21", "8:45 AM", 187, "2026-12-19", "9:14 AM")   # no form on 19/12 for loom 9
-    # loom 35: an intermediate part-form on 17/12 (280 m) does NOT match any ERP roll's total; the only ERP
-    # roll within the pairing window is 19/12 (300 m, +2 days away) which has no form of its own. Pass 2
-    # must NOT pull this far-off form onto the 19/12 ERP roll and give it a 300 m total -- a form and its
-    # ERP roll sit within a day of each other, so the stray form stays unpaired.
-    rd(35, "2026-12-17", "9:12 AM", 280)                           # +2 days before the 19/12 ERP roll, totals disagree
-    rd(35, "2026-12-21", "12:19 PM", 627)
     con.commit()
-    cfg = _fold_cfg(valid_looms=[9, 35])
+    cfg = _fold_cfg(valid_looms=[9])
     rs = {(r["loom"], r["cut_date"]): r for r in rolls.assemble(con, cfg, date(2026, 12, 21))}
     w9 = rs[(9, "2026-12-21")]["scoreboard_window"] or ""
     assert "19/12/2026" in w9 and "21/12/2026" in w9             # prev ERP roll 19/12 via the next form's last-cut (b)
-    # the stray 17/12 form must stay unpaired (no ERP total) rather than be grabbed by the 2-day-distant
-    # 19/12 ERP roll in pass 2.
-    assert rs[(35, "2026-12-17")].get("erp_total_m") is None
+
+
+def test_v0256_loom35_two_cuts_one_erp():
+    # 0.25.6 item 17(a)+(b), from the live loom-35 data: a photo (5eb2) holds three panels of ONE 19/12 cut, all mis-read
+    # as side 'P.S' with one date read as 18/12. (a) same-photo + same-time folds them into one cut on the majority date
+    # (19/12) with the three sides. That 19/12 cut has no ERP roll of its own (the ERP booked it with the 21/12 roll), so
+    # (b) merges it forward into the 21/12 ERP roll (info 'two_cuts_one_erp'); the 21/12 roll pairs the full ERP day and
+    # its window anchors on the PREVIOUS ERP roll's cut (17/12), not on the intermediate 19/12 cut.
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L35', 'LOOM-35')")
+    erp = [("2026-12-12", "A", 265), ("2026-12-12", "B", 322), ("2026-12-15", "A", 265), ("2026-12-15", "B", 304),
+           ("2026-12-16", "A", 140), ("2026-12-16", "B", 111), ("2026-12-17", "A", 165), ("2026-12-17", "B", 202),
+           ("2026-12-21", "A", 382), ("2026-12-21", "B", 245)]
+    for i, (d, sh, m) in enumerate(erp):
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "35", sh, m, 1, "Q", i, "2578"))
+    def rd(fid, cd, ct, side, lcd, lct, m, ph):
+        con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                    "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES (?,?,0,?,?,?,?,?,?,?,?,?,1)",
+                    (fid, ph, "35", cd, ct, side, "Q", lcd, lct, m, json.dumps([{"length": str(m)}])))
+    rd(207, "2026-12-17", "9:05 AM", "R.S", "2026-12-15", "2:40 PM", 121.25, "cb08")
+    rd(205, "2026-12-17", "9:15 AM", "P.S", "2026-12-15", "2:40 PM", 123, "cb08")
+    rd(206, "2026-12-17", "9:15 AM", "TK", "2026-12-15", "2:40 PM", 123, "cb08")
+    rd(342, "2026-12-18", "11:05 AM", "P.S", "2026-12-17", "9:15 AM", 84.5, "5eb2")   # one side's date mis-read as 18/12
+    rd(343, "2026-12-19", "11:05 AM", "P.S", None, None, 87.25, "5eb2")               # 3x P.S from ONE photo = the 3 sides
+    rd(344, "2026-12-19", "11:05 AM", "P.S", "2026-12-17", "9:15 AM", 83.0, "5eb2")
+    rd(350, "2026-12-21", None, "R.S", "2026-12-19", "11:05 AM", 128, "1537")
+    rd(348, "2026-12-21", "12:20 PM", "P.S", None, None, 257.75, "1537")
+    rd(349, "2026-12-21", "12:20 PM", "TK", None, None, 134.812, "1537")
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[35])
+    rolls_out = rolls.assemble(con, cfg, date(2026, 12, 21))
+    rs = {(r["loom"], r["cut_date"]): r for r in rolls_out}
+    # (a): the three 5eb2 panels are ONE 19/12 cut, not three rolls, and do not survive as a standalone roll after (b)
+    assert (35, "2026-12-18") not in rs and (35, "2026-12-19") not in rs
+    # (b): the 21/12 roll pairs the full ERP day and carries the folded 19/12 cut
+    r21 = rs[(35, "2026-12-21")]
+    assert r21["erp_total_m"] == 627.0 and "two_cuts_one_erp" in (r21.get("info") or [])
+    assert round(r21["merged_m"]) == 255              # the 19/12 cut (84.5 + 87.25 + 83.0) folded in
+    # (d): the window anchors on the previous ERP roll's cut (17/12), not on the intermediate 19/12 cut
+    w = r21["scoreboard_window"] or ""
+    assert "17/12/2026" in w and "21/12/2026" in w and "19/12" not in w
+    # no owner-visible 'no ERP entry' problems remain for this loom
+    assert not any("no_erp" in (r.get("flags") or []) for r in rolls_out)
 
 
 def test_v0256_forms_are_evidence_verdict():
