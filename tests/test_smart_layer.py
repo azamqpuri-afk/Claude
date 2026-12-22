@@ -4835,6 +4835,31 @@ def test_v0256_formless_sibling_subroll_not_whole_day():
     assert rows[185.0]["folding_m"] == 185.5 and rows[185.0]["status"] != "off"
 
 
+def test_v0256_formless_subroll_17c_inference():
+    # 0.25.6 item 17(#5), live loom 29 18/12: a formless SINGLE sub-roll gets a 17c inferred cut-to-cut window - the
+    # scoreboard is accumulated from the previous cut until it reaches the ERP metres and snapped to a stop - instead of
+    # the whole-day sum that over-counts the metres woven after the cut and reads a false "off".
+    from datetime import timedelta
+    from smart_layer.folding import verify
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L29', 'LOOM-29')")
+    for d, m, sr in [("2026-12-17", 200, 1), ("2026-12-18", 187, 2)]:
+        con.execute("INSERT INTO fold_production (prod_date, loom_code, shift, total_mtr, bwidth, quality, sr_no, beam_id) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (d, "29", "A", m, 1, "Q", sr, "B"))
+    con.execute("INSERT INTO folding_readings (id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, "
+                "last_cut_date, last_cut_time, forms_total_m, pieces_json, ok) VALUES "
+                "(1,'a',0,'29','2026-12-17','9:00 AM','SINGLE SIDE','Q',NULL,NULL,200,?,1)", (json.dumps([{"length": "200"}]),))
+    for i in range(3):                                         # continuous weaving ~20 m/h
+        con.execute("INSERT INTO loom_monitor (read_date, loom_code, meters, shift_sec) VALUES (?,?,?,?)",
+                    ((date(2026, 12, 17) + timedelta(days=i)).isoformat(), "L29", 480, 86400))
+    con.execute("INSERT INTO loom_stops (loom_code, stop_time, restart_time) VALUES ('L29','2026-12-17 18:20:00','2026-12-17 18:25:00')")
+    con.commit()
+    cfg = _fold_cfg(valid_looms=[29], start_date="2026-12-01")
+    row = {r["erp_date"]: r for r in verify.production_status(con, cfg, d_from=date(2026, 12, 18), d_to=date(2026, 12, 18))["rows"]}["2026-12-18"]
+    assert "inferred cut" in (row["window"] or "") and row["status"] == "verified"
+    assert abs(row["scoreboard_m"] - 187) < 10                 # the inferred window matches the ERP, not the whole day
+
+
 def test_v0256_group_reconcile_shared_window():
     # 0.25.6 item 17, live loom 5: two cuts were booked across one woven stretch - the 18/12 ERP roll's form is dated
     # the same cut time as the 17/12 roll, so its own window is empty. The 17/12 roll alone reads "off" (125 below its

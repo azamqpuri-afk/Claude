@@ -15,7 +15,7 @@ ERP date for the loom) up to this one. Reuses the folding engine - nothing here 
 """
 
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from . import rolls as _rolls
 from ..dates import dmy, dmy_time
@@ -107,6 +107,21 @@ def _scb_status(cur, prev, nxt, pc):
     return "ok", ""
 
 
+def _infer_window(con, code_map, loom, code, prev_cut_dt, erp_m, ds):
+    """Item 17(#5): a 17c INFERRED cut-to-cut window for a formless sub-roll - accumulate the scoreboard running metres
+    from the previous cut until they reach this roll's ERP metres, snap the crossing to a stop. Returns (scb_m, window
+    label with '(inferred cut)', inferred cut dt), or None when it cannot resolve (caller falls back to whole days)."""
+    hi_bound = datetime.combine(_rolls._d(ds), datetime.min.time()) + timedelta(hours=30)
+    inferred = _rolls._infer_cut_time(con, code, prev_cut_dt, erp_m, hi_bound)
+    if inferred is None:
+        return None
+    m, win, _approx = _rolls.cut_to_cut_meters(con, code_map, loom, inferred, prev_cut_dt,
+                                               prev_cut_dt.date(), _rolls._d(ds))
+    if m is None:
+        return None
+    return m, ((win + " (inferred cut)") if win else win), inferred
+
+
 def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
     """Per ERP production roll (loom + ERP date, merged) in a window - a From/To range, else a single day, else the
     latest ERP production date. Each row: loom, ERP date, ERP m, scoreboard m (previous cut -> this cut), folding m
@@ -182,6 +197,11 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
         nm = names.get(code, str(loom))
         keys = sorted(merged[loom].keys())                     # (ds, sr) sub-rolls, in cut order
         ndate = Counter(ds for ds, _sr in keys)                # how many ERP sub-rolls share each date
+        formcut = {(r["loom"], str(r["erp_date"])[:10], r.get("erp_sr") or 0):
+                   _rolls._cut_dt(r.get("cut_date") or r["erp_date"], r.get("cut_time"))
+                   for r in allrolls if r.get("erp_date") and r.get("cut_time")}
+        code = code_map.get(loom)
+        prev_cut_dt = None                                     # the previous cut datetime, for 17c inference
         seq = []
         for i, key in enumerate(keys):
             ds, sr = key
@@ -189,14 +209,26 @@ def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
             prev = prevk[0] if prevk else None
             win_to = _cut(ds)                                  # shifted a day for a month-end roll (cut on the 1st)
             win_from = _cut(prev) if prev else None
+            this_cut_dt = formcut.get((loom, ds, sr))
             cc = scb_by_ld.get((loom, ds, sr))                 # cut-to-cut window from the assembled form roll, if any
+            # item 17(#5): a formless single sub-roll gets a 17c INFERRED cut-to-cut window (accumulate the scoreboard
+            # from the previous cut to this roll's ERP metres, snap to a stop) instead of the whole-day sum that
+            # over-counts the metres woven after the cut. Falls back to whole days when the inference cannot resolve.
+            iw = (_infer_window(con, code_map, loom, code, prev_cut_dt, merged[loom][key]["erp_m"], ds)
+                  if (folding_on and cc is None and ndate[ds] <= 1 and code and prev_cut_dt is not None) else None)
             if cc is not None:
                 scb, win_label = cc[0], cc[1]
+            elif iw is not None:
+                scb, win_label, this_cut_dt = iw
             elif ndate[ds] <= 1 and win_from:                  # a single sub-roll that day -> whole-day fallback is safe
                 scb = _rolls._scoreboard_between(con, code_map, loom, _rolls._d(win_from), _rolls._d(win_to))
                 win_label = None
             else:                                              # a formless sub-roll on a two-cut day: the whole-day
                 scb, win_label = None, None                    # scoreboard would double-count its sibling -> no window
+            if this_cut_dt is not None:                        # carry this cut forward as the next roll's previous cut
+                prev_cut_dt = this_cut_dt
+            elif scb is not None and _rolls._d(win_to) is not None:
+                prev_cut_dt = datetime.combine(_rolls._d(win_to), datetime.min.time())
             seq.append({"ds": ds, "sr": sr, "prev": prev, "win_from": win_from, "win_to": win_to, "window": win_label,
                         "erp_m": merged[loom][key]["erp_m"],
                         "scb": (round(scb, 1) if scb is not None else None)})
