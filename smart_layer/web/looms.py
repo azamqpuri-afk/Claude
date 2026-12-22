@@ -220,9 +220,24 @@ def trend(con, cfg, d0=None, d1=None):
              "scb_m": round(scb[d][2] or 0) if scb.get(d) else 0} for d in days]
     shed_erp = con.execute(f"SELECT {EFF_AGG} FROM loom_production WHERE prod_date BETWEEN ? AND ?", (lo, hi)).fetchone()[0]
     shed_scb = con.execute(f"SELECT {SCB_EFF} FROM loom_monitor WHERE read_date BETWEEN ? AND ?{real_only}", (lo, hi)).fetchone()[0]
+    # item 15: the metres card is ROLL-ALIGNED (cut-to-cut), the same basis as the roll check and the month check, so
+    # Compare no longer over-reads the scoreboard by counting calendar days (uncut cloth at the end, month-end booked
+    # ahead at the start). The plain calendar sums are kept as a secondary line. Efficiency stays as-is (different
+    # definitions on each side) with a note.
+    today = date.today()
+    uncut_to = min(d1, today)
+    per = _cut_to_cut_by_loom(con, lo, hi, uncut_to)
+    ra_erp = sum(p["erp_m"] for p in per)
+    ra_scb = sum(p["scb_m"] for p in per)
+    ra_uncut = sum(p["uncut_m"] for p in per)
     totals = {"erp_eff": round(shed_erp, 1) if shed_erp is not None else None,
               "scb_eff": round(shed_scb, 1) if shed_scb is not None else None,
-              "erp_m": sum(r["erp_m"] for r in rows), "scb_m": sum(r["scb_m"] for r in rows)}
+              "eff_note": "scoreboard and ERP efficiency are calculated differently",
+              # roll-aligned metres (the card): agree with the roll / month checks
+              "erp_m": ra_erp, "scb_m": ra_scb, "uncut_m": ra_uncut,
+              "diff_m": ra_erp - ra_scb, "diff_pct": (round(100.0 * (ra_erp - ra_scb) / ra_scb, 1) if ra_scb else None),
+              # plain calendar-day sums, kept as a secondary line
+              "calendar": {"erp_m": sum(r["erp_m"] for r in rows), "scb_m": sum(r["scb_m"] for r in rows)}}
     return {"from": lo, "to": hi, "rows": rows, "totals": totals, "scoreboard_available": bool(scb)}
 
 
@@ -286,43 +301,31 @@ def _mon_window(con, loom_no, d_from, d_to):
     return round(total) if found else None
 
 
-def month_check(con, cfg, month=None):
-    """Per-loom month-end closing check: ERP month-sum (loom_production) vs scoreboard (loom_monitor), both all widths
-    over the calendar month. Flag when the ERP is BELOW the scoreboard by more than tol_pct (rolls not entered);
-    INFO when the ERP is ABOVE by more than over_pct (sensor under-counting). Looms with no scoreboard, or no ERP, in
-    the month are skipped (shut / not monitored)."""
-    g = cfg["monthly_check"]
-    tol = float(g.get("tol_pct", 2.0) or 2.0)
-    over = float(g.get("over_pct", 10.0) or 10.0)
-    first, last, mkey, mlabel = _month_bounds(month)
-    lo, hi = first.isoformat(), last.isoformat()
-    names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+def _cut_to_cut_by_loom(con, lo, hi, uncut_to):
+    """Per-loom ROLL-ALIGNED scoreboard metres over [lo, hi], shared by the month check and the Compare tab so they
+    agree with the roll check. For each loom with ERP rolls in the range: the scoreboard counted CUT-TO-CUT from the
+    cut of the last roll before `lo` to the cut of the last roll in [lo, hi] (the same cut-to-cut function), the ERP
+    sum over the range, and the "uncut since last roll" tail (scoreboard after the last in-range roll up to
+    `uncut_to`). Returns a list of {loom_no, name, erp_m, scb_m, uncut_m, window}."""
     import re
-    def _no(code):                                            # loom NUMBER from the ERP code, via the looms name/code
+    from ..folding import rolls as _rolls
+    names = dict(con.execute("SELECT loom_code, loom_name FROM looms"))
+    def _no(code):
         ds = re.findall(r"\d+", str(names.get(code) or code or ""))
         return int(ds[0]) if ds else None
-    erp_by_no, name_by_no = {}, {}
-    for code, m in con.execute("SELECT loom_code, SUM(meters) FROM loom_production WHERE prod_date BETWEEN ? AND ? GROUP BY loom_code", (lo, hi)):
+    erp_by_no, name_by_no, dates_by_no = {}, {}, {}
+    for code, m in con.execute("SELECT loom_code, SUM(meters) FROM loom_production WHERE prod_date BETWEEN ? AND ? "
+                               "GROUP BY loom_code", (lo, hi)):
         n = _no(code)
         if n is not None:
             erp_by_no[n] = (erp_by_no.get(n, 0) or 0) + (m or 0)
             name_by_no.setdefault(n, names.get(code, code))
-    # ERP roll dates per loom NUMBER (loom_production can use a different code than the looms/monitor tables)
-    dates_by_no = {}
     for code, pd in con.execute("SELECT loom_code, prod_date FROM loom_production WHERE prod_date IS NOT NULL"):
         n = _no(code)
         if n is not None:
             dates_by_no.setdefault(n, []).append(str(pd)[:10])
-    # item 15: the scoreboard month total is counted CUT-TO-CUT, not over the whole calendar month. For each loom the
-    # window runs from the cut of the last roll BEFORE the month to the cut of the last roll IN the month (the same
-    # cut-to-cut function the roll check uses). Cloth woven AFTER the last in-month roll ("uncut since last roll") is
-    # shown separately and is NOT in the diff; so an open month with cloth still on the looms does not false-flag.
-    from ..folding import rolls as _rolls
     code_map = _rolls._loom_code_map(con)
-    today = date.today()
-    is_open = first <= today <= last                          # the current (still-running) month
-    uncut_to = min(last, today) if is_open else last
-    # cut times from folding forms, when present, sharpen the window ends (else whole-day between the cut DATES)
+    first = date.fromisoformat(lo)
     cut_times = {}
     try:
         for lm, cd, ct in con.execute("SELECT loom, cut_date, MIN(cut_time) FROM folding_readings "
@@ -331,30 +334,48 @@ def month_check(con, cfg, month=None):
             cut_times[(int(lm), str(cd)[:10])] = ct
     except Exception:
         cut_times = {}
-
-    rows, flagged, info = [], 0, 0
-    scb_available = False
+    out = []
     for n in sorted(erp_by_no):
-        erp = round(erp_by_no[n] or 0)
-        if erp <= 0 or code_map.get(n) is None:
+        if (erp_by_no[n] or 0) <= 0 or code_map.get(n) is None:
             continue
         ds_all = sorted(dates_by_no.get(n, []))
-        in_month = [d for d in ds_all if lo <= d <= hi]
-        if not in_month:
+        in_range = [d for d in ds_all if lo <= d <= hi]
+        if not in_range:
             continue
-        last_in = in_month[-1]
-        before_month = [d for d in ds_all if d < lo]
-        prev = before_month[-1] if before_month else None     # the last roll before the month (or None)
+        last_in = in_range[-1]
+        before = [d for d in ds_all if d < lo]
+        prev = before[-1] if before else None
         this_dt = _rolls._cut_dt(last_in, cut_times.get((n, last_in)))
         prev_dt = _rolls._cut_dt(prev, cut_times.get((n, prev))) if prev else None
-        day_from = _rolls._d(prev) if prev else (first - timedelta(days=1))   # fallback window start (whole-day)
+        day_from = _rolls._d(prev) if prev else (first - timedelta(days=1))
         scb_m, window, _approx = _rolls.cut_to_cut_meters(con, code_map, n, this_dt, prev_dt, day_from, _rolls._d(last_in))
-        uncut = _rolls._scoreboard_between(con, code_map, n, _rolls._d(last_in), uncut_to)
-        if scb_m is None:                                     # no scoreboard data for this loom in the window -> skip
+        if scb_m is None:
             continue
-        scb_available = True
-        scb = round(scb_m)
-        if scb <= 0:
+        uncut = _rolls._scoreboard_between(con, code_map, n, _rolls._d(last_in), uncut_to) or 0
+        out.append({"loom_no": n, "name": name_by_no.get(n, str(n)), "erp_m": round(erp_by_no[n] or 0),
+                    "scb_m": round(scb_m), "uncut_m": round(uncut), "window": window})
+    return out
+
+
+def month_check(con, cfg, month=None):
+    """Per-loom month-end closing check: ERP month-sum (loom_production) vs scoreboard (loom_monitor). The scoreboard
+    is counted CUT-TO-CUT (item 15): from the cut of the last roll before the month to the cut of the last roll in the
+    month, so cloth still on the looms ("uncut since last roll") does not count against the ERP. Flag when the ERP is
+    BELOW the scoreboard by more than tol_pct (rolls not entered); INFO when ABOVE by more than over_pct (sensor
+    under-counting). An open month is labelled "(to last cut)"."""
+    g = cfg["monthly_check"]
+    tol = float(g.get("tol_pct", 2.0) or 2.0)
+    over = float(g.get("over_pct", 10.0) or 10.0)
+    first, last, mkey, mlabel = _month_bounds(month)
+    lo, hi = first.isoformat(), last.isoformat()
+    today = date.today()
+    is_open = first <= today <= last                          # the current (still-running) month
+    uncut_to = min(last, today) if is_open else last
+    per = _cut_to_cut_by_loom(con, lo, hi, uncut_to)
+    rows, flagged, info = [], 0, 0
+    for p in per:
+        erp, scb = p["erp_m"], p["scb_m"]
+        if erp <= 0 or scb <= 0:
             continue
         diff = erp - scb
         pctv = round(100.0 * diff / scb, 1)
@@ -362,10 +383,9 @@ def month_check(con, cfg, month=None):
         over_hi = erp > scb * (1 + over / 100.0)
         flagged += 1 if flag else 0
         info += 1 if over_hi else 0
-        rows.append({"loom": name_by_no.get(n, str(n)), "loom_no": n, "erp_m": erp, "scb_m": scb,
+        rows.append({"loom": p["name"], "loom_no": p["loom_no"], "erp_m": erp, "scb_m": scb,
                      "diff_m": diff, "diff_pct": pctv, "flag": bool(flag), "over": bool(over_hi),
-                     "short_m": (scb - erp) if flag else 0,
-                     "uncut_m": round(uncut) if uncut else 0, "window": window})
+                     "short_m": (scb - erp) if flag else 0, "uncut_m": p["uncut_m"], "window": p["window"]})
     rows.sort(key=lambda r: (not r["flag"], r["diff_pct"]))    # flagged first, then most-short first
     t_erp = sum(r["erp_m"] for r in rows)
     t_scb = sum(r["scb_m"] for r in rows)
@@ -374,7 +394,7 @@ def month_check(con, cfg, month=None):
             "uncut_total_m": round(sum(r["uncut_m"] for r in rows)),
             "totals": {"erp_m": t_erp, "scb_m": t_scb, "diff_m": t_erp - t_scb,
                        "diff_pct": (round(100.0 * (t_erp - t_scb) / t_scb, 1) if t_scb else None)},
-            "scoreboard_available": scb_available}
+            "scoreboard_available": bool(per)}
 
 
 def month_check_report(con, cfg, day=None):

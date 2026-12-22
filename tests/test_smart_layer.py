@@ -5769,6 +5769,27 @@ def test_v0240_month_check_over_info():
     assert r["over"] and not r["flag"] and d["info"] == 1          # ERP 20% ABOVE scoreboard -> info, not a flag
 
 
+def test_v0256_compare_tab_roll_aligned_metres():
+    # 0.25.6 item 15 part 3: the Compare tab's metres card is ROLL-ALIGNED (cut-to-cut), agreeing with the month
+    # check, and shows "uncut since last roll" separately; the plain calendar sum is kept as a secondary line.
+    from datetime import timedelta
+    from smart_layer.web import looms
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO looms (loom_code, loom_name) VALUES ('L50','LOOM-50')")
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, shift, meters) VALUES ('2026-11-10','L50','A',200)")
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters) VALUES (?,?,?)",
+                    [("2026-11-10", "L50", 200), ("2026-11-12", "L50", 100)])   # 100 m woven AFTER the roll's cut
+    con.commit()
+    d = looms.trend(con, _mc_cfg(), date(2026, 11, 1), date(2026, 11, 30))
+    t = d["totals"]
+    assert t["erp_m"] == 200 and t["scb_m"] == 200           # roll-aligned: the uncut 100 m is excluded
+    assert t["uncut_m"] == 100 and t["calendar"]["scb_m"] == 300   # calendar sum still shown as the secondary line
+    assert "calculated differently" in t["eff_note"]
+    # Compare agrees with the month check for the same (full-month) range
+    mc = looms.month_check(con, _mc_cfg(), "2026-11")
+    assert mc["totals"]["scb_m"] == t["scb_m"] and mc["totals"]["erp_m"] == t["erp_m"]
+
+
 def test_v0256_month_check_cut_to_cut_excludes_uncut_cloth():
     # 0.25.6 item 15 part 2: the month check counts the scoreboard CUT-TO-CUT (up to the last in-month roll's cut), so
     # cloth still on the looms after the last roll ("uncut since last roll") is shown separately and does NOT flag an
