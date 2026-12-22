@@ -84,8 +84,9 @@ DEFAULTS = {
         "total_tol_m": 1.0,                       # check 1: a form's pieces must equal its TOTAL box within this
         "sum_exact_tol_m": 0.01,                  # check 1: pieces "equal" the TOTAL (or FRESH+REJECTION) box within this
         "sum_minor_m": 2.0,                       # check 1: |pieces - box| within this is a minor note, not a problem roll
-        "total_unread_hi": 2.0,                   # check 1: a TOTAL box > this x the pieces sum is garbage -> treat as unread
+        "total_unread_hi": 3.0,                   # check 1: a TOTAL box > this x the pieces sum is garbage -> treat as unread
         "total_unread_lo": 0.5,                   # check 1: a TOTAL box < this x the pieces sum is garbage -> treat as unread
+        "total_absurd_m": 100000.0,               # check 1: any TOTAL box over this many metres (e.g. a 10-digit misread) is unread
         "erp_tol_m": 2.0,                         # check 2: forms total must equal the ERP roll within this
         "scoreboard_tol_pct": 5.0,                # check 3: flag if the ERP roll is below the scoreboard by more than this %
         "missing_roll_pct": 120.0,               # check 6: a cut with no form if scoreboard metres > this % of the loom's median roll

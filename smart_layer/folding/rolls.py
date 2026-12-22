@@ -178,8 +178,9 @@ def assemble(con, cfg, as_of=None):
     total_tol = _f(g, "total_tol_m", 1.0)
     sum_exact = _f(g, "sum_exact_tol_m", 0.01)
     sum_minor = _f(g, "sum_minor_m", 2.0)
-    unread_hi = _f(g, "total_unread_hi", 2.0)
+    unread_hi = _f(g, "total_unread_hi", 3.0)
     unread_lo = _f(g, "total_unread_lo", 0.5)
+    absurd_m = _f(g, "total_absurd_m", 100000.0)
     sb_tol = _f(g, "scoreboard_tol_pct", 5.0)
     miss_pct = _f(g, "missing_roll_pct", 120.0)
     med_n = int(g.get("median_window", 5) or 5)
@@ -219,7 +220,7 @@ def assemble(con, cfg, as_of=None):
                     cur["anchor"] = _mins(r["cut_time"])
             for k, cl in enumerate(groups):
                 rb = _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
-                                 sum_exact, sum_minor, unread_hi, unread_lo)
+                                 sum_exact, sum_minor, unread_hi, unread_lo, absurd_m)
                 if k:                                    # a second cut on the same loom-date (same/blank time) must not
                     rb["roll_id"] += "|%d" % k           # collide with the first on roll_id (UNIQUE)
                 rolls.append(rb)
@@ -279,7 +280,7 @@ def _merge_partials(rolls, erp, erp_tol, sides_cfg, span=2):
     return [r for r in rolls if id(r) not in dropped]
 
 
-def _side_sum_check(it, plist, ps, base, exact_tol, minor_m, unread_hi, unread_lo):
+def _side_sum_check(it, plist, ps, base, exact_tol, minor_m, unread_hi, unread_lo, absurd_m=100000.0):
     """Classify ONE form-side's pieces against its TOTAL box (0.25.4 smarter check). `ps` is the pieces sum.
     Returns (problems, infos) - lists of flag names. A side passes clean when the pieces equal the TOTAL box (or
     FRESH+REJECTION when only the TOTAL was misread). A garbage TOTAL box is treated as unread (info, not a problem);
@@ -294,8 +295,9 @@ def _side_sum_check(it, plist, ps, base, exact_tol, minor_m, unread_hi, unread_l
     wf = parse.total_length(it.get("written_fresh"), base)
     rj = parse.total_length(it.get("rejection"), base)
     fresh_rej = (wf + (rj or 0.0)) if wf is not None else None
-    # is the TOTAL box unusable? it will not parse, or it is wildly off the pieces sum (a slipped/garbage digit)
-    total_unread = wt is None or (ps and (wt > unread_hi * ps or wt < unread_lo * ps))
+    # is the TOTAL box unusable? it will not parse, it is absurdly large on its own (a 10-digit misread), or it is
+    # wildly off the pieces sum (a slipped/garbage digit: more than unread_hi x, or under unread_lo x, the pieces)
+    total_unread = (wt is None or wt > absurd_m or (ps and (wt > unread_hi * ps or wt < unread_lo * ps)))
     if wt is not None and not total_unread and abs(ps - wt) <= exact_tol:
         return problems, infos                           # clean: pieces == TOTAL box
     if fresh_rej is not None and abs(ps - fresh_rej) <= exact_tol:
@@ -314,7 +316,7 @@ def _side_sum_check(it, plist, ps, base, exact_tol, minor_m, unread_hi, unread_l
 
 
 def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
-                exact_tol=0.01, minor_m=2.0, unread_hi=2.0, unread_lo=0.5):
+                exact_tol=0.01, minor_m=2.0, unread_hi=3.0, unread_lo=0.5, absurd_m=100000.0):
     items = cl["items"]
     forms_total = 0.0
     pieces = []
@@ -334,7 +336,7 @@ def _build_roll(con, loom, cl, erp, erp_meta, code_map, base, total_tol,
         forms_total += (ft or 0)
         # check 1 (0.25.4): this form's pieces vs its TOTAL box, with FRESH+REJECTION fallback and garbage handling
         probs, infos = _side_sum_check(it, plist, parse.pieces_total(plist, base),
-                                       base, exact_tol, minor_m, unread_hi, unread_lo)
+                                       base, exact_tol, minor_m, unread_hi, unread_lo, absurd_m)
         sum_problems.update(probs)
         sum_infos.update(infos)
         # a "SINGLE SIDE" form covers the whole cut on its own - it is not one of the P.S/TK/R.S panels, so it must

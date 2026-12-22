@@ -4564,6 +4564,13 @@ def test_v0254_smarter_sum_check():
     add("e", 5, "150", None, None, '[{"length":"100"}]')                      # 100 vs 150: real gap -> form_sum
     r = rolls.assemble(con, cfg, date(2026, 12, 2))[0]
     assert "form_sum" in r["flags"] and "form_sum" in r["owner_flags"]
+    # 0.25.6: the absurd-TOTAL band widened from >2x to >3x the pieces sum, plus an absolute guard for a 10-digit misread
+    con.execute("DELETE FROM folding_readings")
+    add("f", 5, "250", None, None, '[{"length":"100"}]')                      # 2.5x: inside 3x now -> a REAL mismatch
+    add("g", 7, "1234567890", None, None, '[{"length":"100"}]')               # 10-digit: absurd -> unread, NOT a problem
+    rs = {r["loom"]: r for r in rolls.assemble(con, cfg, date(2026, 12, 2))}
+    assert "form_sum" in rs[5]["flags"]                                       # 2.5x is now flagged (was silently unread at 2x)
+    assert "form_sum" not in rs[7]["flags"] and "total_unread" in rs[7]["info"]
 
 
 def test_v0254_single_side_form_not_estimated():
