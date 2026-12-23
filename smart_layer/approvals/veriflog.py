@@ -13,11 +13,31 @@ The owner's existing full `drive` OAuth scope is ALSO accepted by the Sheets API
 needed - the same owner credentials build a Sheets service.
 """
 
+import re
+
 HEADER = ["code", "type", "printed_no", "date", "approved_by", "approved_at", "status"]
 
 
 class VerifLogError(Exception):
     pass
+
+
+def _friendly(err):
+    """A clear, actionable message when the Google Sheets API is DISABLED on the owner's project (a 403
+    SERVICE_DISABLED / accessNotConfigured), including the enable link Google puts in the error. Returns None
+    for any other error, so the caller keeps the raw text."""
+    m = str(err)
+    if any(k in m for k in ("SERVICE_DISABLED", "accessNotConfigured", "has not been used in project", "it is disabled")):
+        u = re.search(r"https://console\.(?:developers|cloud)\.google\.com/\S+", m)
+        where = f" at {u.group(0).rstrip('.').rstrip(')')}" if u else \
+                " in the Google Cloud console (APIs & Services → Library → enable 'Google Sheets API')"
+        return ("the Google Sheets API is DISABLED in your Google project — enable it" + where +
+                ", then approvals will log automatically on the next sync (no re-approval needed)")
+    return None
+
+
+def _fail(prefix, err):
+    return VerifLogError(_friendly(err) or f"{prefix}: {str(err)[:150]}")
 
 
 def service(cfg):
@@ -39,7 +59,7 @@ def service(cfg):
         svc = build("sheets", "v4", credentials=creds, cache_discovery=False, static_discovery=True)
         return svc, None
     except Exception as e:
-        return None, f"owner Sheets auth failed: {str(e)[:150]}"
+        return None, (_friendly(e) or f"owner Sheets auth failed: {str(e)[:150]}")
 
 
 def _dmy(iso):
@@ -68,7 +88,7 @@ def ensure_header(svc, sheet_id):
             _values(svc).update(spreadsheetId=sheet_id, range="A1:G1", valueInputOption="RAW",
                                  body={"values": [HEADER]}).execute()
     except Exception as e:
-        raise VerifLogError(f"verification sheet header failed: {str(e)[:150]}")
+        raise _fail("verification sheet header failed", e)
 
 
 def append(svc, sheet_id, values):
@@ -77,7 +97,7 @@ def append(svc, sheet_id, values):
         _values(svc).append(spreadsheetId=sheet_id, range="A:G", valueInputOption="RAW",
                              insertDataOption="INSERT_ROWS", body={"values": [values]}).execute()
     except Exception as e:
-        raise VerifLogError(f"verification sheet append failed: {str(e)[:150]}")
+        raise _fail("verification sheet append failed", e)
 
 
 def set_status(svc, sheet_id, code, status):
@@ -95,7 +115,7 @@ def set_status(svc, sheet_id, code, status):
     except VerifLogError:
         raise
     except Exception as e:
-        raise VerifLogError(f"verification sheet status update failed: {str(e)[:150]}")
+        raise _fail("verification sheet status update failed", e)
 
 
 # ---- high level: enabled?, build a service, record an approval, reconcile a status ---------------------------

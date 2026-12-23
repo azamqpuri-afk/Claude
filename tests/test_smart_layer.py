@@ -1495,6 +1495,46 @@ def test_v0256_gate_register_vs_erp():
     assert d2["banner"] and "not updated" in d2["banner"]
     ids = [c["gatepass_id"] for c in d2["erp_only"]]
     assert "2" in ids and "4" not in ids                             # pass 2 (20/12) listed; pass 4 (24/12, after 20/12) suppressed
+
+
+def test_v0256_gate_register_matching():
+    # 0.25.6 item 12 live-hardening: the strongest key is the VEHICLE PLATE, party names match on their significant
+    # tokens (generic words stripped) with aliases, spelling variants are NOT mismatches, and the inward Gate-Pass #
+    # (a supplier challan) is not matched as an ERP number.
+    from pathlib import Path
+    from smart_layer import gate_register
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, "
+                    "vehicle, item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+        ("10", "14",   "", "2026-11-05", "Inward",  "SRN",            "M/S MADNI TRADERS",     "BBA-8427", "x", 10, "m"),
+        ("11", "7001", "", "2026-11-05", "Inward",  "GRN",            "DACCA TRADE AGENCY",    "FDK-5315", "x", 20, "m"),
+        ("12", "9999", "", "2026-11-05", "Outward", "Fabric dispatch","PERFECT HARDWARE STORE","HJK-2211", "x", 30, "m")])
+    con.commit()
+    sheets = {
+        "Inward Log": [
+            _gr_row(date="2026-11-04", register_no="5228", gp_no="811", party="MS Traders", vehicle="BBA-8427", meters=10),  # plate match; GP 811 is a supplier challan
+            _gr_row(date="2026-11-05", register_no="5301", gp_no="3363", party="Dhaka Traders", vehicle="FDK-5315", meters=20)],  # plate + alias DHAKA=DACCA
+        "Outward Log": [
+            _gr_row(date="2026-11-05", register_no="7100", party="Perfect Hardware", vehicle="HJK 2211", meters=30)]}            # spelling-only -> not a mismatch
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x",
+                                                 "party_aliases": {"DHAKA": "DACCA"}}}
+    cfg = config.Config(data, Path("."))
+    d = gate_register.assemble(con, cfg, sheets, as_of="2026-11-06")
+    assert d["ok"] == 3 and not d["register_only"] and not d["erp_only"] and not d["mismatches"]  # all 3 pair cleanly
+    # the inward supplier challan (811) must NOT have matched ERP gp_no 14; the plate did the work
+    for c in (d["register_only"] + d["mismatches"]):
+        assert c["reg_no"] not in ("5228",)
+
+
+def test_v0256_veriflog_sheets_disabled_message():
+    # item 5 helper: a 403 SERVICE_DISABLED from the Sheets API becomes a clear, actionable message with the enable
+    # link; any other error keeps its raw text.
+    from smart_layer.approvals import veriflog
+    disabled = ('<HttpError 403 "Google Sheets API has not been used in project 850461866078 before or it is disabled. '
+                'Enable it by visiting https://console.developers.google.com/apis/api/sheets.googleapis.com/overview?project=850461866078">')
+    msg = veriflog._friendly(disabled)
+    assert msg and "DISABLED" in msg and "console" in msg and "project=850461866078" in msg
+    assert veriflog._friendly("connection reset by peer") is None
     # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress
     # only as the loom's LATEST open episode on a FRESH scoreboard copy; every other NULL-restart row counts as 0 s.
     # Completed episodes use stop->restart; >summary_over looms collapse to one push; a daily cap bounds it.

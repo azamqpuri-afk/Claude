@@ -131,11 +131,18 @@ DEFAULTS = {
             "pieces": "Pieces", "qty": "Quantity", "time": "Time", "erp_no": "ERP #"},
         "lookback_days": 14,                      # compare entries / ERP passes within this many days of the as-of date
         "gp_match_days": 3,                        # match by Gate-Pass # + direction within this many days (gp_no repeats by year)
+        "vehicle_match_days": 2,                   # match by vehicle plate + direction within this many days (strongest key)
         "party_match_days": 1,                    # match by party (+ vehicle tie-break) within this many days
-        "party_fuzzy": 0.8,                        # party names match at or above this similarity (0..1)
+        "party_fuzzy": 0.7,                        # party names match at or above this stripped similarity (0..1)
+        "party_mismatch_below": 0.5,               # flag a party MISMATCH only when the stripped similarity is below this
+        "party_strip": ["M/S", "MS", "TRADERS", "TRADER", "TRADE", "TRADING", "AGENCY", "STORE", "STORES", "CO",
+                        "COMPANY", "AND", "SONS", "BROTHERS", "INDUSTRIES", "INDUSTRY", "PVT", "PRIVATE", "LTD",
+                        "LIMITED", "CHEMICAL", "CHEMICALS", "DYES", "MILLS", "ENTERPRISES", "CORPORATION", "FSD"],
+        "party_aliases": {},                       # transliteration pairs (UPPER), e.g. { "DHAKA" = "DACCA" }
         "qty_tol_pct": 2.0,                        # a matched pair's qty / meters is "off" beyond this %
         "stale_days": 3,                           # register not updated for this many days -> show ONE banner, stop flagging
         "erp_types": [],                           # ERP gate-pass type substrings that physically cross the gate; empty = all
+        "gp_key_outward_only": True,               # the inward Gate Pass # is the SUPPLIER's challan, not the ERP no -> match gp only OUT
         "poll_seconds": 900},                      # how often the live tick re-reads the sheet
     "cost": {"heads": {},                         # map a ledger account_group/head -> a cost bucket (store/payroll/power/sizing/other)
              "closed_requires": ["store", "payroll"]},   # a month is "closed" (month-end entries posted) when these buckets are all > 0

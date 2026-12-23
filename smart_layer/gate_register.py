@@ -69,16 +69,38 @@ def _to_date(v):
     return s[:10] if re.match(r"\d{4}-\d{2}-\d{2}", s) else None
 
 
-def _party_match(a, b, thr):
-    na, nb = _norm(a), _norm(b)
-    if not na or not nb:
-        return False
-    if na == nb or na in nb or nb in na:
-        return True
-    if SequenceMatcher(None, na, nb).ratio() >= thr:
-        return True
-    ta, tb = set(na.split()), set(nb.split())           # token overlap (Jaccard) for reordered / partial names
-    return bool(ta and tb and len(ta & tb) / len(ta | tb) >= thr)
+def _plate(s):
+    """A normalised vehicle plate (UPPER, letters+digits only) when the text LOOKS like a plate (2-4 letters + 2-5
+    digits), else None. Names ('Sajid'), 'By Hand', 'Tm' and the like are not plates, so they never match or mismatch."""
+    n = re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+    letters = sum(c.isalpha() for c in n)
+    digits = sum(c.isdigit() for c in n)
+    if 2 <= letters <= 4 and 2 <= digits <= 5 and letters + digits == len(n):
+        return n
+    return None
+
+
+def _party_tokens(s, strip, aliases):
+    """Significant tokens of a party name: UPPER, punctuation split out, generic words (strip) and single letters
+    dropped, transliteration aliases applied (DHAKA->DACCA)."""
+    out = []
+    for w in re.sub(r"[^A-Z0-9]+", " ", str(s or "").upper()).split():
+        w = aliases.get(w, w)
+        if w in strip or len(w) <= 1:
+            continue
+        out.append(w)
+    return out
+
+
+def _party_sim(a, b, strip, aliases):
+    """Similarity (0..1) of two party names once the generic words are stripped: the better of token-set overlap
+    (Jaccard) and a character ratio, so 'Perfect Hardware' ~ 'PERFECT HARDWARE STORE' and 'Dhaka' ~ 'DACCA' score high."""
+    ta, tb = _party_tokens(a, strip, aliases), _party_tokens(b, strip, aliases)
+    if not ta or not tb:
+        return 0.0
+    ja = len(set(ta) & set(tb)) / len(set(ta) | set(tb))
+    sm = SequenceMatcher(None, " ".join(ta), " ".join(tb)).ratio()
+    return max(ja, sm)
 
 
 def _daydiff(a, b):
@@ -227,13 +249,16 @@ def _erp_passes(con, cfg, lo, hi):
                 p["meters"] += (qty or 0)
     except Exception:
         return [], {}, {}
-    by_gp, by_ge = {}, {}
+    by_gp, by_ge, by_plate = {}, {}, {}
     for p in passes.values():
         if p["gp_no"]:
             by_gp.setdefault((_digits(p["gp_no"]), p["direction"]), []).append(p)
         if p["ge_no"]:
             by_ge.setdefault((_digits(p["ge_no"]), p["direction"]), []).append(p)
-    return list(passes.values()), by_gp, by_ge
+        pl = _plate(p["vehicle"])
+        if pl:
+            by_plate.setdefault((pl, p["direction"]), []).append(p)
+    return list(passes.values()), by_gp, by_ge, by_plate
 
 
 # ---- match + assemble -----------------------------------------------------------------------------
@@ -248,14 +273,29 @@ def assemble(con, cfg, sheets, as_of=None):
     lo = (today - timedelta(days=lookback)).isoformat()
     hi = today.isoformat()
     gp_days = int(g.get("gp_match_days", 3) or 3)
+    veh_days = int(g.get("vehicle_match_days", 2) or 2)
     pm_days = int(g.get("party_match_days", 1) or 1)
-    fuzzy = float(g.get("party_fuzzy", 0.8) or 0.8)
+    fuzzy = float(g.get("party_fuzzy", 0.7) or 0.7)
+    pm_below = float(g.get("party_mismatch_below", 0.5) or 0.5)
     tol = float(g.get("qty_tol_pct", 2.0) or 0)
     stale_days = int(g.get("stale_days", 3) or 3)
+    gp_out_only = bool(g.get("gp_key_outward_only", True))
+    strip = {str(w).upper() for w in (g.get("party_strip") or [])}
+    aliases = {str(k).upper(): str(v).upper() for k, v in (g.get("party_aliases") or {}).items()}
+
+    def psim(a, b):
+        return _party_sim(a, b, strip, aliases)
+
+    def party_differs(a, b):
+        # a REAL party difference, not a spelling/abbreviation variant. When either name reduces to no significant
+        # token (e.g. "MS Traders"), we cannot judge, so it is NOT a mismatch (the entry was paired on a stronger key).
+        if not _party_tokens(a, strip, aliases) or not _party_tokens(b, strip, aliases):
+            return False
+        return psim(a, b) < pm_below
 
     entries, newest = _entries(cfg, sheets)
     entries = [e for e in entries if e["date"] and lo <= e["date"] <= hi]
-    passes, by_gp, by_ge = _erp_passes(con, cfg, lo, hi)
+    passes, by_gp, by_ge, by_plate = _erp_passes(con, cfg, lo, hi)
     used = set()                                            # gatepass_ids already matched to a register entry
 
     def pick(cands, ed):
@@ -271,26 +311,32 @@ def assemble(con, cfg, sheets, as_of=None):
 
     def match(e):
         ed, dr = e["date"], e["direction"]
-        if e["erp_no"]:                                     # key 1: the ERP # written on the entry
-            dg = _digits(e["erp_no"])
-            m = pick((by_gp.get((dg, dr)) or []) + (by_ge.get((dg, dr)) or []), ed)
-            if m:
-                return m
+
         def within(p, days):
             if not ed or not p["gp_date"]:
                 return True
             dd = _daydiff(p["gp_date"], ed)
             return dd is None or dd <= days
-        if e["gp_no"]:                                      # key 2: Gate-Pass # digits + direction, within gp_match_days
-            cand = [p for p in (by_gp.get((_digits(e["gp_no"]), dr)) or []) if within(p, gp_days)]
-            m = pick(cand, ed)
+
+        if e["erp_no"]:                                     # key 1: the ERP # written on the entry
+            dg = _digits(e["erp_no"])
+            m = pick((by_gp.get((dg, dr)) or []) + (by_ge.get((dg, dr)) or []), ed)
             if m:
                 return m
-        # key 3: party (fuzzy) + direction + date +-party_match_days, vehicle as the tie-break
+        pl = _plate(e["vehicle"])                           # key 2 (strongest): vehicle plate + direction + date
+        if pl:
+            m = pick([p for p in (by_plate.get((pl, dr)) or []) if within(p, veh_days)], ed)
+            if m:
+                return m
+        if e["gp_no"] and (dr == "out" or not gp_out_only):  # key 3: Gate-Pass # digits (the inward # is a supplier challan)
+            m = pick([p for p in (by_gp.get((_digits(e["gp_no"]), dr)) or []) if within(p, gp_days)], ed)
+            if m:
+                return m
+        # key 4: party (stripped similarity) + direction + date +-party_match_days, vehicle plate as the tie-break
         cand = [p for p in passes if p["gatepass_id"] not in used and p["direction"] == dr
-                and _party_match(e["party"], p["party"], fuzzy) and within(p, pm_days)]
-        if len(cand) > 1 and e["vehicle"]:
-            veh = [p for p in cand if p["vehicle"] and _veh(p["vehicle"]) == _veh(e["vehicle"])]
+                and psim(e["party"], p["party"]) >= fuzzy and within(p, pm_days)]
+        if len(cand) > 1 and pl:
+            veh = [p for p in cand if _plate(p["vehicle"]) == pl]
             cand = veh or cand
         return pick(cand, ed)
 
@@ -302,9 +348,10 @@ def assemble(con, cfg, sheets, as_of=None):
             continue
         used.add(m["gatepass_id"])
         diffs = []
-        if e["party"] and m["party"] and not _party_match(e["party"], m["party"], fuzzy):
+        if e["party"] and m["party"] and party_differs(e["party"], m["party"]):
             diffs.append("party")
-        if e["vehicle"] and m["vehicle"] and _veh(e["vehicle"]) != _veh(m["vehicle"]):
+        epl, mpl = _plate(e["vehicle"]), _plate(m["vehicle"])    # vehicle mismatch only when BOTH look like plates
+        if epl and mpl and epl != mpl:
             diffs.append("vehicle")
         base = m["meters"] or m["qty"]
         reg_amt = e["meters"] or e["qty"]
