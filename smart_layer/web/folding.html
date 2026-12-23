@@ -128,6 +128,8 @@ load();
 setInterval(load, 300000);
 
 /* ---------- item 22: in-app folding-form upload ---------- */
+function fuHashCheck(){ if((location.hash||"").toLowerCase()==="#upload") fuShow(true); }
+window.addEventListener("hashchange", fuHashCheck);
 var FU = {side:null, sides:[], loaded:false};
 function fuShow(up){
   $("#out").style.display = up?"none":"";
@@ -196,6 +198,7 @@ function fuPick(x){
   $("#fu-msg").textContent = "Loom "+x.loom+" · "+dmy(x.cut_date)+(x.sides&&x.sides.length?" — photograph: "+x.sides.join(", "):"")+". Tap a side to shoot.";
   window.scrollTo(0,0);
 }
+fuHashCheck();   // open the Upload view directly when the page is reached as /folding#upload
 </script>
 </body>
 </html>
