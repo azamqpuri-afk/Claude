@@ -1573,6 +1573,44 @@ def test_v0256_gate_register_direction_differs():
     assert len(d["mismatches"]) == 1 and "direction" in d["mismatches"][0]["diffs"]
 
 
+def test_v0256_yarn_limits():
+    # 0.25.6 item 13: alert-only yarn-issue limits per contract. allowed = CONT_QTY x weight(lb/m) x 0.4536 x (1+waste),
+    # per side; warp = to_sizer - from_sizer, weft = to_looms - from_looms; alerts at 90/100%, woven > quantity, and
+    # missing quantity/weight. ERP columns warp_weight_lb_m/weft_weight_lb_m when present, else computed (flagged).
+    from pathlib import Path
+    from smart_layer.textile import yarn_limits
+    import smart_layer.pushes as P
+    con = store.open_store(":memory:")
+    con.execute("ALTER TABLE contracts ADD COLUMN warp_weight_lb_m REAL")
+    con.execute("ALTER TABLE contracts ADD COLUMN weft_weight_lb_m REAL")
+    con.executemany("INSERT INTO contracts (contract_no, ordered_meters, ends_per_inch, picks_per_inch, width_in, "
+                    "warp_count, weft_count, party_name, warp_weight_lb_m, weft_weight_lb_m) VALUES (?,?,?,?,?,?,?,?,?,?)", [
+        ("74", 15000, 120, 54, 46, 30, 54, "ALPHA", 0.4227, 0.3549),   # stored weights; will go over on warp
+        ("80", 1000,  50,  40, 60, 30, 20, "BETA",  0,      0),        # no stored weights -> computed
+        ("81", 0,     100, 40, 50, 40, 40, "GAMMA", 0.3,    0.3)])     # no quantity -> data alert
+    con.executemany("INSERT INTO yarn_movements (contract_no, move_type, move_date, kg) VALUES (?,?,?,?)", [
+        ("74", "to_sizer", "2026-12-10", 3100),            # allowed warp ~3020 -> ~103% -> ACTION
+        ("74", "to_looms", "2026-12-10", 1000),            # weft well under -> no weft flag
+        ("80", "to_sizer", "2026-12-10", 50),
+        ("81", "to_sizer", "2026-12-10", 40)])
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, contract_no, meters) VALUES ('2026-12-10','L1','74',15212)")
+    con.commit()
+    data = {**config.DEFAULTS, "yarn_limits": {**config.DEFAULTS["yarn_limits"]}}
+    cfg = config.Config(data, Path("."))
+    d = yarn_limits.positions(con, cfg, as_of="2026-12-20")
+    r = {x["contract"]: x for x in d["rows"]}
+    assert r["74"]["warp_pct"] and r["74"]["warp_pct"] >= 100 and "warp ≥100%" in r["74"]["flags"]
+    assert "woven > quantity" in r["74"]["flags"] and r["74"]["alert"] is True
+    assert r["80"]["warp_computed"] is True and r["80"]["allowed_warp_kg"] > 0    # weight computed from construction
+    assert "no contract quantity" in r["81"]["flags"]
+    # the 100%-crossing push fires once per contract+side, then never again
+    cross = yarn_limits.crossings(con, cfg, as_of="2026-12-20")
+    assert any(c["contract"] == "74" and c["side"] == "warp" for c in cross)
+    assert P.yarn_limit_alerts(cfg, con) >= 1
+    assert P.yarn_limit_alerts(cfg, con) == 0                                     # already pushed -> no repeat
+    assert yarn_limits.count_line(con, cfg)                                       # morning count present
+
+
 def test_v0256_veriflog_sheets_disabled_message():
     # item 5 helper: a 403 SERVICE_DISABLED from the Sheets API becomes a clear, actionable message with the enable
     # link; any other error keeps its raw text.

@@ -314,6 +314,15 @@ DEFAULTS = {
                                           # (contract 70/77 is specced on code 18 '54/1 CTN' but the mill issues code 6 '52/1 CTN')
         "receipt_types": ["party_receipt", "from_sizer"],      # yarn_movements adding to the pool (besides the opening)
         "out_types": ["party_return", "sale", "to_sizer"]},    # yarn_movements removing from the pool
+    "yarn_limits": {                      # 0.25.6 item 13: yarn-issue limits per contract (ALERT ONLY, never blocking)
+        "enabled": True,                  # reads only canonical tables; degrades gracefully when weights are missing
+        "waste_pct": 5.0,                 # allowed kg = CONT_QTY(m) x weight(lb/m) x 0.4536 x (1 + waste)
+        "warn_pct": 90.0,                 # alert at this % of the allowed, and again at 100% (warp and weft separately)
+        "lb_to_kg": 0.4536,               # the contract weights are POUNDS per metre
+        "active_days": 60,                # a contract is "running" if it had an issue / production within this many days
+        "warp_weight_field": "warp_weight_lb_m",   # contracts column with the ERP warp weight (lb/m); computed if absent/0
+        "weft_weight_field": "weft_weight_lb_m",   # ... and the weft weight (lb/m)
+        "qty_field": "ordered_meters"},   # contracts column with the contracted metres (CONT_QTY)
     "contract_report": {                  # the party-first contract report - see smart_layer/textile/contract_report.py
         # A fabric OGP whose party_code differs from the contract's party_code is "to another party" (rejection sale
         # or fabric sold/moved elsewhere): listed on its own tab and kept out of the contract summary and balance.

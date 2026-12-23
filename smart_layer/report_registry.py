@@ -72,6 +72,8 @@ REPORTS = {
     "weft-check":   (_weft_check,                   "Yarn: weft-issue check (issued vs scoreboard plan)", False),
     "weft-stock":   (lambda con, cfg, day=None: __import__("smart_layer.textile.weft_stock", fromlist=["report"]).report(con, cfg),
                      "Yarn: weft live stock (pool vs ERP godown)", False),
+    "yarn-limits":  (lambda con, cfg, day=None: __import__("smart_layer.textile.yarn_limits", fromlist=["report"]).report(con, cfg, day),
+                     "Yarn: issue limits per contract (allowed vs issued)", False),
     "closing-stock": (_closing_stock,                "Closing: physical stock count vs system (fabric + yarn)", False),
     "prodverify":   (_prodverify,                   "Weaving: ERP production check (per roll vs forms + scoreboard)", False),
     "weft-consumption": (sizing.weft_consumption,    "Yarn: weft consumption vs issued", False),
@@ -104,6 +106,7 @@ RANGE = {"unbalanced", "store-expense", "issue-slips", "store-returns", "loom-co
 SECTIONS = {
     "production": "weaving", "value": "weaving", "contracts": "weaving", "month-check": "weaving", "weft-check": "weaving",
     "weft-stock": "weaving",
+    "yarn-limits": "weaving",
     "prodverify": "weaving",
     "beams": "beams", "weekly-beams": "beams", "sizers": "beams", "empty-beams": "beams",
     "sizer-ledger": "sizing", "sized-closing": "sizing", "weft-consumption": "sizing",

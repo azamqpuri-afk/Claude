@@ -256,6 +256,37 @@ def long_stops(cfg, con, now=None):
     return sent
 
 
+def yarn_limit_alerts(cfg, con):
+    """0.25.6 item 13: push once when a contract's warp or weft issue first reaches 100% of the allowed kg. One push
+    per (contract, side); remembered in state so it never repeats. Quiet-hours aware; off when the module is off."""
+    if _quiet(cfg):
+        return 0
+    try:
+        from .textile import yarn_limits
+        if not yarn_limits.enabled(cfg):
+            return 0
+        cross = yarn_limits.crossings(con, cfg)
+    except Exception:
+        return 0
+    done = set(store.get_state(con, "yarn_limits_pushed", []) or [])
+    new = [c for c in cross if f"{c['contract']}|{c['side']}" not in done]
+    if not new:
+        store.set_state(con, "yarn_limits_pushed", sorted(done | {f"{c['contract']}|{c['side']}" for c in cross})[-5000:])
+        return 0
+    sent = 0
+    for c in new:
+        who = f"{c['contract']}" + (f" ({c['party']})" if c.get("party") else "")
+        outbox.queue(con, f"yarnlimit-{c['contract']}-{c['side']}",
+                     f"🧶 {c['side'].title()} limit reached — contract {who}",
+                     f"Contract {who}: {c['side']} issued {c['issued_kg']:,.0f} kg = {c['pct']:.0f}% of the "
+                     f"{c['allowed_kg']:,.0f} kg allowed. Alert only — check the issues against the contract.",
+                     priority="high", tags="warning")
+        sent += 1
+    store.set_state(con, "yarn_limits_pushed", sorted(done | {f"{c['contract']}|{c['side']}" for c in cross})[-5000:])
+    outbox.flush(con, cfg)
+    return sent
+
+
 def _production_line(con, d, cfg=None):
     """'ERP production <date>: <m> m, eff X% | scoreboard eff Y% · <m> m · RPM Z' for one date. The shed scoreboard
     efficiency leaves out [monitor] exclude_looms, matching the Overview tile and the Weaving tab."""
@@ -397,6 +428,13 @@ def morning_summary(cfg, con, d=None):
         gr_line = gate_register.count_line(con, cfg)
         if gr_line:
             body += f"\n{gr_line}"
+    except Exception:
+        pass
+    try:                                                    # 0.25.6 item 13: yarn-issue limits count
+        from .textile import yarn_limits
+        yl_line = yarn_limits.count_line(con, cfg)
+        if yl_line:
+            body += f"\n{yl_line}"
     except Exception:
         pass
     outbox.queue(con, f"morning-{d.isoformat()}", f"Morning summary {dmy(d)}", body, tags="sunrise")
