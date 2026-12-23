@@ -52,6 +52,23 @@ def _num(v):
         return 0.0
 
 
+def _has_col(con, table, col):
+    try:
+        return any(r[1] == col for r in con.execute(f"PRAGMA table_info({table})"))
+    except Exception:
+        return False
+
+
+def _cell(v):
+    """A sheet cell as clean text. openpyxl gives whole numbers as floats ('8475.0', '811.0'); drop the '.0' so a
+    plate / gate-pass number reads as the mill wrote it."""
+    if v is None:
+        return ""
+    if isinstance(v, float) and v == int(v):
+        return str(int(v))
+    return str(v).strip()
+
+
 def _to_date(v):
     """A cell -> ISO date string (first 10 chars) or None. Handles datetime/date objects and common text formats."""
     if v is None or v == "":
@@ -110,7 +127,8 @@ def _initials_match(short, full, strip, aliases):
     if not (2 <= len(sa) <= 5):
         return False
     toks = _party_tokens(full, strip, aliases)
-    return bool(toks) and "".join(t[0] for t in toks) == sa
+    init = "".join(t[0] for t in toks)
+    return bool(init) and init.startswith(sa)                # the register initials are a PREFIX of the ERP initials
 
 
 def _lev_le1(a, b):
@@ -141,13 +159,14 @@ def _lev_le1(a, b):
 def _plate_tokens(s):
     """Every plate-like token in a vehicle field (it may list several, comma/slash separated): a real plate (2-4
     letters + 2-5 digits) or a bare digit group (2-5 digits, e.g. '8475'). Normalised UPPER, punctuation removed."""
+    s = re.sub(r"(\d)\.0\b", r"\1", str(s or ""))        # 8475.0 -> 8475 (openpyxl numeric cell)
     out = []
-    for raw in re.split(r"[,/;]+|\s{2,}", str(s or "")):
+    for raw in re.split(r"[,/;]+|\s{2,}", s):
         n = re.sub(r"[^A-Z0-9]", "", raw.upper())
         if _plate(raw) or re.fullmatch(r"\d{2,5}", n):
             out.append(n)
     if not out:                                          # single token without separators
-        n = re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+        n = re.sub(r"[^A-Z0-9]", "", s.upper())
         if _plate(s) or re.fullmatch(r"\d{2,5}", n):
             out.append(n)
     return out
@@ -270,7 +289,7 @@ def _entries(cfg, sheets):
         direction = tab_dir.get(_norm(tab), "")
         for row in rows:
             d = _to_date(val(row, "date"))
-            reg = str(val(row, "register_no") or "").strip()
+            reg = _cell(val(row, "register_no"))
             key = (direction, reg, d)
             if not reg and not d:
                 continue
@@ -280,8 +299,8 @@ def _entries(cfg, sheets):
                                    "party": "", "vehicle": "", "timestamp": "", "meters": 0.0, "pieces": 0.0,
                                    "qty": 0.0, "lines": 0}
             for f in ("gp_no", "erp_no", "party", "vehicle", "timestamp"):
-                if not e[f] and val(row, f) not in (None, ""):
-                    e[f] = str(val(row, f)).strip()
+                if not e[f] and _cell(val(row, f)):
+                    e[f] = _cell(val(row, f))
             for f in ("meters", "pieces", "qty"):
                 e[f] += _num(val(row, f))
             e["lines"] += 1
@@ -304,10 +323,13 @@ def _erp_passes(con, cfg, lo, hi):
     gatepass_id, gp_no, ge_no, gp_date, direction (in/out), type, party, vehicle, qty, meters. Indexes by gp-no digits
     and ge-no digits (per direction) for matching."""
     wanted = cfg["gate_register"].get("erp_types") or []
+    cons_col = next((c for c in (cfg["gate_register"].get("consignee_fields") or []) if _has_col(con, "gate_passes", c)), None)
+    sel = "gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, vehicle, item, qty, uom"
+    sel += f", {cons_col}" if cons_col else ", NULL"
     passes = {}
     try:
-        for gid, gpno, geno, gdate, direc, typ, party, veh, item, qty, uom in con.execute(
-                "SELECT gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, vehicle, item, qty, uom FROM gate_passes"):
+        for gid, gpno, geno, gdate, direc, typ, party, veh, item, qty, uom, cons in con.execute(
+                f"SELECT {sel} FROM gate_passes"):
             gd = str(gdate)[:10] if gdate else None
             if gd and ((lo and gd < lo) or (hi and gd > hi)):
                 continue
@@ -317,7 +339,8 @@ def _erp_passes(con, cfg, lo, hi):
             if p is None:
                 dirn = "in" if "in" in str(direc or "").lower() else ("out" if "out" in str(direc or "").lower() else str(direc or "").lower())
                 p = passes[gid] = {"gatepass_id": gid, "gp_no": gpno, "ge_no": geno, "gp_date": gd, "direction": dirn,
-                                   "type": typ, "party": party, "vehicle": veh, "qty": 0.0, "meters": 0.0}
+                                   "type": typ, "party": party, "consignee": cons or "", "vehicle": veh,
+                                   "qty": 0.0, "meters": 0.0}
             p["qty"] += (qty or 0)
             if "m" in str(uom or "").lower():                # metres line (uom like 'm' / 'mtr' / 'meters')
                 p["meters"] += (qty or 0)
@@ -355,24 +378,29 @@ def assemble(con, cfg, sheets, as_of=None):
     aliases = {str(k).upper(): str(v).upper() for k, v in (g.get("party_aliases") or {}).items()}
     generic = {_norm(x) for x in (g.get("generic_parties") or [])}   # ERP cash accounts that never party-mismatch
 
-    def pmatch(a, b):
-        # two party names refer to the same party: stripped similarity, an initials abbreviation, or a generic account
-        if _norm(b) in generic or _norm(a) in generic:
-            return True
-        if _party_sim(a, b, strip, aliases) >= fuzzy:
-            return True
-        return _initials_match(a, b, strip, aliases) or _initials_match(b, a, strip, aliases)
+    def pnames(p):
+        return [n for n in (p.get("party"), p.get("consignee")) if n]   # the ERP party AND its consignee / deliver-to
 
-    def party_differs(a, b):
-        # a REAL party difference, not a spelling/abbreviation/initials/generic variant, nor a name that reduces to
-        # no significant token (e.g. "MS Traders") where we cannot judge (the entry was paired on a stronger key).
-        if _norm(a) in generic or _norm(b) in generic:
+    def pmatch(a, p):
+        # the register party refers to this pass's party OR its consignee: stripped similarity or an initials prefix.
+        # A GENERIC account (cash sale) is NOT a positive match - it only suppresses the mismatch flag below.
+        for b in pnames(p):
+            if _party_sim(a, b, strip, aliases) >= fuzzy or _initials_match(a, b, strip, aliases) \
+                    or _initials_match(b, a, strip, aliases):
+                return True
+        return False
+
+    def party_differs(a, p):
+        # a REAL party difference: not a spelling/abbreviation/initials variant of the party OR consignee, not a
+        # generic account, and not a name that reduces to no significant token (paired on a stronger key then).
+        names = pnames(p)
+        if not a or not names or any(_norm(n) in generic for n in names) or _norm(a) in generic:
             return False
-        if _initials_match(a, b, strip, aliases) or _initials_match(b, a, strip, aliases):
+        if pmatch(a, p):
             return False
-        if not _party_tokens(a, strip, aliases) or not _party_tokens(b, strip, aliases):
+        if not _party_tokens(a, strip, aliases) or not any(_party_tokens(n, strip, aliases) for n in names):
             return False
-        return _party_sim(a, b, strip, aliases) < pm_below
+        return min(_party_sim(a, n, strip, aliases) for n in names) < pm_below
 
     entries, newest = _entries(cfg, sheets)
     entries = [e for e in entries if e["date"] and lo <= e["date"] <= hi]
@@ -385,60 +413,62 @@ def assemble(con, cfg, sheets, as_of=None):
         dd = _daydiff(p["gp_date"], ed)
         return dd is None or dd <= days
 
-    def pick(cands, ed):
-        cands = [p for p in cands if p["gatepass_id"] not in used]
-        if not cands:
-            return None
+    def nearest(cands, ed):
         if ed:
-            def dd(p):
-                x = _daydiff(p["gp_date"], ed) if p["gp_date"] else None
-                return 99 if x is None else x
-            cands = sorted(cands, key=dd)
-        return cands[0]
+            cands = sorted(cands, key=lambda p: (99 if not p["gp_date"] else (_daydiff(p["gp_date"], ed) or 0)))
+        return cands
 
     def match(e):
-        """Return (pass, cross_direction). Keys, strongest first: ERP #, vehicle plate, Gate-Pass # (outward), party.
-        Same direction is tried first; a vehicle-or-party + date hit in the OTHER direction is paired as a direction
-        mismatch rather than left as two one-sided rows."""
+        """Return (passes, cross_direction): ONE register entry can pair with SEVERAL ERP passes (one truck carrying
+        several documents on a trip). Keys, strongest first: ERP #, vehicle plate, Gate-Pass # (outward), party /
+        consignee. Same direction first; a vehicle/party hit in the OTHER direction pairs as a direction mismatch."""
         ed, dr = e["date"], e["direction"]
-        if e["erp_no"]:                                     # key 1: the ERP # written on the entry
+        free = [p for p in passes if p["gatepass_id"] not in used]
+        if e["erp_no"] and _digits(e["erp_no"]):            # key 1: the ERP # written on the entry (one pass)
             dg = _digits(e["erp_no"])
-            m = pick((by_gp.get((dg, dr)) or []) + (by_ge.get((dg, dr)) or []), ed)
+            m = nearest([p for p in free if p["direction"] == dr and dg in (_digits(p["gp_no"]), _digits(p["ge_no"]))], ed)
             if m:
-                return m, False
+                return [m[0]], False
         for cross in (False, True):                         # same direction first, then allow a direction mismatch
-            dirok = (lambda p: p["direction"] != dr) if cross else (lambda p: p["direction"] == dr)
-            veh = pick([p for p in passes if dirok(p) and within(p, ed, veh_days) and _veh_match(e["vehicle"], p["vehicle"])], ed)
+            def dirok(p):
+                return p["direction"] != dr if cross else p["direction"] == dr
+            veh = [p for p in free if dirok(p) and within(p, ed, veh_days) and _veh_match(e["vehicle"], p["vehicle"])]
             if veh:
-                return veh, cross
+                return nearest(veh, ed), cross              # attach ALL the docs on this truck/day
             if e["gp_no"] and not cross and (dr == "out" or not gp_out_only):   # key 3: Gate-Pass # digits (outward)
-                m = pick([p for p in (by_gp.get((_digits(e["gp_no"]), dr)) or []) if within(p, ed, gp_days)], ed)
-                if m:
-                    return m, False
-            par = pick([p for p in passes if dirok(p) and within(p, ed, pm_days) and pmatch(e["party"], p["party"])], ed)
+                gpm = [p for p in free if p["direction"] == dr and _digits(p["gp_no"]) == _digits(e["gp_no"]) and within(p, ed, gp_days)]
+                if gpm:
+                    return nearest(gpm, ed), False
+            par = [p for p in free if dirok(p) and within(p, ed, pm_days) and pmatch(e["party"], p)]
             if par:
-                return par, cross
-        return None, False
+                return nearest(par, ed), cross
+        return [], False
 
     register_only, mismatches, ok = [], [], 0
     for e in entries:
-        m, cross = match(e)
-        if m is None:
+        ms, cross = match(e)
+        if not ms:
             register_only.append(_row("register_only", e, None, []))
             continue
-        used.add(m["gatepass_id"])
+        for p in ms:
+            used.add(p["gatepass_id"])
+        m = dict(ms[0])                                     # the primary pass for display; metres summed over the docs
+        m["meters"] = sum(p["meters"] for p in ms if _is_fabric(p["type"]))
+        docs = len(ms)
         diffs = []
         if cross:
             diffs.append("direction")
-        if e["party"] and m["party"] and party_differs(e["party"], m["party"]):
+        if e["party"] and not any(not party_differs(e["party"], p) for p in ms):   # differs from EVERY attached party
             diffs.append("party")
-        if _veh_conflict(e["vehicle"], m["vehicle"]):       # both are plates yet share none (typos tolerated)
+        if all(_veh_conflict(e["vehicle"], p["vehicle"]) for p in ms):             # both plates, shares none with any doc
             diffs.append("vehicle")
-        if _is_fabric(m["type"]) and e["meters"] and m["meters"] \
-                and abs(e["meters"] - m["meters"]) > m["meters"] * tol / 100.0:   # fabric metres only; other qtys differ in unit
+        fabric_m = m["meters"]
+        if fabric_m and e["meters"] and abs(e["meters"] - fabric_m) > fabric_m * tol / 100.0:   # fabric metres only
             diffs.append("meters")
+        row = _row("mismatch" if diffs else "ok", e, m, diffs)
+        row["docs"] = docs
         if diffs:
-            mismatches.append(_row("mismatch", e, m, diffs))
+            mismatches.append(row)
         else:
             ok += 1
 

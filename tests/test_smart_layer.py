@@ -1538,12 +1538,12 @@ def test_v0256_gate_register_tuning():
         ("20", "1", "", "2026-11-05", "Inward",  "GRN",            "ALLIED TRADERS",   "BFR-5326",          "x", 208, "bag"),  # typo vs BFQ
         ("21", "2", "", "2026-11-05", "Inward",  "GRN",            "HAJI TAJ BABU",    "8475",              "x", 10,  "bag"),  # initials HTB; digits-only veh
         ("22", "3", "", "2026-11-05", "Outward", "Fabric dispatch","HAROON FABRICS",   "FDL-5806/FDR-1822", "x", 5015,"m"),   # fabric metres
-        ("23", "4", "", "2026-11-06", "Inward",  "Yarn GRN",       "PURCHASE ON CASH", "ZZZ-1",             "x", 9,   "bag")]) # generic account
+        ("23", "4", "", "2026-11-06", "Inward",  "Yarn GRN",       "PURCHASE ON CASH", "ZXC-1234",          "x", 9,   "bag")]) # generic account
     con.commit()
     sheets = {"Inward Log": [
         _gr_row(date="2026-11-05", register_no="A1", party="Allied Traders", vehicle="BFQ-5326", qty=1),          # plate typo + qty unit differs
         _gr_row(date="2026-11-05", register_no="A2", party="HTB", vehicle="8475.0", qty=1),                       # initials + digits-only plate
-        _gr_row(date="2026-11-06", register_no="A4", party="Cash Customer", vehicle="ZZZ-1", qty=1)],             # generic ERP party
+        _gr_row(date="2026-11-06", register_no="A4", party="Cash Customer", vehicle="ZXC-1234", qty=1)],          # generic ERP party (paired by plate)
         "Outward Log": [
         _gr_row(date="2026-11-05", register_no="A3", party="Haroon", vehicle="FDR-1822, FDL-5806", meters=5771)]} # multi-plate set, fabric metres differ
     data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x",
@@ -1571,6 +1571,25 @@ def test_v0256_gate_register_direction_differs():
     d = gate_register.assemble(con, config.Config(data, Path(".")), sheets, as_of="2026-11-14")
     assert not d["register_only"] and not d["erp_only"]
     assert len(d["mismatches"]) == 1 and "direction" in d["mismatches"][0]["diffs"]
+
+
+def test_v0256_gate_register_one_truck_many_docs():
+    # one register entry (one truck on one trip) pairs with SEVERAL ERP passes sharing the plate + direction + date,
+    # so none of those passes is wrongly reported as "ERP-only".
+    from pathlib import Path
+    from smart_layer import gate_register
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, "
+                    "vehicle, item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+        ("40", "17", "", "2026-11-09", "Inward", "SIZED BEAMS IGP",   "HAJI TAJ BABU", "LES-3113", "beam", 6,  "pc"),
+        ("41", "18", "", "2026-11-09", "Inward", "SIZED BEAMS IGP",   "HAJI TAJ BABU", "LES-3113", "beam", 6,  "pc"),
+        ("42", "16", "", "2026-11-09", "Inward", "FROM_SIZING yarn",  "HAJI TAJ BABU", "LES-3113", "yarn", 40, "bag")])
+    con.commit()
+    sheets = {"Inward Log": [_gr_row(date="2026-11-09", register_no="2354", party="HTB", vehicle="LES-3113", qty=1)]}
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x"}}
+    d = gate_register.assemble(con, config.Config(data, Path(".")), sheets, as_of="2026-11-10")
+    assert not d["erp_only"] and not d["register_only"]             # all three docs attach to the one HTB entry
+    assert d["ok"] == 1 and d["mismatches"] == []
 
 
 def test_v0256_yarn_limits():

@@ -137,7 +137,9 @@ DEFAULTS = {
         "party_mismatch_below": 0.5,               # flag a party MISMATCH only when the stripped similarity is below this
         "party_strip": ["M/S", "MS", "TRADERS", "TRADER", "TRADE", "TRADING", "AGENCY", "STORE", "STORES", "CO",
                         "COMPANY", "AND", "SONS", "BROTHERS", "INDUSTRIES", "INDUSTRY", "PVT", "PRIVATE", "LTD",
-                        "LIMITED", "CHEMICAL", "CHEMICALS", "DYES", "MILLS", "ENTERPRISES", "CORPORATION", "FSD"],
+                        "LIMITED", "CHEMICAL", "CHEMICALS", "DYES", "MILLS", "ENTERPRISES", "CORPORATION", "FSD",
+                        "SIZING", "WEAVING", "DYING", "DYEING", "FABRIC", "FABRICS"],
+        "consignee_fields": ["deliver_to", "consignee", "ship_to"],   # ERP columns to also match the register party against
         "party_aliases": {},                       # transliteration pairs (UPPER), e.g. { "DHAKA" = "DACCA" }
         "generic_parties": [],                      # ERP cash/generic accounts that never party-mismatch, e.g.
                                                     # [ "PURCHASE ON CASH", "TOTAL PARCO CREDIT CARD" ]
