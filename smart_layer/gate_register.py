@@ -191,6 +191,17 @@ def _veh_conflict(a, b):
     return bool(ta and tb and not any(_pl_match(x, y) for x in ta for y in tb))
 
 
+def _real_plates(s):
+    return [t for t in _plate_tokens(s) if any(c.isalpha() for c in t)]   # full plates (letters+digits), not digits-only
+
+
+def _veh_strong(a, b):
+    """True when both sides share a FULL plate (letters+digits, typo-tolerant) - i.e. the vehicle match does NOT rely
+    on a bare digits-only field, which is weak on its own."""
+    ta, tb = _real_plates(a), _real_plates(b)
+    return bool(ta and tb and any(_lev_le1(x, y) for x in ta for y in tb))
+
+
 def _is_fabric(typ):
     t = str(typ or "").lower()
     return "fabric" in t or "ogp" in t or "igp" in t
@@ -484,6 +495,9 @@ def assemble(con, cfg, sheets, as_of=None):
             cross = p["direction"] != e["direction"]
             idm = (not cross) and id_match(e, p) and within(p, ed, gp_days)
             vm = _veh_match(e["vehicle"], p["vehicle"]) and within(p, ed, veh_days)
+            if vm and not _veh_strong(e["vehicle"], p["vehicle"]):   # a DIGITS-ONLY vehicle hit is weak: require the
+                ddv = _daydiff(p["gp_date"], ed)                     # party or the date (±1) to agree as well
+                vm = pmatch(e["party"], p) or (ddv is not None and ddv <= 1)
             pm_ = pmatch(e["party"], p) and within(p, ed, pm_days)
             if not (idm or vm or pm_) or both_disagree(e, p):
                 continue

@@ -1649,6 +1649,27 @@ def test_v0256_gate_register_pending_drafts():
     assert len(threes) == 1 and not threes[0].get("draft")          # the log entry wins; the draft is skipped
 
 
+def test_v0256_gate_register_digits_only_vehicle_weak():
+    # 0.25.6: a digits-only vehicle ("1822") may pair to a plate's digits ONLY when the party or the date also agrees,
+    # so a different-party, different-date entry no longer joins just on the shared digits.
+    from pathlib import Path
+    from smart_layer import gate_register
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, vehicle, "
+                "item, qty, uom) VALUES ('70','17','','2026-12-12','Inward','Yarn IGP','HAROON','FDR-1822','x',10,'bag')")
+    con.commit()
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x"}}
+    cfg = config.Config(data, Path("."))
+    # different party AND 5 days off -> the digits-only "1822" must NOT pair
+    far = {"Inward Log": [_gr_row(date="2026-12-05", register_no="5326", party="MIAN AZAM STORE", vehicle="1822")]}
+    d1 = gate_register.assemble(con, cfg, far, as_of="2026-12-13")
+    assert [c["reg_no"] for c in d1["register_only"]] == ["5326"] and d1["ok"] == 0
+    # same date -> the digits-only match is allowed to pair
+    near = {"Inward Log": [_gr_row(date="2026-12-12", register_no="5326", party="MIAN AZAM STORE", vehicle="1822")]}
+    d2 = gate_register.assemble(con, cfg, near, as_of="2026-12-13")
+    assert d2["ok"] + len(d2["mismatches"]) == 1 and not d2["register_only"]   # paired (date agrees)
+
+
 def test_v0256_yarn_limits():
     # 0.25.6 item 13: alert-only yarn-issue limits per contract. allowed = CONT_QTY x weight(lb/m) x 0.4536 x (1+waste),
     # per side; warp = to_sizer - from_sizer, weft = to_looms - from_looms; alerts at 90/100%, woven > quantity, and
