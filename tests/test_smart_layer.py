@@ -2172,6 +2172,69 @@ def test_v0256_yarn_physical_vs_live(monkeypatch):
     assert unm["live_kg"] is None and "not matched" in unm["note"] and not unm["alert"]
 
 
+def test_v0256_daily_summary(monkeypatch):
+    # item 20 Stage D: the daily-summary PDF — a content signature drives rebuilds; a day with data builds a PDF.
+    from pathlib import Path
+    from smart_layer import gate_app, gate_records, gate_daily
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+
+    class FakeDrive:
+        def __init__(self): self.tree = {"root": []}; self.n = 0; self.uploaded = []
+        def children(self, p, folders_only=False): return list(self.tree.get(p, []))
+        def create_folder(self, p, name):
+            self.n += 1; fid = "F%d" % self.n; self.tree.setdefault(p, []).append({"id": fid, "name": name}); self.tree.setdefault(fid, []); return fid
+        def upload(self, p, name, data, mime="application/pdf"): self.n += 1; self.uploaded.append(name); return "G%d" % self.n
+        def update_media(self, fid, data, mime="application/pdf"): pass
+        def download(self, fid): return b"x"
+    fd = FakeDrive()
+
+    sig0 = gate_daily.day_signature(con, cfg, "2026-12-20")
+    gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-12-20", "register_no": "500", "submit": True}, who="t", role="reports")
+    gate_records.save_typed(con, cfg, "guest", {"date": "2026-12-20", "fields": {"name": "Mr A"}})
+    assert gate_daily.day_signature(con, cfg, "2026-12-20") != sig0      # content changed -> new signature
+    res = gate_daily.build_daily(con, cfg, "2026-12-20", drive=fd, save=True)
+    assert res["ok"] and res["name"] == "Daily Summary - 20-12-2026.pdf" and fd.uploaded
+
+
+def test_v0256_sheet_import(monkeypatch):
+    # item 20 Stage D: the one-time sheet import — idempotent, marks source='sheet', handles dd/mm/yyyy dates.
+    from pathlib import Path
+    from io import BytesIO
+    from openpyxl import Workbook
+    from smart_layer import gate_migrate, gate_records, gate_app
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    cfg.data["gate_app"]["migrate_sheet_id"] = "SHEET1"
+
+    wb = Workbook()
+    iw = wb.active; iw.title = "Inward Log"
+    iw.append(["Date", "Register #", "Party", "Vehicle Number", "Detail", "Meters", "Pieces", "ERP #", "Photos"])
+    iw.append(["20/12/2026", "500", "ABC", "LES 1", "line A", 100, 5, "23", "http://drive/folderA"])
+    iw.append(["20/12/2026", "500", "ABC", "LES 1", "line B", 50, 2, "23", "http://drive/folderA"])   # same entry, 2nd line
+    gl = wb.create_sheet("Guest Log")
+    gl.append(["Date", "Guest Name", "Guest Of", "Car Number", "Time In", "Time Out"])
+    gl.append(["20/12/2026", "Mr A", "Owner", "LES 9", "10:00", "11:00"])
+    ys = wb.create_sheet("Yarn Stock Log")
+    ys.append(["Date", "Yarn Type", "Fresh Bags", "Fresh Cones", "Rewind Bags", "Rewind Cones"])
+    ys.append(["20/12/2026", "52 Ctn", 10, 5, 2, 0])
+    buf = BytesIO(); wb.save(buf); raw = buf.getvalue()
+    monkeypatch.setattr(gate_migrate, "_export_xlsx", lambda cfg: (raw, None))
+
+    r1 = gate_migrate.import_sheet(con, cfg)
+    assert r1["ok"] and r1["imported"]["inward"] == 1 and r1["imported"]["guest"] == 1 and r1["imported"]["yarn_stock"] == 1
+    # the inward entry grouped its two lines and kept the folder photo; dd/mm/yyyy parsed to ISO
+    e = gate_app.list_entries(con, cfg, role="full", kind="inward", day="2026-12-20")
+    assert len(e) == 1 and len(e[0]["lines"]) == 2 and e[0]["register_no"] == "500"
+    assert gate_app.photos_of(con, "inward", e[0]["id"])[0]["role"] == "folder"
+    # yarn type alias applied on import
+    ys_rows = gate_records.list_typed(con, cfg, "yarn_stock", day="2026-12-20")
+    assert ys_rows and ys_rows[0]["ref"] == "52 Ctn"        # no alias configured here -> kept as typed
+    # idempotent: a re-run imports nothing new
+    r2 = gate_migrate.import_sheet(con, cfg)
+    assert r2["ok"] and r2["total"] == 0
+
+
 def test_v0256_attendance_pack(monkeypatch):
     # item 20 Stage B2: the half-month pack — period maths, a built PDF saved privately, the completeness list, and
     # the once-per-period scheduled build.

@@ -168,6 +168,13 @@ def _gate_app_match_tick(cfg):
                     print(f"Attendance pack built: {pk['name']} ({pk.get('pages', 0)} photos, {len(pk.get('missing', []))} missing).")
             except Exception as e:
                 print(f"Attendance pack skipped: {str(e)[:120]}")
+            try:                                             # Stage D: rebuild the daily-summary PDF for any changed day
+                from . import gate_daily
+                days = gate_daily.build_due(con, cfg)
+                if days:
+                    print(f"Daily summary rebuilt for: {', '.join(days)}.")
+            except Exception as e:
+                print(f"Daily summary skipped: {str(e)[:120]}")
     except Exception as e:
         print(f"Gate-app match skipped: {str(e)[:120]}")
 
@@ -286,6 +293,31 @@ def cmd_gate(cfg, args):
         print("Gate is off. Set [gate] enabled = true (and drive_folder / credentials_file / the Gemini key).")
         return 0
     print(gate.run.run(con, cfg))
+    return 0
+
+
+def cmd_gate_app(cfg, args):
+    from . import gate_app
+    if not gate_app.enabled(cfg):
+        print("The gate app is off ([gate_app].enabled = false).")
+        return 0
+    con = _store(cfg)
+    if args.action == "import-sheet":
+        from . import gate_migrate
+        res = gate_migrate.import_sheet(con, cfg)
+        if not res.get("ok"):
+            print("Import failed:", res.get("error"))
+            return 1
+        print("Imported from the old sheet:", res["imported"], "- total", res["total"], "(idempotent; re-run is safe).")
+        return 0
+    if args.action == "daily":
+        from . import gate_daily
+        from datetime import date as _date
+        day = getattr(args, "date", None) or _date.today().isoformat()
+        res = gate_daily.build_daily(con, cfg, day)
+        print(("Built " + res.get("name", "") + (" -> " + res["drive_link"] if res.get("drive_link") else "")) if res.get("ok")
+              else ("Could not build: " + res.get("error", "")))
+        return 0 if res.get("ok") else 1
     return 0
 
 
@@ -1148,6 +1180,9 @@ def main(argv=None):
                     help="re-apply the arrival-year date rule to existing readings (idempotent; skips owner-edited rows)")
     ga = sub.add_parser("gate")                           # 0.24 Gate: run the pipeline / seed demo
     ga.add_argument("--seed-demo", action="store_true", dest="seed_demo", help="seed synthetic demo gate reads")
+    gapp = sub.add_parser("gate-app")                     # item 20: the gate-app one-time sheet import / daily PDF
+    gapp.add_argument("action", choices=["import-sheet", "daily"], help="import-sheet = one-time import of the old sheet; daily = build today's PDF")
+    gapp.add_argument("--date")
     mg = sub.add_parser("morning")
     mg.add_argument("--date")
     ns = sub.add_parser("night-sensor")
@@ -1265,7 +1300,7 @@ def main(argv=None):
     return {"check": cmd_check, "sync": cmd_sync, "report": cmd_report, "audit": cmd_audit, "ask": cmd_ask, "serve": cmd_serve,
             "dashboard": cmd_dashboard, "autoprofile": cmd_autoprofile, "notify-changes": cmd_notify_changes,
             "morning": cmd_morning, "night-sensor": cmd_night_sensor, "weft-check": cmd_weft_check,
-            "run-scheduled": cmd_run_scheduled, "folding": cmd_folding, "gate": cmd_gate,
+            "run-scheduled": cmd_run_scheduled, "folding": cmd_folding, "gate": cmd_gate, "gate-app": cmd_gate_app,
             "status": cmd_status, "grants": cmd_grants, "licence": cmd_licence,
             "install-mapping": cmd_install_mapping,
             "approvals-consent": cmd_approvals_consent, "approvals-test": cmd_approvals_test,

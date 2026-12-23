@@ -225,3 +225,38 @@ combine_counts = [["52/1 & 54/1 CTN", "52/1 CTN", "54/1 CTN"]]
 driver = "access"
 path = 'E:\scoreboard_copy\OLMSDB_copy.mdb'
 copy_first = true
+
+# ------------------------------------------------------------------------------------------------
+# Gate app (item 20): the "Dost Entry" gate/attendance/stock app moved into Smart Layer. The pieces
+# below are mill-specific (the core app stays generic): the yarn-type aliases/dropdown map the gate's
+# typed yarn names to the weft-stock counts, and the migrate_sheet_id is the old Google Sheet to import.
+[gate_app]
+cutover_date = ""                 # set to the day the gate starts using the Smart Layer screen (dd handled as ISO)
+migrate_sheet_id = "1RDUroVRxJyg1IEEePbCDgPfMrL-znVykPVfoee8-tsg"   # the old "Factory Entry Log" sheet (one-time import)
+# the canonical yarn types shown in the new form's dropdown (free-text variants stop)
+yarn_type_canon = ["30/1 staple", "40/1 CTN", "52/1 CTN", "12/1 SLUB", "36/2 VA", "12/1 CTN", "32/1 CTN", "34/1 PC", "80/1 CTN", "30/1 PC"]
+beam_qualities = ["52 Ctn", "31 Pc", "36/2 VA"]
+
+# old typed yarn name (case/space-insensitive) -> canonical weft-stock count label (for the physical-vs-live gap)
+[gate_app.yarn_type_alias]
+"30 stpl" = "30/1 staple"
+"30 stple" = "30/1 staple"
+"30 stpl." = "30/1 staple"
+"40 ctn" = "40/1 CTN"
+"52 ctn" = "52/1 CTN"
+"52ctn" = "52/1 CTN"
+"12 slub" = "12/1 SLUB"
+"36va" = "36/2 VA"
+"36/2va" = "36/2 VA"
+"36/2 va" = "36/2 VA"
+"36/2" = "36/2 VA"
+"12 ctn" = "12/1 CTN"
+"12ctn" = "12/1 CTN"
+"32 ctn" = "32/1 CTN"
+"32ctn" = "32/1 CTN"
+"33 pc" = "34/1 PC"
+"34 pc" = "34/1 PC"
+"80 ctn" = "80/1 CTN"
+"80ctn" = "80/1 CTN"
+"31 pc" = "30/1 PC"
+"31pc" = "30/1 PC"

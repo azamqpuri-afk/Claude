@@ -341,7 +341,12 @@ DEFAULTS = {
         "meter_solar_fields": ["Off Peak 1", "Off Peak 2", "Peak", "WAPDA Out", "Solar 1", "Solar 2", "Solar 3",
                                "Solar 4", "Diesel Stock"],
         "meter_solar_times": ["Morning", "Evening"],       # reading-time options (key = date + reading time)
-        "yarn_type_alias": {},                             # typed Yarn Type -> weft-stock count label (for the >2% gap)
+        "yarn_type_alias": {},                             # typed Yarn Type -> weft-stock count label (for the >2% gap); mill-set
+        "yarn_type_canon": [],                             # canonical yarn-type dropdown (blank = free text); mill-set
+        "beam_qualities": [],                              # canonical beam-stock quality dropdown (blank = free text); mill-set
+        "daily_pdf_root": "Daily Summary Reports",         # Drive folder the daily-summary PDFs are saved into (private)
+        "daily_pdf_lookback_days": 3,                      # rebuild a day's PDF (if its content changed) this far back
+        "migrate_sheet_id": "",                            # the old "Factory Entry Log" sheet id for the one-time import; mill-set
         # the following duty-rule settings are kept but OFF in this bundle (the owner dropped time-read / late-overtime)
         "attendance_groups": {},          # designation -> group (general / production); mill-specific, else defaults
         "duty_hours_12": ["SG", "SECURITY GUARD", "GUARD", "CHOWKIDAR"],    # designations on the 12h-with-2h-rest rule

@@ -303,6 +303,16 @@ def create(con):
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, r_date TEXT, page TEXT, ref TEXT, body_json TEXT, "
                 " state TEXT DEFAULT 'saved', made_by TEXT, made_role TEXT, created_at TEXT, updated_at TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_gate_records_k ON gate_records (kind, r_date, page)")
+    # item 20 Stage D: one-time import from the old sheet. source marks imported rows; src_key makes the import
+    # idempotent (re-run = no duplicates). Added by migration so existing stores pick them up.
+    for _t in ("gate_entries", "gate_records"):
+        _cols = {r[1] for r in con.execute(f"PRAGMA table_info({_t})")}
+        if "source" not in _cols:
+            con.execute(f"ALTER TABLE {_t} ADD COLUMN source TEXT DEFAULT ''")
+        if "src_key" not in _cols:
+            con.execute(f"ALTER TABLE {_t} ADD COLUMN src_key TEXT DEFAULT ''")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_entries_src ON gate_entries (source, src_key)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_records_src ON gate_records (source, src_key)")
     # 0.24 Stock count: the accountant's physical fabric + yarn count vouchers, compared with the ERP's system stock.
     # Draft -> submitted -> approved/rejected. The body (fabric-by-quality grades + yarn-by-count lines, each with the
     # system figure captured at the count date and the typed physical figure) is a JSON blob. Never written to the ERP.

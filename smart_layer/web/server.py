@@ -1394,10 +1394,13 @@ class App:
                 out["times"] = list(self.cfg["gate_app"].get("meter_solar_times") or ["Morning", "Evening"])
             if kind == "yarn_stock":
                 out["yarn_types"] = gate_records.yarn_types_seen(con, self.cfg)
+                out["canon"] = list(self.cfg["gate_app"].get("yarn_type_canon") or [])
                 try:
                     out["compare"] = gate_records.physical_yarn_vs_live(con, self.cfg, day)
                 except Exception:
                     out["compare"] = []
+            if kind == "beam_stock":
+                out["canon"] = list(self.cfg["gate_app"].get("beam_qualities") or [])
             return out
         finally:
             con.close()
@@ -1445,6 +1448,25 @@ class App:
             return gate_pack.build_pack(con, self.cfg, s, e, lbl)
         except Exception as ex:
             return {"ok": False, "error": str(ex)[:150]}
+        finally:
+            con.close()
+
+    def gate_app_daily(self, day=""):
+        """Build the daily-summary PDF for a day (default today) and link it. Owner."""
+        from .. import gate_daily
+        from datetime import date as _date
+        con = self._loading_con()
+        try:
+            return gate_daily.build_daily(con, self.cfg, day or _date.today().isoformat())
+        finally:
+            con.close()
+
+    def gate_app_import_sheet(self):
+        """Run the one-time import of the old gate sheet. Owner. Idempotent."""
+        from .. import gate_migrate
+        con = self._loading_con()
+        try:
+            return gate_migrate.import_sheet(con, self.cfg)
         finally:
             con.close()
 
@@ -2669,7 +2691,8 @@ def handler(app):
             _GATEAPP_WRITE = ("/api/gate-app/save", "/api/gate-app/state", "/api/gate-app/photo",   # 0.25.6 item 20
                               "/api/gate-app/photo-remove", "/api/gate-app/read",
                               "/api/gate-app/attendance", "/api/gate-app/attendance-photo",
-                              "/api/gate-app/attendance-pack", "/api/gate-app/typed", "/api/gate-app/typed-photo")
+                              "/api/gate-app/attendance-pack", "/api/gate-app/typed", "/api/gate-app/typed-photo",
+                              "/api/gate-app/daily", "/api/gate-app/import-sheet")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
@@ -2681,7 +2704,8 @@ def handler(app):
             if self.path in _GATEAPP_WRITE:                                   # 0.25.6 item 20: gate-screen writes
                 if role not in ("reports", "full"):
                     return self._send(403, {"error": "not allowed"})
-                if self.path in ("/api/gate-app/state", "/api/gate-app/attendance-pack") and role != "full":
+                if self.path in ("/api/gate-app/state", "/api/gate-app/attendance-pack", "/api/gate-app/daily",
+                                 "/api/gate-app/import-sheet") and role != "full":
                     return self._send(403, {"error": "owner only"})
                 n = min(int(self.headers.get("Content-Length", 0)), 24000000)   # a photo can be large
                 body = json.loads(self.rfile.read(n) or b"{}")
@@ -2707,6 +2731,10 @@ def handler(app):
                 if self.path == "/api/gate-app/typed-photo":             # Stage C: an optional photo on a typed record
                     return self._send(200, app.gate_app_typed_upload(str(body.get("kind", "")), body.get("id"), body.get("data", ""),
                                                                      str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
+                if self.path == "/api/gate-app/daily":                   # Stage D: build the daily-summary PDF (owner)
+                    return self._send(200, app.gate_app_daily(str(body.get("date", ""))))
+                if self.path == "/api/gate-app/import-sheet":            # Stage D: one-time import of the old sheet (owner)
+                    return self._send(200, app.gate_app_import_sheet())
                 return self._send(200, app.gate_app_remove_photo(body.get("photo_id")))
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})
