@@ -1353,6 +1353,37 @@ class App:
         finally:
             con.close()
 
+    def gate_app_att_list(self, day=None, start=None, end=None):
+        from .. import gate_records
+        con = self._loading_con()
+        try:
+            return {"records": gate_records.list_attendance(con, self.cfg, day, start, end),
+                    "pages": gate_records.pages(self.cfg),
+                    "missing": gate_records.missing_attendance(con, self.cfg)}
+        finally:
+            con.close()
+
+    def gate_app_att_save(self, data, who, role):
+        from .. import gate_records
+        con = self._loading_con()
+        try:
+            return gate_records.save_attendance(con, self.cfg, data, who, role)
+        finally:
+            con.close()
+
+    def gate_app_att_upload(self, rid, b64, mime="image/jpeg", ext="jpg", caption=""):
+        from .. import gate_records
+        import base64 as _b64
+        try:
+            data = _b64.b64decode((b64 or "").split(",")[-1])
+        except Exception:
+            return {"ok": False, "error": "bad image data"}
+        con = self._loading_con()
+        try:
+            return gate_records.upload_attendance_photo(con, self.cfg, int(rid), data, mime=mime, ext=ext, caption=caption)
+        finally:
+            con.close()
+
     def gate_app_save(self, data, who, role):
         from .. import gate_app
         con = self._loading_con()
@@ -2379,6 +2410,8 @@ def handler(app):
                     return self._emit(200, app.gate_app_gaps(), "application/json; charset=utf-8", {})
                 if path == "/api/gate-app/photos":                        # photos matched to an ERP gate pass
                     return self._emit(200, app.gate_app_photos(prm.get("no", ""), prm.get("dir", ""), prm.get("id", ""), bool(prm.get("all"))), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/attendance":                    # Stage B: attendance register-page photos
+                    return self._emit(200, app.gate_app_att_list(prm.get("day"), prm.get("start"), prm.get("end")), "application/json; charset=utf-8", {})
                 return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
@@ -2566,7 +2599,8 @@ def handler(app):
             _LOAD_WRITE = ("/api/loading/save", "/api/loading/state", "/api/loading/link")   # 0.25.6 item 14
             _LOAD_MAKER = ("/api/loading/save",)                              # save is open to the entry roles
             _GATEAPP_WRITE = ("/api/gate-app/save", "/api/gate-app/state", "/api/gate-app/photo",   # 0.25.6 item 20
-                              "/api/gate-app/photo-remove", "/api/gate-app/read")
+                              "/api/gate-app/photo-remove", "/api/gate-app/read",
+                              "/api/gate-app/attendance", "/api/gate-app/attendance-photo")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
@@ -2592,6 +2626,11 @@ def handler(app):
                                                                body.get("data", ""), str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
                 if self.path == "/api/gate-app/read":
                     return self._send(200, app.gate_app_read(body.get("photo_id"), body.get("id")))
+                if self.path == "/api/gate-app/attendance":              # Stage B: create/fetch an attendance (date,page)
+                    return self._send(200, app.gate_app_att_save(body, who, role))
+                if self.path == "/api/gate-app/attendance-photo":        # Stage B: a register-page photo
+                    return self._send(200, app.gate_app_att_upload(body.get("id"), body.get("data", ""),
+                                                                   str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
                 return self._send(200, app.gate_app_remove_photo(body.get("photo_id")))
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})

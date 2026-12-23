@@ -332,6 +332,12 @@ DEFAULTS = {
                                           # photos" gap list (b) is OFF (don't flag passes from before the gate app)
         "match_days": 3,                  # link an entry to an ERP gate pass within this many days of its date
         "gap_hours": 24,                  # an unlinked entry older than this = "photos with no ERP gate pass"
+        # item 20 Stage B: attendance is register-page PHOTOS only (no typed times / duty rules in this bundle).
+        "attendance_pages": ["General", "Day", "Night"],   # the register pages photographed each day
+        "attendance_photos_root": "Attendance Photos",     # Drive folder the register-page photos are saved into (private)
+        "attendance_pack_root": "Attendance Registers",    # Drive folder the half-month packs are saved into (private)
+        "attendance_missing_hours": 36,                    # flag a date/page with no photo this many hours after the day
+        # the following duty-rule settings are kept but OFF in this bundle (the owner dropped time-read / late-overtime)
         "attendance_groups": {},          # designation -> group (general / production); mill-specific, else defaults
         "duty_hours_12": ["SG", "SECURITY GUARD", "GUARD", "CHOWKIDAR"],    # designations on the 12h-with-2h-rest rule
         "general_report_time": "08:00", "general_end_time": "16:00", "general_rest_hours": 1.0},

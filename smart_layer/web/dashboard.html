@@ -940,7 +940,11 @@
 
   <!-- GATE ENTRY (item 20: inward/outward/store, upload-first) -->
   <section class="pane" data-pane="gateapp" hidden>
-    <div class="card" style="margin-bottom:14px">
+    <div class="seg" id="ga-mode" style="display:flex;gap:6px;margin-bottom:12px">
+      <button class="btn primary ga-modebtn" data-m="gate">🚪 Gate pass</button>
+      <button class="btn ghost ga-modebtn" data-m="att">🕑 Attendance</button>
+    </div>
+    <div class="card ga-gpmode" style="margin-bottom:14px">
       <div class="hd">
         <h3 id="ga-title">🚪 Gate entry</h3>
         <span class="spacer" style="flex:1"></span>
@@ -981,13 +985,33 @@
         <span id="ga-msg" class="muted"></span>
       </div>
     </div>
-    <div class="card">
+    <div class="card ga-gpmode">
       <div class="hd"><h3 class="ga-l" data-k="recent">Recent entries</h3></div>
       <div id="ga-list" class="tscroll"></div>
     </div>
-    <div class="card" id="ga-gaps-card" style="display:none">
+    <div class="card ga-gpmode" id="ga-gaps-card" style="display:none">
       <div class="hd"><h3>🚪 Gate ↔ ERP gaps</h3><span class="muted">owner view — photos vs the ERP gate passes</span></div>
       <div id="ga-gaps"></div>
+    </div>
+
+    <!-- ATTENDANCE (Stage B: register-page photos per date + page) -->
+    <div class="card ga-attmode" style="display:none;margin-bottom:14px">
+      <div class="hd"><h3>🕑 Attendance register</h3><span class="muted">photograph each register page — General / Day / Night</span></div>
+      <p class="muted" style="margin:2px 0 8px">Pick the date and the page, then photograph the register. You can add several photos for one page.</p>
+      <div class="tools" style="flex-wrap:wrap;gap:8px;align-items:flex-end">
+        <label class="fld"><span>Date</span> <input type="date" id="att-date"></label>
+        <div><div class="muted" style="font-size:12px">Page</div><div class="seg" id="att-pages" style="display:flex;gap:4px"></div></div>
+      </div>
+      <div style="margin:10px 0">
+        <button class="btn" id="att-shoot">📷 Add register photo</button>
+        <span id="att-msg" class="muted" style="margin-left:8px"></span>
+        <div id="att-photos" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"></div>
+        <input type="file" id="att-file" accept="image/*" capture="environment" style="display:none">
+      </div>
+    </div>
+    <div class="card ga-attmode" style="display:none">
+      <div class="hd"><h3>🕑 Attendance — recent</h3><span class="muted">pages photographed; ⚠ = missing</span></div>
+      <div id="att-list" class="tscroll"></div>
     </div>
   </section>
 
@@ -4349,7 +4373,60 @@ async function initGateApp(){
   $("#ga-submit").onclick=function(){ gaSave(true); };
   $("#ga-draft").onclick=function(){ gaSave(false); };
   $("#ga-new").onclick=gaNew;
+  document.querySelectorAll(".ga-modebtn").forEach(function(b){ b.onclick=function(){ gaSetMode(b.dataset.m); }; });
+  $("#att-file").onchange=attOnFile;
+  $("#att-shoot").onclick=function(){ $("#att-file").click(); };
   gaLoadList();
+}
+var ATT={date:"", page:"", id:null};
+function gaSetMode(m){
+  document.querySelectorAll(".ga-modebtn").forEach(function(b){ b.classList.toggle("primary", b.dataset.m===m); b.classList.toggle("ghost", b.dataset.m!==m); });
+  document.querySelectorAll(".ga-gpmode").forEach(function(el){ el.style.display = m==="gate"?"":"none"; });
+  document.querySelectorAll(".ga-attmode").forEach(function(el){ el.style.display = m==="att"?"":"none"; });
+  if(m==="att") attInit();
+}
+function attInit(){
+  if(!$("#att-date").value) $("#att-date").value=new Date().toISOString().slice(0,10);
+  attLoad();
+}
+function attLoad(){
+  fetch("api/gate-app/attendance").then(function(r){return r.ok?r.json():{records:[],pages:[],missing:[]};}).then(function(j){
+    ATT.pages=j.pages||["General","Day","Night"];
+    if(!ATT.page) ATT.page=ATT.pages[0];
+    $("#att-pages").innerHTML=ATT.pages.map(function(p){ return '<button class="btn '+(p===ATT.page?"primary":"ghost")+' att-pbtn" data-p="'+esc(p)+'">'+esc(p)+'</button>'; }).join("");
+    $("#att-pages").querySelectorAll(".att-pbtn").forEach(function(b){ b.onclick=function(){ ATT.page=b.dataset.p; ATT.id=null; $("#att-photos").innerHTML=""; attLoad(); }; });
+    var miss={}; (j.missing||[]).forEach(function(m){ miss[m.date+"|"+m.page]=true; });
+    var es=j.records||[];
+    $("#att-list").innerHTML = es.length ? '<table class="edtbl"><thead><tr><th>Date</th><th>Page</th><th>📷</th><th></th></tr></thead><tbody>'+
+      es.map(function(e){ return '<tr><td class="muted">'+dshort(e.date)+'</td><td>'+esc(e.page)+'</td><td class="num">'+(e.photo_count||0)+'</td>'+
+        '<td>'+(e.photos&&e.photos.length?'<span class="gcam tag ok" data-i="'+gcamStash(e.photos)+'" style="cursor:pointer;font-size:11px">📷 view</span>':'')+'</td></tr>'; }).join("")+'</tbody></table>'
+      : '<p class="muted" style="padding:6px">No attendance photos yet.</p>';
+    $("#att-list").querySelectorAll(".gcam").forEach(function(c){ c.onclick=function(){ gatePhotoBox(GCAM[+c.dataset.i]||[]); }; });
+    var mk=(j.missing||[]).slice(0,10).map(function(m){return dshort(m.date)+" "+m.page;});
+    if(mk.length) $("#att-list").insertAdjacentHTML("afterbegin",'<p class="tag low" style="display:block;padding:8px;margin-bottom:8px;font-size:12px">⚠ Missing: '+esc(mk.join(", "))+(j.missing.length>10?" …":"")+'</p>');
+  }).catch(function(){});
+}
+async function attEnsure(){                                   // upload-first: create/fetch the (date,page) record
+  if(ATT.id) return ATT.id;
+  var r=await (await fetch("api/gate-app/attendance",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({date:$("#att-date").value, page:ATT.page})})).json();
+  if(r.ok){ ATT.id=r.id; } else $("#att-msg").textContent=r.error||"Could not save.";
+  return ATT.id;
+}
+async function attOnFile(ev){
+  var f=ev.target.files && ev.target.files[0]; ev.target.value=""; if(!f) return;
+  var id=await attEnsure(); if(!id) return;
+  $("#att-msg").textContent="Uploading…";
+  var rd=new FileReader();
+  rd.onload=async function(){
+    var ext=(f.name.split(".").pop()||"jpg").toLowerCase();
+    var r=await (await fetch("api/gate-app/attendance-photo",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({id:id, mime:f.type||"image/jpeg", ext:ext, data:rd.result})})).json();
+    if(r.ok){ $("#att-msg").textContent="Added ✓"; var cur=$("#att-photos").children.length+1;
+      $("#att-photos").insertAdjacentHTML("beforeend",'<a href="'+esc(r.drive_link||"#")+'" target="_blank" class="tag ok" style="font-size:11px">page '+cur+'</a>'); attLoad(); }
+    else $("#att-msg").textContent=r.error||"Upload failed (is the owner's Drive connected?).";
+  };
+  rd.readAsDataURL(f);
 }
 /* ---------- 0.25.6 item 8: the "Today" summary card ---------- */
 function loadToday(){

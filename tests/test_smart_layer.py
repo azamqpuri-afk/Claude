@@ -2047,6 +2047,55 @@ def test_v0256_gate_app_erp_match():
     assert "no ERP gate pass" in gate_match.morning_line(con, cfg, _date(2026, 12, 23))
 
 
+def test_v0256_attendance_photos():
+    # item 20 Stage B: attendance is register-page PHOTOS only. One record per (date, page); photos go to the owner's
+    # Drive; a date/page with no photo past the due time is flagged.
+    from pathlib import Path
+    from datetime import date as _date
+    from smart_layer import gate_records, gate_app
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+
+    class FakeDrive:
+        def __init__(self):
+            self.tree = {"root": []}
+            self.n = 0
+            self.uploaded = []
+        def children(self, parent, folders_only=False):
+            return list(self.tree.get(parent, []))
+        def create_folder(self, parent, name):
+            self.n += 1
+            fid = "F%d" % self.n
+            self.tree.setdefault(parent, []).append({"id": fid, "name": name})
+            self.tree.setdefault(fid, [])
+            return fid
+        def upload(self, parent, name, data, mime="image/jpeg"):
+            self.n += 1
+            self.uploaded.append((parent, name))
+            return "G%d" % self.n
+    fd = FakeDrive()
+
+    r = gate_records.save_attendance(con, cfg, {"date": "2026-12-20", "page": "General"}, who="tahir", role="reports")
+    assert r["ok"]
+    # same (date, page) returns the SAME record, not a duplicate
+    assert gate_records.save_attendance(con, cfg, {"date": "2026-12-20", "page": "General"})["id"] == r["id"]
+    assert not gate_records.save_attendance(con, cfg, {"date": "2026-12-20", "page": "Nope"})["ok"]   # bad page
+    up = gate_records.upload_attendance_photo(con, cfg, r["id"], b"img", drive=fd)
+    assert up["ok"] and up["filename"] == "page-1.jpg"
+    # the Drive path is Attendance Photos / dd-mm-yyyy / page
+    assert ("root", "Attendance Photos") not in fd.uploaded      # folders are created, the photo is uploaded into the leaf
+    assert any(name.startswith("page-") for _p, name in fd.uploaded)
+
+    recs = gate_records.list_attendance(con, cfg, day="2026-12-20")
+    assert len(recs) == 1 and recs[0]["page"] == "General" and recs[0]["photo_count"] == 1
+
+    miss = gate_records.missing_attendance(con, cfg, _date(2026, 12, 23), start="2026-12-20", end="2026-12-20")
+    pairs = {(m["date"], m["page"]) for m in miss}
+    assert ("2026-12-20", "General") not in pairs               # has a photo
+    assert ("2026-12-20", "Day") in pairs and ("2026-12-20", "Night") in pairs   # due and missing
+    assert "Attendance photo missing" in gate_records.missing_line(con, cfg, _date(2026, 12, 23))
+
+
 def test_v0256_gate_app_slip_read(monkeypatch):
     # 0.25.6 item 20: the Gemini slip-read engine is kept but OFF by default (the owner made in/out photos-only,
     # matched to the ERP by register #). This test switches it on to prove the dormant engine still works: a SLIP

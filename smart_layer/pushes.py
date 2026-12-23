@@ -545,6 +545,7 @@ def morning_lines(cfg, con, d):
         (_safe(lambda: _weft_stock_line(con, cfg, d)), "weaving"),
         (_safe(lambda: _beam_sizer_line(con, cfg, d)), "beams"),
         (_safe(lambda: __import__("smart_layer.gate_match", fromlist=["morning_line"]).morning_line(con, cfg, d)), "gateapp"),
+        (_safe(lambda: __import__("smart_layer.gate_records", fromlist=["missing_line"]).missing_line(con, cfg, d)), "gateapp"),
         (_safe(lambda: gate_register.count_line(con, cfg)), "gate"),
         (_safe(lambda: loading.count_line(con, cfg)), "loading"),
         (_safe(lambda: _overnight_stops_line(con, cfg, d)), "weaving"),

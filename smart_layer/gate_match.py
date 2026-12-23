@@ -210,4 +210,6 @@ def morning_line(con, cfg, as_of=None):
         bits.append(f"{len(gp['no_erp'])} gate photo set(s) with no ERP gate pass (24h+)")
     if gp["no_photo"]:
         bits.append(f"{len(gp['no_photo'])} ERP gate pass(es) with no photo")
+    if gp.get("no_ge"):
+        bits.append(f"{len(gp['no_ge'])} ERP pass(es) with no GE no")
     return "🚪 Gate: " + "; ".join(bits) if bits else ""
