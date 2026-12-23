@@ -500,6 +500,7 @@ def _readings(con, start):
             "SELECT id, photo_hash, form_ix, loom, cut_date, cut_time, side, quality, last_cut_date, last_cut_time, "
             "written_total, rejection, forms_total_m, pieces_json, written_fresh FROM folding_readings "
             "WHERE loom IS NOT NULL AND cut_date IS NOT NULL AND COALESCE(date_bad, 0) = 0 "   # flagged dates -> review queue
+            "AND COALESCE(voided, 0) = 0 "                 # item 16: a form the owner marked a duplicate is excluded
             "ORDER BY cut_date, loom, cut_time")
         for r in cur:
             d = _d(r[4])

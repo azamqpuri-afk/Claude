@@ -1972,101 +1972,149 @@ async function foldRoll(rid, tr){
 // ---- 0.25.4 (B): owner edit of a folding reading (photo beside the editable fields) ------------
 function fedModal(title, bodyHtml, onReady){
   var ov=document.createElement("div");
-  ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:flex-start;justify-content:center;z-index:9999;padding:3vh 12px;overflow:auto";
-  ov.innerHTML='<div style="background:var(--panel,#fff);color:inherit;max-width:820px;width:97%;border-radius:14px;padding:18px;box-shadow:0 8px 40px rgba(0,0,0,.3)"><h3 style="margin:0 0 10px;font-size:17px">'+esc(title)+'</h3><div class="fed-body">'+bodyHtml+'</div></div>';
+  ov.style.cssText="position:fixed;inset:0;background:var(--bg,#0b0d10);display:flex;align-items:flex-start;justify-content:center;z-index:9999;overflow:auto";   // item 16: opaque, full-screen
+  ov.innerHTML='<div style="background:var(--panel,#fff);color:inherit;max-width:980px;width:100%;min-height:100vh;padding:16px 16px 40px;box-sizing:border-box">'+
+    '<div style="display:flex;align-items:center;gap:10px;position:sticky;top:0;background:var(--panel,#fff);padding:6px 0 10px;z-index:2;border-bottom:1px solid var(--line,#e3e6ea)"><h3 style="margin:0;font-size:17px;flex:1">'+esc(title)+'</h3><button class="btn ghost fed-x" style="padding:4px 12px">✕ Close</button></div>'+
+    '<div class="fed-body" style="margin-top:12px">'+bodyHtml+'</div></div>';
   document.body.appendChild(ov);
-  function close(){ if(ov.parentNode) ov.parentNode.removeChild(ov); }
-  ov.addEventListener("click",function(e){ if(e.target===ov) close(); });
+  document.body.style.overflow="hidden";
+  function close(){ if(ov.parentNode) ov.parentNode.removeChild(ov); document.body.style.overflow=""; }
+  ov.querySelector(".fed-x").onclick=close;
   onReady(ov.querySelector(".fed-body"), close);
 }
 var FED_NOTE={dispute:"folder disputes this (says the ERP is right)",corrected:"folder marked this corrected",form_resent:"folder re-sent the form"};
+function fedInp(label,key,val,card){ return '<label style="display:block;font-size:11px;color:var(--muted,#667);margin:5px 0 2px">'+esc(label)+'</label><input class="fed-f" data-card="'+card+'" data-k="'+key+'" value="'+esc(val==null?"":val)+'" style="width:100%;box-sizing:border-box;padding:6px;border-radius:7px;border:1px solid var(--line,#cdd3da);background:var(--field,#fff);color:inherit"></input>'; }
+function fedLen(s,base){ base=base||16; if(s==null) return 0; s=String(s).trim(); if(!s) return 0;
+  var m=s.match(/^(\d+)\s*[-.]\s*(\d+)$/); if(m){ var fr=+m[2]; return +m[1]+(fr<base?fr/base:0); }
+  var n=parseFloat(s); return isNaN(n)?0:n; }
+function fedPieceRow(p,card){ p=p||{};
+  return '<tr class="fed-pr" data-card="'+card+'"><td><input class="pr-len" value="'+esc(p.length==null?"":p.length)+'" style="width:84px;padding:4px;border-radius:6px;border:1px solid var(--line,#cdd3da);background:var(--field,#fff);color:inherit"></input></td>'
+    +'<td><input class="pr-grade" value="'+esc(p.grade==null?"":p.grade)+'" style="width:52px;padding:4px;border-radius:6px;border:1px solid var(--line,#cdd3da);background:var(--field,#fff);color:inherit"></input></td>'
+    +'<td style="text-align:center"><input type="checkbox" class="pr-circ"'+(p.circled?" checked":"")+'></td>'
+    +'<td><input class="pr-rej" value="'+esc(p.reject==null?"":p.reject)+'" style="width:48px;padding:4px;border-radius:6px;border:1px solid var(--line,#cdd3da);background:var(--field,#fff);color:inherit"></input></td>'
+    +'<td style="text-align:right"><button class="btn ghost pr-del" title="remove">✕</button></td></tr>'; }
+function fedTally(t){
+  if(!t) return "";
+  var f=t.forms_m||0, e=t.erp_m||0, s=t.scb_m||0;
+  function cell(lbl,v,ref){ var off=ref!=null&&Math.abs(v-ref)>Math.max(2,ref*0.05); return '<span style="margin-right:16px">'+lbl+' <b'+(off?' style="color:var(--red,#c0392b)"':'')+'>'+num(Math.round(v))+' m</b></span>'; }
+  return '<div style="position:sticky;bottom:0;background:var(--panel,#fff);border-top:1px solid var(--line,#e3e6ea);padding:8px 2px;margin-top:4px;font-size:13px">'+
+    cell("Forms",f,null)+cell("ERP",e,f)+cell("Scoreboard (cut-to-cut)",s,f)+'</div>';
+}
+var FED_RR={};   // per-card cached re-read suggestion
 async function fedOpen(loom, cutDate){
   var j={forms:[]}; try{ j=await (await fetch("api/folding/forms?loom="+encodeURIComponent(loom)+"&date="+encodeURIComponent(cutDate))).json(); }catch(e){}
-  var note=j.folder_note?'<div class="tag mid" style="display:inline-block;margin-bottom:8px">⚑ '+esc(FED_NOTE[j.folder_note.action]||j.folder_note.action)+(j.folder_note.who?" — "+esc(j.folder_note.who):"")+(j.folder_note.at?" · "+dshort(j.folder_note.at):"")+'</div>':'';
-  var rows=(j.forms||[]).map(function(f){
-    var badge=f.manual?' <span class="tag ok" style="font-size:10px">edited</span>':'';
-    var eb=f.edited_by?' <span class="muted" style="font-size:11px">by '+esc(f.edited_by)+(f.edited_at?" on "+dshort(f.edited_at):"")+'</span>':'';
-    return '<tr><td>'+esc(f.side||"—")+'</td><td class="num">'+num(f.forms_total_m)+'</td><td>'+badge+eb+'</td><td style="text-align:right"><button class="btn ghost fed-e" data-id="'+f.id+'">Edit</button></td></tr>';
-  }).join("");
-  fedModal("Forms — loom "+esc(loom)+" · "+dshort(cutDate),
-    note+(rows?'<table class="edtbl"><thead><tr><th>Side</th><th>Forms m</th><th></th><th></th></tr></thead><tbody>'+rows+'</tbody></table>':'<p class="muted">No forms found for this cut.</p>')
-    +'<p class="muted" style="font-size:12px;margin-top:8px">Only you can edit a reading. Editing locks it against any automatic re-read.</p>'
-    +'<div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="btn ghost fed-close">Close</button></div>',
-    function(body,close){
-      body.querySelector(".fed-close").onclick=close;
-      body.querySelectorAll(".fed-e").forEach(function(b){ b.onclick=function(){ close(); fedForm(b.dataset.id, loom, cutDate); }; });
-    });
-}
-function fedInp(label,key,val){ return '<label style="display:block;font-size:12px;color:#667;margin:6px 0 2px">'+esc(label)+'</label><input class="fed-f" data-k="'+key+'" value="'+esc(val==null?"":val)+'" style="width:100%;box-sizing:border-box;padding:7px;border-radius:8px;border:1px solid #cdd3da">'; }
-function fedPieceRow(p){ p=p||{};
-  return '<tr class="fed-pr"><td><input class="pr-len" value="'+esc(p.length==null?"":p.length)+'" style="width:84px;padding:5px;border-radius:6px;border:1px solid #cdd3da"></td>'
-    +'<td><input class="pr-grade" value="'+esc(p.grade==null?"":p.grade)+'" style="width:56px;padding:5px;border-radius:6px;border:1px solid #cdd3da"></td>'
-    +'<td style="text-align:center"><input type="checkbox" class="pr-circ"'+(p.circled?" checked":"")+'></td>'
-    +'<td><input class="pr-rej" value="'+esc(p.reject==null?"":p.reject)+'" style="width:52px;padding:5px;border-radius:6px;border:1px solid #cdd3da"></td>'
-    +'<td style="text-align:right"><button class="btn ghost pr-del" title="remove">✕</button></td></tr>'; }
-async function fedForm(id, loom, cutDate){
-  var r={}; try{ r=await (await fetch("api/folding/reading?id="+encodeURIComponent(id))).json(); }catch(e){}
-  if(!r || r.error){ fedModal("Edit reading","<p class=\"muted\">Could not load this reading.</p><div style=\"text-align:right\"><button class=\"btn ghost fed-close\">Close</button></div>",function(b,c){ b.querySelector(".fed-close").onclick=c; }); return; }
-  var dateShow=function(v){ return v?dshort(v):""; };
-  var fields='<div class="fed-fields">'
-    +fedInp("Loom","loom",r.loom)+fedInp("Cut date (dd/mm/yyyy)","cut_date",dateShow(r.cut_date))+fedInp("Cut time","cut_time",r.cut_time)
-    +fedInp("Side","side",r.side)+fedInp("Quality","quality",r.quality)
-    +fedInp("Last cut date (dd/mm/yyyy)","last_cut_date",dateShow(r.last_cut_date))+fedInp("Last cut time","last_cut_time",r.last_cut_time)
-    +fedInp("Written TOTAL","written_total",r.written_total)+fedInp("Written FRESH","written_fresh",r.written_fresh)+fedInp("Rejection","rejection",r.rejection)
-    +'</div>';
-  var pieces='<table class="edtbl" style="margin-top:4px"><thead><tr><th>Length (m-16ths)</th><th>Grade</th><th>Circled</th><th>Reject</th><th></th></tr></thead><tbody class="fed-pbody">'
-    +(r.pieces||[]).map(fedPieceRow).join("")+'</tbody></table><button class="btn ghost fed-addp" style="margin-top:6px">+ Add piece</button>';
-  var hist=(r.history||[]).length?'<div style="margin-top:10px;font-size:12px"><b>Edit history</b><ul style="margin:4px 0 0;padding-left:18px">'
-    +r.history.map(function(e){ return '<li>'+esc(e.field)+': '+esc(e.old==null?"—":e.old)+' → '+esc(e.new==null?"—":e.new)+' <span class="muted">— '+esc(e.who||"")+(e.at?" on "+dshort(e.at):"")+(e.kind&&e.kind!="edit"?" ("+esc(e.kind)+")":"")+'</span></li>'; }).join("")+'</ul></div>':'';
-  var man=r.manual?'<span class="tag ok" style="font-size:10px">edited — locked against auto re-read</span>':'';
-  var body='<div style="display:flex;gap:16px;flex-wrap:wrap">'
-    +'<div style="flex:1 1 300px;min-width:260px"><img src="api/folding/photo?hash='+encodeURIComponent(r.photo_hash||"")+'" alt="form photo" style="width:100%;border-radius:10px;border:1px solid #cdd3da;background:#f2f3f5" onerror="this.style.display=\'none\';this.after(Object.assign(document.createElement(\'p\'),{className:\'muted\',textContent:\'Photo not available.\'}))"></div>'
-    +'<div style="flex:1 1 320px;min-width:280px">'+man+fields+'<b style="display:block;margin-top:10px">Pieces</b>'+pieces+hist+'</div></div>'
-    +'<div class="fed-sugg"></div>'
-    +'<div style="display:flex;gap:8px;justify-content:space-between;margin-top:14px"><button class="btn ghost fed-rr">⟳ Re-read (stronger model)</button><span style="flex:1"></span><span class="muted fed-msg" style="font-size:12px;align-self:center"></span><button class="btn ghost fed-close">Cancel</button><button class="btn primary fed-save">Save</button></div>';
-  fedModal("Edit reading — loom "+esc(r.loom)+" "+esc(r.side||"")+" · "+dshort(r.cut_date), body, function(b,close){
-    b.querySelector(".fed-close").onclick=close;
-    b.querySelector(".fed-addp").onclick=function(){ var t=document.createElement("template"); t.innerHTML=fedPieceRow({}); var row=t.content.firstChild; b.querySelector(".fed-pbody").appendChild(row); wirePR(row); };
-    b.querySelectorAll(".fed-pr").forEach(wirePR);
-    function wirePR(row){ row.querySelector(".pr-del").onclick=function(){ row.remove(); }; }
-    function collect(){
-      var ch={}; b.querySelectorAll(".fed-f").forEach(function(i){ ch[i.dataset.k]=i.value; });
-      ch.pieces=Array.prototype.map.call(b.querySelectorAll(".fed-pr"),function(row){
-        return {length:row.querySelector(".pr-len").value, grade:row.querySelector(".pr-grade").value,
-                circled:row.querySelector(".pr-circ").checked, reject:row.querySelector(".pr-rej").value}; });
-      return ch;
-    }
-    function save(changes,msgOk){ var m=b.querySelector(".fed-msg"); m.textContent="Saving…";
-      fetch("api/folding/reading/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:r.id,changes:changes})})
-        .then(function(x){return x.json();}).then(function(j){ if(j.ok){ m.textContent=msgOk||"Saved."; setTimeout(function(){ close(); loadFolding(); fedOpen(loom,cutDate); },500); } else m.textContent=j.error||"Could not save."; })
-        .catch(function(){ m.textContent="Could not reach the server."; }); }
-    b.querySelector(".fed-save").onclick=function(){ save(collect()); };
-    b.querySelector(".fed-rr").onclick=function(){ var m=b.querySelector(".fed-msg"); m.textContent="Re-reading…";
-      fetch("api/folding/reading/reread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hash:r.photo_hash})})
-        .then(function(x){return x.json();}).then(function(j){ m.textContent=""; fedShowSuggestion(b,r,j,save); })
-        .catch(function(){ m.textContent="Could not reach the server."; }); };
+  var forms=j.forms||[]; FED_RR={};
+  var note=j.folder_note?'<div class="tag mid" style="display:inline-block;margin-bottom:10px">⚑ '+esc(FED_NOTE[j.folder_note.action]||j.folder_note.action)+(j.folder_note.who?" — "+esc(j.folder_note.who):"")+(j.folder_note.at?" · "+dshort(j.folder_note.at):"")+'</div>':'';
+  var cards = forms.length ? forms.map(fedCard).join("") : '<p class="muted">No forms found for this cut.</p>';
+  var body = note + '<div class="fed-cards">'+cards+'</div>'
+    + '<p class="muted" style="font-size:12px;margin:6px 2px">Only you can edit a reading. Any edit locks that form against an automatic re-read.</p>'
+    + '<div class="fed-tally">'+fedTally(j.tally)+'</div>'
+    + '<div style="display:flex;gap:8px;align-items:center;margin-top:12px"><span class="muted fed-msg" style="font-size:12px;flex:1"></span><button class="btn primary fed-saveall">Save all changes</button></div>';
+  fedModal("Forms — loom "+esc(loom)+" · "+dshort(cutDate), body, function(b,close){
+    forms.forEach(function(f){ fedWireCard(b, f, loom, cutDate, close); });
+    b.querySelector(".fed-saveall").onclick=function(){ fedSaveAll(b, forms, loom, cutDate, close); };
   });
 }
-function fedShowSuggestion(b, r, j, save){
-  var box=b.querySelector(".fed-sugg");
+function fedCard(f){
+  var id=f.id;
+  var man=f.manual?'<span class="tag ok" style="font-size:10px">edited — locked</span>':'';
+  var eb=f.edited_by?'<span class="muted" style="font-size:11px">by '+esc(f.edited_by)+(f.edited_at?" · "+dshort(f.edited_at):"")+'</span>':'';
+  var fields='<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 10px">'
+    +fedInp("Loom","loom",f.loom,id)+fedInp("Side","side",f.side,id)
+    +fedInp("Cut date (dd/mm/yyyy)","cut_date",f.cut_date?dshort(f.cut_date):"",id)+fedInp("Cut time (e.g. 3:40 PM)","cut_time",f.cut_time,id)
+    +fedInp("Quality","quality",f.quality,id)+fedInp("Last cut (dd/mm/yyyy)","last_cut_date",f.last_cut_date?dshort(f.last_cut_date):"",id)
+    +fedInp("Written TOTAL","written_total",f.written_total,id)+fedInp("Last cut time","last_cut_time",f.last_cut_time,id)
+    +fedInp("Written FRESH","written_fresh",f.written_fresh,id)+fedInp("Rejection","rejection",f.rejection,id)
+    +'</div>';
+  var pieces='<b style="display:block;margin:8px 0 2px;font-size:13px">Pieces</b><table class="edtbl" style="font-size:12px"><thead><tr><th>Length</th><th>Grade</th><th>Circ</th><th>Rej</th><th></th></tr></thead><tbody class="fed-pbody" data-card="'+id+'">'
+    +(f.pieces||[]).map(function(p){return fedPieceRow(p,id);}).join("")+'</tbody></table>'
+    +'<div style="display:flex;justify-content:space-between;align-items:center;margin-top:5px"><button class="btn ghost fed-addp" data-card="'+id+'" style="font-size:12px">+ Add piece</button>'
+    +'<span class="fed-sidetot" data-card="'+id+'" style="font-size:13px"></span></div>';
+  var acts='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'
+    +'<button class="btn ghost fed-rr" data-card="'+id+'" style="font-size:12px">⟳ Re-read photo</button>'
+    +'<button class="btn ghost fed-dup" data-card="'+id+'" style="font-size:12px">Not this roll — mark duplicate</button>'
+    +'<span class="muted" style="font-size:11px;align-self:center">move = change the Loom / Cut date above</span></div>';
+  var photo='<img class="fed-photo" src="api/folding/photo?hash='+encodeURIComponent(f.photo_hash||"")+'" alt="form" style="width:100%;border-radius:10px;border:1px solid var(--line,#cdd3da);background:var(--field,#f2f3f5);cursor:zoom-in" '+
+    'onerror="this.style.display=\'none\';this.after(Object.assign(document.createElement(\'p\'),{className:\'muted\',textContent:\'Photo not available.\'}))">';
+  return '<div class="fed-card" data-card="'+id+'" style="border:1px solid var(--line,#e3e6ea);border-radius:12px;padding:12px;margin-bottom:14px">'
+    +'<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b>'+esc(f.side||"form")+'</b> '+man+' '+eb+'</div>'
+    +'<div style="display:flex;gap:14px;flex-wrap:wrap"><div style="flex:1 1 280px;min-width:240px">'+photo+'</div>'
+    +'<div style="flex:1 1 340px;min-width:280px">'+fields+pieces+acts+'<div class="fed-sugg" data-card="'+id+'"></div></div></div></div>';
+}
+function fedWireCard(b, f, loom, cutDate, close){
+  var id=f.id, card=b.querySelector('.fed-card[data-card="'+id+'"]');
+  function sideTotal(){
+    var tot=0; card.querySelectorAll('.fed-pbody .pr-len').forEach(function(i){ tot+=fedLen(i.value); });
+    var wt=fedLen(card.querySelector('.fed-f[data-k="written_total"]').value);
+    var el=card.querySelector('.fed-sidetot');
+    var off=wt>0 && Math.abs(tot-wt)>0.01;
+    el.innerHTML='Side total <b'+(off?' style="color:var(--red,#c0392b)"':'')+'>'+num(Math.round(tot*100)/100)+' m</b>'+(off?' <span class="muted">≠ TOTAL '+num(wt)+'</span>':'');
+  }
+  function wirePR(row){ row.querySelector(".pr-del").onclick=function(){ row.remove(); sideTotal(); };
+    row.querySelector(".pr-len").addEventListener("input", sideTotal); }
+  card.querySelectorAll(".fed-pr").forEach(wirePR);
+  card.querySelector('.fed-f[data-k="written_total"]').addEventListener("input", sideTotal);
+  card.querySelector(".fed-addp").onclick=function(){ var t=document.createElement("template"); t.innerHTML=fedPieceRow({},id); var row=t.content.firstChild; card.querySelector(".fed-pbody").appendChild(row); wirePR(row); };
+  card.querySelector(".fed-photo").onclick=function(){ fedZoom(this.src); };
+  card.querySelector(".fed-dup").onclick=function(){ if(!confirm("Mark this form a duplicate (not this roll)? It will be excluded from the roll.")) return;
+    fedSaveOne(b, id, {voided:1, _kind:"duplicate"}, loom, cutDate, close, "Marked duplicate."); };
+  card.querySelector(".fed-rr").onclick=function(){ var msg=b.querySelector(".fed-msg"); msg.textContent="Re-reading "+(f.side||"")+"…";
+    fetch("api/folding/reading/reread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hash:f.photo_hash})})
+      .then(function(x){return x.json();}).then(function(j){ msg.textContent=""; fedShowSuggestion(card, f, j); })
+      .catch(function(){ msg.textContent="Could not reach the server."; }); };
+  sideTotal();
+}
+function fedCollect(b, id){
+  var card=b.querySelector('.fed-card[data-card="'+id+'"]'), ch={};
+  card.querySelectorAll('.fed-f[data-card="'+id+'"]').forEach(function(i){ ch[i.dataset.k]=i.value; });
+  ch.pieces=Array.prototype.map.call(card.querySelectorAll('.fed-pr[data-card="'+id+'"]'),function(row){
+    return {length:row.querySelector(".pr-len").value, grade:row.querySelector(".pr-grade").value,
+            circled:row.querySelector(".pr-circ").checked, reject:row.querySelector(".pr-rej").value}; });
+  return ch;
+}
+function fedSaveOne(b, id, changes, loom, cutDate, close, okMsg){
+  var msg=b.querySelector(".fed-msg"); msg.textContent="Saving…";
+  fetch("api/folding/reading/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,changes:changes})})
+    .then(function(x){return x.json();}).then(function(j){ if(j.ok){ msg.textContent=okMsg||"Saved."; setTimeout(function(){ close(); loadFolding(); fedOpen(loom,cutDate); },450); } else msg.textContent=j.error||"Could not save."; })
+    .catch(function(){ msg.textContent="Could not reach the server."; });
+}
+async function fedSaveAll(b, forms, loom, cutDate, close){
+  var msg=b.querySelector(".fed-msg"); msg.textContent="Saving…"; var changed=0, errs=[];
+  for(var k=0;k<forms.length;k++){ var id=forms[k].id;
+    try{ var j=await (await fetch("api/folding/reading/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,changes:fedCollect(b,id)})})).json();
+      if(j.ok && (j.changed||[]).length) changed++; else if(!j.ok) errs.push(j.error||"error"); }catch(e){ errs.push("network"); }
+  }
+  msg.textContent = errs.length ? ("Some did not save: "+errs[0]) : (changed? (changed+" form(s) saved."):"No changes.");
+  setTimeout(function(){ close(); loadFolding(); if(!errs.length) fedOpen(loom,cutDate); }, 650);
+}
+function fedZoom(src){
+  var z=document.createElement("div"); z.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:10001;display:flex;align-items:center;justify-content:center;padding:10px";
+  z.innerHTML='<img src="'+src+'" style="max-width:100%;max-height:100%;border-radius:8px">';
+  z.onclick=function(){ z.remove(); }; document.body.appendChild(z);
+}
+function fedShowSuggestion(card, r, j){
+  var box=card.querySelector(".fed-sugg");
   if(!j || !j.ok){ box.innerHTML='<p class="muted" style="margin-top:10px">Re-read failed: '+esc((j&&j.error)||"no result")+'</p>'; return; }
-  // match the suggested form to this reading by side when we can, else the first form
   var forms=j.forms||[], s=forms.filter(function(f){ return (f.side||"")===(r.side||""); }); var f=(s[0]||forms[0]);
   if(!f){ box.innerHTML='<p class="muted" style="margin-top:10px">The re-read returned no form.</p>'; return; }
   var cmp=function(k,lbl){ var cur=r[k]==null?"":String(r[k]), nw=f[k]==null?"":String(f[k]); var ch=cur!==nw;
-    return '<tr'+(ch?' style="background:rgba(255,193,7,.14)"':'')+'><td>'+esc(lbl)+'</td><td>'+esc(cur||"—")+'</td><td>'+esc(nw||"—")+'</td></tr>'; };
+    return '<tr'+(ch?' style="background:rgba(255,193,7,.16)"':'')+'><td>'+esc(lbl)+'</td><td>'+esc(cur||"—")+'</td><td>'+esc(nw||"—")+'</td></tr>'; };
   var pc=function(a){ return (a||[]).map(function(p){return (p.length||"")+(p.grade?"/"+p.grade:"")+(p.circled?"◯":"");}).join(", "); };
-  var piecesChanged=pc(r.pieces)!==pc(f.pieces);
-  box.innerHTML='<div style="margin-top:12px;border-top:1px solid #e3e6ea;padding-top:10px"><b>Re-read suggestion</b> <span class="muted" style="font-size:12px">('+esc(j.model||"")+" — nothing is applied until you accept)</span>"
-    +'<table class="edtbl" style="margin-top:6px"><thead><tr><th>Field</th><th>Current</th><th>Re-read</th></tr></thead><tbody>'
-    +cmp("written_total","Written TOTAL")+cmp("written_fresh","Written FRESH")+cmp("rejection","Rejection")+cmp("cut_time","Cut time")+cmp("quality","Quality")
-    +'<tr'+(piecesChanged?' style="background:rgba(255,193,7,.14)"':'')+'><td>Pieces ('+num(f.forms_total_m)+' m)</td><td>'+esc(pc(r.pieces)||"—")+'</td><td>'+esc(pc(f.pieces)||"—")+'</td></tr>'
-    +'</tbody></table><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px"><button class="btn ghost fed-dismiss">Dismiss</button><button class="btn primary fed-accept">Accept re-read</button></div></div>';
+  var pcCh=pc(r.pieces)!==pc(f.pieces);
+  box.innerHTML='<div style="margin-top:10px;border-top:1px solid var(--line,#e3e6ea);padding-top:8px"><b>Re-read</b> <span class="muted" style="font-size:12px">('+esc(j.model||"")+" — not applied until you accept)</span>"
+    +'<table class="edtbl" style="margin-top:6px;font-size:12px"><thead><tr><th>Field</th><th>Current</th><th>Re-read</th></tr></thead><tbody>'
+    +cmp("written_total","TOTAL")+cmp("written_fresh","FRESH")+cmp("rejection","Rejection")+cmp("cut_time","Cut time")+cmp("quality","Quality")
+    +'<tr'+(pcCh?' style="background:rgba(255,193,7,.16)"':'')+'><td>Pieces ('+num(f.forms_total_m)+' m)</td><td>'+esc(pc(r.pieces)||"—")+'</td><td>'+esc(pc(f.pieces)||"—")+'</td></tr>'
+    +'</tbody></table><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px"><button class="btn ghost fed-dismiss">Dismiss</button><button class="btn primary fed-accept">Accept re-read</button></div></div>';
   box.querySelector(".fed-dismiss").onclick=function(){ box.innerHTML=""; };
   box.querySelector(".fed-accept").onclick=function(){
-    save({loom:f.loom, cut_date:f.cut_date, cut_time:f.cut_time, side:f.side, quality:f.quality,
-          last_cut_date:f.last_cut_date, last_cut_time:f.last_cut_time, written_total:f.written_total,
-          written_fresh:f.written_fresh, rejection:f.rejection, pieces:f.pieces, _kind:"reread_accept"}, "Re-read accepted."); };
+    // write the re-read into the card's inputs (the owner still saves with the footer "Save all")
+    function set(k,v){ var i=card.querySelector('.fed-f[data-k="'+k+'"]'); if(i) i.value=(k==="cut_date"||k==="last_cut_date")?(v?dshort(v):""):(v==null?"":v); }
+    ["loom","side","quality","cut_time","last_cut_time","written_total","written_fresh","rejection","cut_date","last_cut_date"].forEach(function(k){ set(k,f[k]); });
+    var tb=card.querySelector(".fed-pbody"); tb.innerHTML=(f.pieces||[]).map(function(p){return fedPieceRow(p,r.id);}).join("");
+    tb.querySelectorAll(".fed-pr").forEach(function(row){ row.querySelector(".pr-del").onclick=function(){ row.remove(); }; });
+    box.innerHTML='<p class="muted" style="margin-top:8px">Re-read filled in — review and press “Save all changes”.</p>';
+  };
 }
 function foldAct(rid, action, det){
   var m=det.querySelector(".fmsg"); m.textContent="Saving…";

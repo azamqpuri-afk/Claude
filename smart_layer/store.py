@@ -200,6 +200,8 @@ def create(con):
             con.execute(f"ALTER TABLE folding_readings ADD COLUMN {_c} TEXT")
     if "date_bad" not in _rcols:                          # 0.25.6: 1 = the form's cut date is unreadable or out of the
         con.execute("ALTER TABLE folding_readings ADD COLUMN date_bad INTEGER DEFAULT 0")   # arrival window -> review
+    if "voided" not in _rcols:                            # 0.25.6 item 16: owner marked the form a duplicate -> excluded
+        con.execute("ALTER TABLE folding_readings ADD COLUMN voided INTEGER DEFAULT 0")     # from rolls, kept for audit
     # 0.25.4: full audit of every owner edit to a folding reading (one row per changed field), never deleted
     con.execute("CREATE TABLE IF NOT EXISTS folding_edits "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, reading_id INTEGER, field TEXT, old_value TEXT, "

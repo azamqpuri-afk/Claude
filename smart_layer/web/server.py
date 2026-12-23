@@ -1138,7 +1138,12 @@ class App:
                              "AND action IN ('dispute','corrected','form_resent') ORDER BY id DESC LIMIT 1",
                              (f"{lo}|{cd}|%",)).fetchone()
             note = {"action": fa[0], "who": fa[1], "at": fa[2]} if fa else None
-            return {"loom": lo, "cut_date": cd, "forms": out, "folder_note": note}
+            # item 16: the cut's footer tally - forms metres vs ERP vs the cut-to-cut scoreboard (summed over the rolls)
+            tr = con.execute("SELECT COALESCE(SUM(forms_total_m),0), COALESCE(SUM(erp_total_m),0), "
+                             "COALESCE(SUM(scoreboard_m),0) FROM folding_rolls WHERE loom=? AND cut_date=?",
+                             (lo, cd)).fetchone()
+            tally = {"forms_m": round(tr[0] or 0, 2), "erp_m": round(tr[1] or 0, 2), "scb_m": round(tr[2] or 0, 2)} if tr else None
+            return {"loom": lo, "cut_date": cd, "forms": out, "folder_note": note, "tally": tally}
         finally:
             con.close()
 

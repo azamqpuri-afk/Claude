@@ -19,10 +19,10 @@ from . import parse
 
 # the header fields the owner may edit (piece rows are handled separately). Order = display order.
 SCALAR_FIELDS = ("loom", "cut_date", "cut_time", "side", "quality", "last_cut_date", "last_cut_time",
-                 "written_total", "written_fresh", "rejection")
+                 "written_total", "written_fresh", "rejection", "voided")
 _READ_COLS = ("id", "photo_hash", "form_ix", "model", "read_at", "loom", "cut_date", "cut_time", "side", "quality",
               "last_cut_date", "last_cut_time", "written_total", "written_fresh", "rejection", "forms_total_m",
-              "pieces_json", "source", "edited_by", "edited_at")
+              "pieces_json", "source", "edited_by", "edited_at", "voided")
 
 
 def _now():
@@ -62,6 +62,8 @@ def _norm(field, v):
         s = str(v or "").strip()
         # keep a SINGLE SIDE marker as-is; otherwise normalise P.S/TK/R.S; blank stays blank
         return s if (not s or "SINGLESIDE" in re.sub(r"[^A-Z]", "", s.upper())) else parse.norm_side(s)
+    if field == "voided":
+        return 1 if (v is True or str(v).strip().lower() in ("1", "true", "yes")) else 0
     s = ("" if v is None else str(v)).strip()
     return s or None
 

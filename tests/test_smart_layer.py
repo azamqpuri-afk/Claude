@@ -1733,6 +1733,25 @@ def test_v0256_loading_many_to_many():
     assert "T9|QB" in sug and "T9|QA" not in sug                     # suggested the QB line only, not the whole doc
 
 
+def test_v0256_folding_mark_duplicate():
+    # 0.25.6 item 16: the owner can mark a form a duplicate (voided); it is then excluded from the rolls but kept for
+    # audit, and the edit is logged in the history.
+    from smart_layer.folding import edits, rolls
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO folding_readings (loom, cut_date, side, written_total, forms_total_m, pieces_json, source) "
+                    "VALUES (?,?,?,?,?,?,?)", [
+        (5, "2026-12-10", "P.S", "100", 100.0, '[{"length":"100"}]', "ocr"),
+        (5, "2026-12-10", "P.S", "100", 100.0, '[{"length":"100"}]', "ocr")])   # a duplicate photo of the same side
+    con.commit()
+    rid = con.execute("SELECT MIN(id) FROM folding_readings").fetchone()[0]
+    assert len(rolls._readings(con, None)) == 2
+    res = edits.apply_edit(con, rid, {"voided": 1}, who="owner", role="full", kind="duplicate")
+    assert res["ok"] and "voided" in res["changed"]
+    assert len(rolls._readings(con, None)) == 1                      # the voided form is excluded from the rolls
+    hist = edits.edits(con, rid)
+    assert any(h["field"] == "voided" and h["kind"] == "duplicate" for h in hist)   # kept in the audit history
+
+
 def test_v0256_veriflog_sheets_disabled_message():
     # item 5 helper: a 403 SERVICE_DISABLED from the Sheets API becomes a clear, actionable message with the enable
     # link; any other error keeps its raw text.
