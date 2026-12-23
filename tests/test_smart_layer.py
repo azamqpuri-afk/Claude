@@ -1368,6 +1368,12 @@ def test_v0256_weft_stock_consumption_by_code():
     assert len(d["rows"]) == 1 and "52/1 CTN" in r                           # one merged weft row; 30/1 PC (warp) hidden
     assert r["52/1 CTN"]["consumption"] > 0                                  # attributed via the weft code, not 0
     assert d["unmapped_contracts"] >= 1 and d["unmapped_kg"] > 0             # contract 88 has no weft code -> tracked
+    # per-row contract breakdown (item 11 visibility): each row names the contracts that feed its consumption, with the
+    # RESOLVED weft code, so the source of a count's consumption is auditable (a count can only be fed by exact-code
+    # contracts). 52/1 CTN is fed only by contract 70 via code Y52.
+    bc = r["52/1 CTN"]["contracts"]
+    assert [c["contract"] for c in bc] == ["70"] and bc[0]["code"] == "Y52"
+    assert abs(bc[0]["kg"] - r["52/1 CTN"]["consumption"]) < 0.05           # the breakdown sums to the row's consumption
 
     # code_alias: a contract specced on a yarn code that is never issued (18 '54/1 CTN') is redirected to the issued
     # code (6 '52/1 CTN'), so its consumption lands on the real count instead of going unmapped.

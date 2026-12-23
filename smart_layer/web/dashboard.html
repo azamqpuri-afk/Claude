@@ -3352,10 +3352,17 @@ async function loadWeftStock(){                        // 0.25.6 item 11: weft l
   var d; try{ d=await (await fetch("api/looms/weftstock")).json(); }catch(e){ return; }
   if(!d || !(d.rows||[]).length) return;               // off / no openings set -> show nothing
   var t=d.totals||{};
-  var rows=(d.rows||[]).map(function(r){
+  var rows=(d.rows||[]).map(function(r,i){
     var dc=(r.diff<0?'style="color:var(--amber)"':(r.diff>0?'style="color:var(--teal-deep)"':''));
     var al=r.alert?' <span class="tag mid" style="font-size:10px">needs attention</span>':'';
-    return '<tr><td>'+esc(r.count)+'</td><td class="num">'+num(r.opening)+'</td><td class="num">'+num(r.receipts)+'</td><td class="num">'+num(r.outs)+'</td><td class="num">'+num(r.consumption)+'</td><td class="num">'+num(r.pool)+'</td><td class="num">'+num(r.floor)+'</td><td class="num">'+num(r.godown)+'</td><td class="num muted">'+num(r.erp_godown)+'</td><td class="num" '+dc+'>'+(r.diff>=0?"+":"")+num(r.diff)+al+'</td></tr>';
+    var cs=r.contracts||[], cc=cs.length?' <span class="muted" style="font-size:10px">▸ '+cs.length+'</span>':'';
+    var main='<tr class="wsrow'+(cs.length?' clk':'')+'" '+(cs.length?'data-ws="'+i+'" style="cursor:pointer"':'')+'><td>'+esc(r.count)+'</td><td class="num">'+num(r.opening)+'</td><td class="num">'+num(r.receipts)+'</td><td class="num">'+num(r.outs)+'</td><td class="num">'+num(r.consumption)+cc+'</td><td class="num">'+num(r.pool)+'</td><td class="num">'+num(r.floor)+'</td><td class="num">'+num(r.godown)+'</td><td class="num muted">'+num(r.erp_godown)+'</td><td class="num" '+dc+'>'+(r.diff>=0?"+":"")+num(r.diff)+al+'</td></tr>';
+    var det="";
+    if(cs.length){
+      var crow=cs.map(function(c){return '<tr><td>'+esc(c.contract)+'</td><td class="muted">'+esc(c.code||"")+'</td><td class="num">'+num(c.kg)+'</td></tr>';}).join("");
+      det='<tr class="wsdet" id="wsdet-'+i+'" style="display:none"><td colspan="10" style="background:var(--panel2,#f6f7f9)"><div class="muted" style="margin:2px 0 4px">Consumption of '+esc(r.count)+' by contract (contract · weft code · kg):</div><table class="edtbl" style="width:auto"><thead><tr><th>Contract</th><th>Weft code</th><th>Consumed</th></tr></thead><tbody>'+crow+'</tbody></table></td></tr>';
+    }
+    return main+det;
   }).join("");
   var hd='<div class="hd"><h3>🧵 Weft live stock'+(d.opening_date?(' <span class="muted" style="font-weight:400;font-size:12px">opening '+dshort(d.opening_date)+'</span>'):'')+'</h3>'+
     '<span class="spacer" style="flex:1"></span><a class="btn ghost" href="api/looms/weftstock?fmt=pdf">⤓ PDF</a> <a class="btn ghost" href="api/looms/weftstock?fmt=xlsx">⤓ Excel</a></div>';
@@ -3368,6 +3375,12 @@ async function loadWeftStock(){                        // 0.25.6 item 11: weft l
   box.innerHTML='<div class="card">'+hd+
     '<p class="muted" style="margin:2px 2px 8px">Godown by production (opening + receipts − issues − woven) vs the ERP godown stock (kg, converted from cones). + = gain, − = loss. '+num(Math.round(t.godown||0))+' vs '+num(Math.round(t.erp_godown||0))+' kg, net '+((t.diff||0)>=0?"+":"")+num(Math.round(t.diff||0))+' kg · '+(d.alerts||[]).length+' need attention.</p>'+
     '<div class="tscroll"><table class="edtbl"><thead><tr><th>Count</th><th>Opening</th><th>Receipts</th><th>Out</th><th>Consumed</th><th>Pool</th><th>On looms</th><th>Godown</th><th>ERP godown</th><th>Diff</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+unm+'</div>';
+  box.querySelectorAll(".wsrow.clk").forEach(function(tr){
+    tr.addEventListener("click", function(){
+      var dr=box.querySelector("#wsdet-"+tr.getAttribute("data-ws"));
+      if(dr) dr.style.display = (dr.style.display==="none"?"":"none");
+    });
+  });
 }
 async function loadWeftCheck(){
   $("#wc-body").innerHTML='<p class="muted">Loading…</p>';

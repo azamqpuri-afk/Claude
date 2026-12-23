@@ -72,7 +72,7 @@ def positions(con, cfg, as_of=None):
 
     def blank(label):
         return {"label": label, "opening": 0.0, "receipts": 0.0, "outs": 0.0, "to_looms": 0.0, "from_looms": 0.0,
-                "consumption": 0.0, "erp_godown": 0.0}
+                "consumption": 0.0, "erp_godown": 0.0, "contracts": {}}
     acc = {}                                                   # normalised key -> accumulator (label = first seen)
 
     def bucket(raw):
@@ -109,7 +109,7 @@ def positions(con, cfg, as_of=None):
     # code resolves to no name is tracked as unmapped, listed by code so the owner can add an alias - never dropped.
     c2l = _code_to_label(con)
     code_alias = {_code(k): _code(v) for k, v in (w.get("code_alias") or {}).items()}
-    cweft, count_override, cunmapped = {}, {}, {}
+    cweft, ccode, count_override, cunmapped = {}, {}, {}, {}
     try:
         for c, wy, wc in con.execute("SELECT contract_no, weft_yarn, weft_count FROM contracts"):
             code = _code(wy)
@@ -121,6 +121,7 @@ def positions(con, cfg, as_of=None):
             if name:
                 label = lab(name)
                 cweft[str(c)] = _norm(label)
+                ccode[str(c)] = code
                 acc.setdefault(_norm(label), blank(label))
                 ac = gully.actual_count_for(gcfg, label)
                 if ac:
@@ -139,6 +140,7 @@ def positions(con, cfg, as_of=None):
         key = cweft.get(str(cno))
         if key and key in acc:
             acc[key]["consumption"] += kg
+            acc[key]["contracts"][str(cno)] = acc[key]["contracts"].get(str(cno), 0.0) + kg
         elif str(cno) in cunmapped:
             code = cunmapped[str(cno)]
             u = unmapped.setdefault(code, {"code": code, "kg": 0.0, "contracts": set()})
@@ -168,10 +170,14 @@ def positions(con, cfg, as_of=None):
         diff = a["erp_godown"] - godown                        # ERP minus our figure: gain (+) / loss (-)
         over_pct = a["consumption"] and abs(diff) > alert_pct / 100.0 * a["consumption"]
         alert = bool((over_pct and abs(diff) > alert_kg) or godown < 0)
+        by_contract = sorted(({"contract": c, "code": ccode.get(c, ""), "kg": round(v, 1)}
+                              for c, v in a["contracts"].items() if round(v, 1)),
+                             key=lambda x: -abs(x["kg"]))
         rows.append({"count": a["label"], "opening": round(a["opening"], 1), "receipts": round(a["receipts"], 1),
                      "outs": round(a["outs"], 1), "consumption": round(a["consumption"], 1),
                      "pool": round(pool, 1), "floor": round(floor, 1), "godown": round(godown, 1),
-                     "erp_godown": round(a["erp_godown"], 1), "diff": round(diff, 1), "alert": alert})
+                     "erp_godown": round(a["erp_godown"], 1), "diff": round(diff, 1), "alert": alert,
+                     "contracts": by_contract})
     rows.sort(key=lambda r: (not r["alert"], -abs(r["diff"])))
     totals = {"godown": round(sum(r["godown"] for r in rows), 1), "erp_godown": round(sum(r["erp_godown"] for r in rows), 1),
               "diff": round(sum(r["diff"] for r in rows), 1)}
