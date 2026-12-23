@@ -42,8 +42,12 @@ def run(a):
             a.add("WATCH", "Yarn", f"yarn-over-qty-{c}",
                   f"Contract {who}: woven {r['woven_m']:,.0f} m is past the contracted {r['ordered_m']:,.0f} m",
                   "production has exceeded the contract quantity - confirm it is intended (an extension or an over-run)")
-        if "no contract quantity" in r["flags"] or "weight missing" in r["flags"]:
-            miss = "contract quantity" if "no contract quantity" in r["flags"] else "a yarn weight"
+        if "no contract quantity" in r["flags"]:
             a.add("WATCH", "Yarn", f"yarn-limit-data-{c}",
-                  f"Contract {who}: {miss} is missing, so the yarn-issue limit can't be checked",
-                  "fill the contracted metres and the warp/weft weights on the contract so the limit can be computed")
+                  f"Contract {who}: the contract quantity is missing, so the yarn-issue limit can't be checked",
+                  "fill the contracted metres on the contract so the limit can be computed")
+        if any(f.startswith("weight not in ERP") for f in r["flags"]):
+            a.add("WATCH", "Yarn", f"yarn-limit-weight-{c}",
+                  f"Contract {who}: a yarn weight is not in the ERP, so the issue limit is not checked "
+                  f"(warp issued {r['warp_issued_kg']:,.0f} kg, weft {r['weft_issued_kg']:,.0f} kg)",
+                  "add the warp/weft weight (lb/m) to the contract in the ERP so the limit can be computed and checked")

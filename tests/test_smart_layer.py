@@ -1592,6 +1592,30 @@ def test_v0256_gate_register_one_truck_many_docs():
     assert d["ok"] == 1 and d["mismatches"] == []
 
 
+def test_v0256_gate_register_two_phase():
+    # two register entries sharing a plate+date must each get their OWN ERP pass (best 1:1), not have one entry grab
+    # both; and a pass whose party AND vehicle both disagree is never paired.
+    from pathlib import Path
+    from smart_layer import gate_register
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, "
+                    "vehicle, item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+        ("50", "14", "", "2026-11-05", "Inward", "SRN", "MADNI TRADERS", "BBA-8427", "x", 10, "bag"),
+        ("51", "13", "", "2026-11-05", "Inward", "SRN", "MADNI TRADERS", "BBA-8427", "x", 10, "bag"),
+        ("52", "99", "", "2026-11-05", "Outward", "Fabric dispatch", "WAQAS TRADERS", "FDS-4410", "x", 5, "m")])
+    con.commit()
+    sheets = {"Inward Log": [
+        _gr_row(date="2026-11-05", register_no="768",  party="MS Traders", vehicle="BBA-8427", qty=1),
+        _gr_row(date="2026-11-05", register_no="5283", party="MS Traders", vehicle="BBA-8427", qty=1)],
+        "Outward Log": [
+        _gr_row(date="2026-11-05", register_no="HTBX", party="HTB", vehicle="LES-3113", qty=1)]}   # party+plate both differ from pass 52
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x"}}
+    d = gate_register.assemble(con, config.Config(data, Path(".")), sheets, as_of="2026-11-06")
+    assert d["ok"] == 2                                              # 768 and 5283 each pair 1:1 (not one grabbing both)
+    assert [c["reg_no"] for c in d["register_only"]] == ["HTBX"]     # HTB has no matching pass
+    assert [c["gatepass_id"] for c in d["erp_only"]] == ["52"]       # Waqas pass never paired (party+vehicle both differ)
+
+
 def test_v0256_yarn_limits():
     # 0.25.6 item 13: alert-only yarn-issue limits per contract. allowed = CONT_QTY x weight(lb/m) x 0.4536 x (1+waste),
     # per side; warp = to_sizer - from_sizer, weft = to_looms - from_looms; alerts at 90/100%, woven > quantity, and
@@ -1622,12 +1646,14 @@ def test_v0256_yarn_limits():
     assert "woven > quantity" in r["74"]["flags"] and r["74"]["alert"] is True
     assert r["80"]["warp_computed"] is True and r["80"]["allowed_warp_kg"] > 0    # weight computed from construction
     assert "no contract quantity" in r["81"]["flags"]
-    # the 100%-crossing push fires once per contract+side, then never again
+    # the 100%-crossing push: seeds silently on the first run, then fires once per contract+side, then never again
     cross = yarn_limits.crossings(con, cfg, as_of="2026-12-20")
     assert any(c["contract"] == "74" and c["side"] == "warp" for c in cross)
-    assert P.yarn_limit_alerts(cfg, con) >= 1
+    assert P.yarn_limit_alerts(cfg, con) == 0                                     # first run seeds, no backlog blast
+    store.set_state(con, "yarn_limits_pushed", [])                                # forget the seed (seeded stays True)
+    assert P.yarn_limit_alerts(cfg, con) >= 1                                     # a crossing now pushes
     assert P.yarn_limit_alerts(cfg, con) == 0                                     # already pushed -> no repeat
-    assert yarn_limits.count_line(con, cfg)                                       # morning count present
+    assert yarn_limits.count_line(con, cfg)                                       # morning count present (active only)
 
 
 def test_v0256_veriflog_sheets_disabled_message():

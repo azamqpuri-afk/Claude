@@ -63,19 +63,16 @@ def positions(con, cfg, as_of=None):
     except Exception:
         cutoff = ""
 
-    # issued kg per contract per side, woven metres, and the last activity date
-    mv, woven, lastact = {}, {}, {}
+    # issued kg per contract per side, woven metres, and the last PRODUCTION date (what "active" means - a finished
+    # contract whose weight is wrong must never raise a %-alert or a push).
+    mv, woven, prod_last = {}, {}, {}
     for c, mt, kg in con.execute(f"SELECT contract_no, move_type, COALESCE(SUM(kg),0) FROM yarn_movements "
                                  f"WHERE move_type IN {ISSUE_TYPES} GROUP BY contract_no, move_type"):
         mv.setdefault(str(c), {})[mt] = _f(kg)
-    for c, mx in con.execute(f"SELECT contract_no, MAX(move_date) FROM yarn_movements WHERE move_type IN {ISSUE_TYPES} "
-                             f"GROUP BY contract_no"):
-        lastact[str(c)] = str(mx or "")
     for c, mx, sm in con.execute("SELECT contract_no, MAX(prod_date), COALESCE(SUM(meters),0) FROM loom_production "
                                  "GROUP BY contract_no"):
         woven[str(c)] = _f(sm)
-        if str(mx or "") > lastact.get(str(c), ""):
-            lastact[str(c)] = str(mx or "")
+        prod_last[str(c)] = str(mx or "")
 
     cols = ["contract_no", qf, "ends_per_inch", "picks_per_inch", "width_in", "warp_count", "weft_count",
             "party_name", "quality"]
@@ -100,31 +97,36 @@ def positions(con, cfg, as_of=None):
         def weight(stored, amt_per_inch, count):
             w = _f(stored)
             if w > 0:
-                return w, False                                # the ERP's own stated weight (pounds / metre)
-            if amt_per_inch and width and count and ne:        # compute from the construction (greige), mark it
-                return (amt_per_inch * width / (ne * count)) / lb, True
-            return 0.0, False
+                return w, True, False                          # the ERP's own stated weight (pounds / metre)
+            if amt_per_inch and width and count and ne:        # compute from the construction (greige), NOT limit-checked
+                return (amt_per_inch * width / (ne * count)) / lb, False, True
+            return 0.0, False, False
 
-        warp_w, warp_comp = weight(r.get(wwf), epi, wcount)
-        weft_w, weft_comp = weight(r.get(wef), ppi, fcount)
+        warp_w, warp_erp, warp_comp = weight(r.get(wwf), epi, wcount)
+        weft_w, weft_erp, weft_comp = weight(r.get(wef), ppi, fcount)
         allowed_warp = ordered * warp_w * lb * (1 + waste) if (ordered and warp_w) else 0.0
         allowed_weft = ordered * weft_w * lb * (1 + waste) if (ordered and weft_w) else 0.0
-        warp_pct = (100.0 * warp_issued / allowed_warp) if allowed_warp else None
-        weft_pct = (100.0 * weft_issued / allowed_weft) if allowed_weft else None
-        active = bool(cutoff and lastact.get(c, "") >= cutoff)
+        # a %-alert is raised ONLY when the weight came from the ERP (a computed weight is unvalidated, so it is shown
+        # as "weight not in ERP - limit not checked", never as a %-over)
+        warp_pct = (100.0 * warp_issued / allowed_warp) if (allowed_warp and warp_erp) else None
+        weft_pct = (100.0 * weft_issued / allowed_weft) if (allowed_weft and weft_erp) else None
+        active = bool(cutoff and prod_last.get(c, "") >= cutoff)
 
-        flags = []
+        flags, limit_hit = [], False
         for side, pct in (("warp", warp_pct), ("weft", weft_pct)):
             if pct is not None and pct >= 100:
                 flags.append(f"{side} ≥100%")
+                limit_hit = True
             elif pct is not None and pct >= warn:
                 flags.append(f"{side} ≥{warn:.0f}%")
+                limit_hit = True
         if ordered and wov > ordered:
             flags.append("woven > quantity")
+            limit_hit = True
         if not ordered:
             flags.append("no contract quantity")
-        if warp_w <= 0 or weft_w <= 0:
-            flags.append("weight missing")
+        if not warp_erp or not weft_erp:
+            flags.append("weight not in ERP — limit not checked")
         rows.append({"contract": c, "party": r.get("party_name") or "", "quality": r.get("quality") or "",
                      "ordered_m": round(ordered, 1), "woven_m": round(wov, 1),
                      "warp_weight": round(warp_w, 4), "weft_weight": round(weft_w, 4),
@@ -133,11 +135,12 @@ def positions(con, cfg, as_of=None):
                      "warp_issued_kg": round(warp_issued, 1), "weft_issued_kg": round(weft_issued, 1),
                      "warp_pct": (round(warp_pct, 1) if warp_pct is not None else None),
                      "weft_pct": (round(weft_pct, 1) if weft_pct is not None else None),
-                     "flags": flags, "active": active, "alert": bool(flags and active)})
+                     "flags": flags, "active": active, "limit_hit": bool(limit_hit and active),
+                     "alert": bool(flags and active)})
     rows.sort(key=lambda r: (not r["alert"], -max(r["warp_pct"] or 0, r["weft_pct"] or 0)))
-    alerts = [r for r in rows if r["alert"]]
-    return {"rows": rows, "alerts": alerts, "count": len(alerts), "warn_pct": warn,
-            "as_of": hi, "weights_computed": any(r["warp_computed"] or r["weft_computed"] for r in rows)}
+    return {"rows": rows, "alerts": [r for r in rows if r["alert"]], "count": sum(1 for r in rows if r["limit_hit"]),
+            "warn_pct": warn, "as_of": hi,
+            "weights_computed": any(r["warp_computed"] or r["weft_computed"] for r in rows)}
 
 
 def crossings(con, cfg, as_of=None):
@@ -171,7 +174,7 @@ def report(con, cfg, as_of=None):
     rows = [[r["contract"], r["party"], r["quality"], r["ordered_m"], r["woven_m"], r["allowed_warp_kg"],
              r["warp_issued_kg"], (r["warp_pct"] if r["warp_pct"] is not None else ""), r["allowed_weft_kg"],
              r["weft_issued_kg"], (r["weft_pct"] if r["weft_pct"] is not None else ""),
-             ", ".join(r["flags"]) + (" · computed" if (r["warp_computed"] or r["weft_computed"]) else "")]
+             ", ".join(r["flags"])]
             for r in d["rows"]]
     summary = ["Yarn-issue limits per contract (alert only; the ERP is never touched). Allowed = contract metres × the "
                "weight (lb/m) × 0.4536 × (1 + waste).",

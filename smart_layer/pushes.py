@@ -269,9 +269,15 @@ def yarn_limit_alerts(cfg, con):
     except Exception:
         return 0
     done = set(store.get_state(con, "yarn_limits_pushed", []) or [])
+    first_run = store.get_state(con, "yarn_limits_seeded", None) is None
+    allkeys = {f"{c['contract']}|{c['side']}" for c in cross}
+    if first_run:                                           # seed existing crossings silently (no backlog blast)
+        store.set_state(con, "yarn_limits_pushed", sorted(done | allkeys)[-5000:])
+        store.set_state(con, "yarn_limits_seeded", True)
+        return 0
     new = [c for c in cross if f"{c['contract']}|{c['side']}" not in done]
     if not new:
-        store.set_state(con, "yarn_limits_pushed", sorted(done | {f"{c['contract']}|{c['side']}" for c in cross})[-5000:])
+        store.set_state(con, "yarn_limits_pushed", sorted(done | allkeys)[-5000:])
         return 0
     sent = 0
     for c in new:

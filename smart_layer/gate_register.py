@@ -123,7 +123,7 @@ def _party_sim(a, b, strip, aliases):
 def _initials_match(short, full, strip, aliases):
     """True when a short register name (2-5 letters) is the initials of the ERP name's significant words, e.g.
     'HTB' = Haji Taj Babu."""
-    sa = re.sub(r"[^A-Z]", "", str(short or "").upper())
+    sa = re.sub(r"[^A-Z]", "", "".join(_party_tokens(short, strip, aliases)))   # strip generic words off the short name too
     if not (2 <= len(sa) <= 5):
         return False
     toks = _party_tokens(full, strip, aliases)
@@ -413,52 +413,70 @@ def assemble(con, cfg, sheets, as_of=None):
         dd = _daydiff(p["gp_date"], ed)
         return dd is None or dd <= days
 
-    def nearest(cands, ed):
-        if ed:
-            cands = sorted(cands, key=lambda p: (99 if not p["gp_date"] else (_daydiff(p["gp_date"], ed) or 0)))
-        return cands
+    def id_match(e, p):
+        if e["erp_no"] and _digits(e["erp_no"]) and _digits(e["erp_no"]) in (_digits(p["gp_no"]), _digits(p["ge_no"])):
+            return True
+        return bool(e["gp_no"] and _digits(e["gp_no"]) and (e["direction"] == "out" or not gp_out_only)
+                    and _digits(e["gp_no"]) == _digits(p["gp_no"]))
 
-    def match(e):
-        """Return (passes, cross_direction): ONE register entry can pair with SEVERAL ERP passes (one truck carrying
-        several documents on a trip). Keys, strongest first: ERP #, vehicle plate, Gate-Pass # (outward), party /
-        consignee. Same direction first; a vehicle/party hit in the OTHER direction pairs as a direction mismatch."""
-        ed, dr = e["date"], e["direction"]
-        free = [p for p in passes if p["gatepass_id"] not in used]
-        if e["erp_no"] and _digits(e["erp_no"]):            # key 1: the ERP # written on the entry (one pass)
-            dg = _digits(e["erp_no"])
-            m = nearest([p for p in free if p["direction"] == dr and dg in (_digits(p["gp_no"]), _digits(p["ge_no"]))], ed)
-            if m:
-                return [m[0]], False
-        for cross in (False, True):                         # same direction first, then allow a direction mismatch
-            def dirok(p):
-                return p["direction"] != dr if cross else p["direction"] == dr
-            veh = [p for p in free if dirok(p) and within(p, ed, veh_days) and _veh_match(e["vehicle"], p["vehicle"])]
-            if veh:
-                return nearest(veh, ed), cross              # attach ALL the docs on this truck/day
-            if e["gp_no"] and not cross and (dr == "out" or not gp_out_only):   # key 3: Gate-Pass # digits (outward)
-                gpm = [p for p in free if p["direction"] == dr and _digits(p["gp_no"]) == _digits(e["gp_no"]) and within(p, ed, gp_days)]
-                if gpm:
-                    return nearest(gpm, ed), False
-            par = [p for p in free if dirok(p) and within(p, ed, pm_days) and pmatch(e["party"], p)]
-            if par:
-                return nearest(par, ed), cross
-        return [], False
+    def both_disagree(e, p):
+        # both party AND vehicle are known on both sides and both disagree -> not the same movement, never a pair
+        return party_differs(e["party"], p) and _veh_conflict(e["vehicle"], p["vehicle"])
+
+    # ---- phase A: the best 1:1 assignment (global best-first; each side taken at most once) ----
+    cands = []
+    for ei, e in enumerate(entries):
+        ed = e["date"]
+        for p in passes:
+            cross = p["direction"] != e["direction"]
+            idm = (not cross) and id_match(e, p) and within(p, ed, gp_days)
+            vm = _veh_match(e["vehicle"], p["vehicle"]) and within(p, ed, veh_days)
+            pm_ = pmatch(e["party"], p) and within(p, ed, pm_days)
+            if not (idm or vm or pm_) or both_disagree(e, p):
+                continue
+            dd = _daydiff(p["gp_date"], ed) or 0
+            score = (100 if idm else 0) + (50 if vm else 0) + (20 if pm_ else 0) + (0 if cross else 5) - dd * 0.1
+            cands.append((score, dd, ei, p["gatepass_id"], p, cross))
+    pair = {}                                               # entry index -> (primary pass, cross)
+    for score, dd, ei, gid, p, cross in sorted(cands, key=lambda c: (-c[0], c[1])):
+        if ei in pair or gid in used:
+            continue
+        pair[ei] = (p, cross)
+        used.add(gid)
+
+    # ---- phase B: attach the LEFTOVER passes to an already-paired entry (one truck, several documents) ----
+    extra = {ei: [] for ei in pair}
+    for p in passes:
+        if p["gatepass_id"] in used:
+            continue
+        best = None
+        for ei, (prim, _c) in pair.items():
+            e = entries[ei]
+            if p["direction"] != e["direction"]:
+                continue
+            dd = _daydiff(p["gp_date"], e["date"])
+            if dd is None or dd > 1:
+                continue
+            ok_attach = _veh_match(e["vehicle"], p["vehicle"]) if _plate_tokens(p["vehicle"]) else pmatch(e["party"], p)
+            if ok_attach and (best is None or dd < best[1]):
+                best = (ei, dd)
+        if best:
+            extra[best[0]].append(p)
+            used.add(p["gatepass_id"])
 
     register_only, mismatches, ok = [], [], 0
-    for e in entries:
-        ms, cross = match(e)
-        if not ms:
+    for ei, e in enumerate(entries):
+        if ei not in pair:
             register_only.append(_row("register_only", e, None, []))
             continue
-        for p in ms:
-            used.add(p["gatepass_id"])
-        m = dict(ms[0])                                     # the primary pass for display; metres summed over the docs
+        primary, cross = pair[ei]
+        ms = [primary] + extra.get(ei, [])
+        m = dict(primary)                                   # the primary pass for display; metres summed over the docs
         m["meters"] = sum(p["meters"] for p in ms if _is_fabric(p["type"]))
-        docs = len(ms)
         diffs = []
         if cross:
             diffs.append("direction")
-        if e["party"] and not any(not party_differs(e["party"], p) for p in ms):   # differs from EVERY attached party
+        if e["party"] and all(party_differs(e["party"], p) for p in ms):           # differs from EVERY attached party
             diffs.append("party")
         if all(_veh_conflict(e["vehicle"], p["vehicle"]) for p in ms):             # both plates, shares none with any doc
             diffs.append("vehicle")
@@ -466,7 +484,7 @@ def assemble(con, cfg, sheets, as_of=None):
         if fabric_m and e["meters"] and abs(e["meters"] - fabric_m) > fabric_m * tol / 100.0:   # fabric metres only
             diffs.append("meters")
         row = _row("mismatch" if diffs else "ok", e, m, diffs)
-        row["docs"] = docs
+        row["docs"] = len(ms)
         if diffs:
             mismatches.append(row)
         else:
