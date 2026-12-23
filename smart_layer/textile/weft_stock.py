@@ -71,8 +71,8 @@ def positions(con, cfg, as_of=None):
     out_types = set(w.get("out_types") or ["party_return", "sale", "to_sizer"])
 
     def blank(label):
-        return {"label": label, "opening": 0.0, "receipts": 0.0, "outs": 0.0, "to_looms": 0.0, "from_looms": 0.0,
-                "consumption": 0.0, "erp_godown": 0.0, "contracts": {}}
+        return {"label": label, "opening": 0.0, "opening_floor": 0.0, "receipts": 0.0, "outs": 0.0, "to_looms": 0.0,
+                "from_looms": 0.0, "consumption": 0.0, "erp_godown": 0.0, "contracts": {}}
     acc = {}                                                   # normalised key -> accumulator (label = first seen)
 
     def bucket(raw):
@@ -81,6 +81,8 @@ def positions(con, cfg, as_of=None):
 
     for k, v in (w.get("opening_kg") or {}).items():
         bucket(k)["opening"] += float(v or 0)
+    for k, v in (w.get("opening_floor_kg") or {}).items():                 # weft already on the looms at the opening
+        bucket(k)["opening_floor"] += float(v or 0)
 
     # yarn movements since the opening date, grouped by the yarn-name (count) label
     try:
@@ -165,17 +167,19 @@ def positions(con, cfg, as_of=None):
     except Exception:
         pass
 
-    opening_keys = {_norm(lab(k)) for k in (w.get("opening_kg") or {})}
+    opening_keys = {_norm(lab(k)) for k in (w.get("opening_kg") or {})} | \
+                   {_norm(lab(k)) for k in (w.get("opening_floor_kg") or {})}
     alert_pct = float(w.get("alert_pct", 2.0) or 0)
     alert_kg = float(w.get("alert_kg", 50.0) or 0)
     rows = []
     for key, a in acc.items():
         # a WEFT count = in the opening list, issued to looms, or with consumption (its weft was booked under another
         # code); warp-only counts (to_sizer / receipts only, no looms, no consumption) stay out of the weft table.
-        if key not in opening_keys and a["to_looms"] <= 0 and a["consumption"] <= 0:
+        if key not in opening_keys and a["to_looms"] <= 0 and a["consumption"] <= 0 and a["opening_floor"] <= 0:
             continue
-        pool = a["opening"] + a["receipts"] - a["outs"] - a["consumption"]
-        floor = (a["to_looms"] - a["from_looms"]) - a["consumption"]
+        # opening_floor (weft on the looms at the opening) sits in both pool and floor, so it nets out of the godown
+        pool = a["opening"] + a["opening_floor"] + a["receipts"] - a["outs"] - a["consumption"]
+        floor = a["opening_floor"] + (a["to_looms"] - a["from_looms"]) - a["consumption"]
         godown = pool - floor
         diff = a["erp_godown"] - godown                        # ERP minus our figure: gain (+) / loss (-)
         over_pct = a["consumption"] and abs(diff) > alert_pct / 100.0 * a["consumption"]

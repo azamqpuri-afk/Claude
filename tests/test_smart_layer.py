@@ -1324,6 +1324,11 @@ def test_v0256_weft_live_stock():
     # 52/1 CTN: pool 1000+500-50 = 1450; floor 300-100 = 200; godown 1250; ERP 400 cones x 2 kg = 800; diff -450
     assert r["52/1 CTN"]["pool"] == 1450.0 and r["52/1 CTN"]["floor"] == 200.0
     assert r["52/1 CTN"]["godown"] == 1250.0 and r["52/1 CTN"]["erp_godown"] == 800.0 and r["52/1 CTN"]["diff"] == -450.0
+    # opening_floor (weft already on the looms at the opening) lifts BOTH pool and floor by the same amount, so the
+    # floor is no longer falsely low while the godown (pool - floor) is unchanged.
+    dataf = {**data, "weft_stock": {**data["weft_stock"], "opening_floor_kg": {"52/1 CTN": 150.0}}}
+    rf = {x["count"]: x for x in weft_stock.positions(con, config.Config(dataf, Path("."))) ["rows"]}
+    assert rf["52/1 CTN"]["pool"] == 1600.0 and rf["52/1 CTN"]["floor"] == 350.0 and rf["52/1 CTN"]["godown"] == 1250.0
     # 34/1 PC: nothing in the pool but 500 issued -> godown -500 -> alert
     assert r["34/1 PC"]["godown"] == -500.0 and r["34/1 PC"]["alert"] is True
     assert not weft_stock.enabled(config.Config({**config.DEFAULTS}, Path(".")))   # off until openings are set
