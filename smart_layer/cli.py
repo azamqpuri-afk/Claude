@@ -161,6 +161,13 @@ def _gate_app_match_tick(cfg):
             res = gate_match.match_entries(con, cfg)
             if res.get("linked") or res.get("waiting"):
                 print(f"Gate match: {res.get('linked', 0)} entry(ies) linked to the ERP, {res.get('waiting', 0)} waiting.")
+            try:                                             # Stage B2: build the half-month attendance pack on the 1st/16th
+                from . import gate_pack
+                pk = gate_pack.build_due(con, cfg)
+                if pk and pk.get("ok"):
+                    print(f"Attendance pack built: {pk['name']} ({pk.get('pages', 0)} photos, {len(pk.get('missing', []))} missing).")
+            except Exception as e:
+                print(f"Attendance pack skipped: {str(e)[:120]}")
     except Exception as e:
         print(f"Gate-app match skipped: {str(e)[:120]}")
 

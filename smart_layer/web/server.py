@@ -1384,6 +1384,23 @@ class App:
         finally:
             con.close()
 
+    def gate_app_att_pack(self, start="", end=""):
+        """Build the half-month attendance pack for a period (owner). Defaults to the half-month that just ended."""
+        from .. import gate_pack
+        from datetime import date as _date
+        con = self._loading_con()
+        try:
+            if start and end:
+                s, e = _date.fromisoformat(str(start)[:10]), _date.fromisoformat(str(end)[:10])
+                lbl = None
+            else:
+                s, e, lbl = gate_pack.pack_period(_date.today())
+            return gate_pack.build_pack(con, self.cfg, s, e, lbl)
+        except Exception as ex:
+            return {"ok": False, "error": str(ex)[:150]}
+        finally:
+            con.close()
+
     def gate_app_save(self, data, who, role):
         from .. import gate_app
         con = self._loading_con()
@@ -2600,7 +2617,8 @@ def handler(app):
             _LOAD_MAKER = ("/api/loading/save",)                              # save is open to the entry roles
             _GATEAPP_WRITE = ("/api/gate-app/save", "/api/gate-app/state", "/api/gate-app/photo",   # 0.25.6 item 20
                               "/api/gate-app/photo-remove", "/api/gate-app/read",
-                              "/api/gate-app/attendance", "/api/gate-app/attendance-photo")
+                              "/api/gate-app/attendance", "/api/gate-app/attendance-photo",
+                              "/api/gate-app/attendance-pack")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
@@ -2612,7 +2630,7 @@ def handler(app):
             if self.path in _GATEAPP_WRITE:                                   # 0.25.6 item 20: gate-screen writes
                 if role not in ("reports", "full"):
                     return self._send(403, {"error": "not allowed"})
-                if self.path == "/api/gate-app/state" and role != "full":
+                if self.path in ("/api/gate-app/state", "/api/gate-app/attendance-pack") and role != "full":
                     return self._send(403, {"error": "owner only"})
                 n = min(int(self.headers.get("Content-Length", 0)), 24000000)   # a photo can be large
                 body = json.loads(self.rfile.read(n) or b"{}")
@@ -2631,6 +2649,8 @@ def handler(app):
                 if self.path == "/api/gate-app/attendance-photo":        # Stage B: a register-page photo
                     return self._send(200, app.gate_app_att_upload(body.get("id"), body.get("data", ""),
                                                                    str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
+                if self.path == "/api/gate-app/attendance-pack":         # Stage B2: build the half-month pack (owner)
+                    return self._send(200, app.gate_app_att_pack(str(body.get("start", "")), str(body.get("end", ""))))
                 return self._send(200, app.gate_app_remove_photo(body.get("photo_id")))
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})

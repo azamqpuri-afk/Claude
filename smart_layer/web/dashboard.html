@@ -1013,6 +1013,12 @@
       <div class="hd"><h3>🕑 Attendance — recent</h3><span class="muted">pages photographed; ⚠ = missing</span></div>
       <div id="att-list" class="tscroll"></div>
     </div>
+    <div class="card ga-attmode" id="att-pack-card" style="display:none">
+      <div class="hd"><h3>📄 Half-month pack</h3><span class="muted">owner — one PDF of the register pages for payroll</span></div>
+      <p class="muted" style="margin:2px 0 8px">Built automatically on the 1st and the 16th. Build the just-ended period now:</p>
+      <button class="btn" id="att-pack-btn">📄 Build pack</button>
+      <span id="att-pack-msg" class="muted" style="margin-left:8px"></span>
+    </div>
   </section>
 
   <!-- EDITS (ERP edit history, item 31) -->
@@ -4387,6 +4393,17 @@ function gaSetMode(m){
 }
 function attInit(){
   if(!$("#att-date").value) $("#att-date").value=new Date().toISOString().slice(0,10);
+  if(GA.role==="full"){ var pc=$("#att-pack-card"); if(pc) pc.style.display=""; }
+  var pb=$("#att-pack-btn");
+  if(pb) pb.onclick=function(){
+    $("#att-pack-msg").textContent="Building…"; pb.disabled=true;
+    fetch("api/gate-app/attendance-pack",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      .then(function(r){return r.json();}).then(function(j){
+        pb.disabled=false;
+        if(j.ok) $("#att-pack-msg").innerHTML=j.drive_link?('Built ✓ — <a href="'+esc(j.drive_link)+'" target="_blank">'+esc(j.name)+'</a> ('+(j.pages||0)+' photos, '+(j.missing?j.missing.length:0)+' missing)'):'Built ✓ ('+(j.pages||0)+' photos)';
+        else $("#att-pack-msg").textContent=j.error||"Could not build (is the owner's Drive connected?).";
+      }).catch(function(){ pb.disabled=false; $("#att-pack-msg").textContent="Could not build."; });
+  };
   attLoad();
 }
 function attLoad(){

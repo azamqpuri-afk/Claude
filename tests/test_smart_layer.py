@@ -2096,6 +2096,52 @@ def test_v0256_attendance_photos():
     assert "Attendance photo missing" in gate_records.missing_line(con, cfg, _date(2026, 12, 23))
 
 
+def test_v0256_attendance_pack(monkeypatch):
+    # item 20 Stage B2: the half-month pack — period maths, a built PDF saved privately, the completeness list, and
+    # the once-per-period scheduled build.
+    from pathlib import Path
+    from datetime import date as _date
+    from smart_layer import gate_records, gate_pack
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+
+    assert gate_pack.pack_period(_date(2026, 12, 16)) == (_date(2026, 12, 1), _date(2026, 12, 15), "1-15")
+    assert gate_pack.pack_period(_date(2026, 1, 1)) == (_date(2025, 12, 16), _date(2025, 12, 31), "16-end")
+
+    class FakeDrive:
+        def __init__(self):
+            self.tree = {"root": []}; self.n = 0; self.uploaded = []; self.updated = []
+        def children(self, parent, folders_only=False):
+            return list(self.tree.get(parent, []))
+        def create_folder(self, parent, name):
+            self.n += 1; fid = "F%d" % self.n
+            self.tree.setdefault(parent, []).append({"id": fid, "name": name}); self.tree.setdefault(fid, [])
+            return fid
+        def upload(self, parent, name, data, mime="application/pdf"):
+            self.n += 1; fid = "G%d" % self.n
+            self.tree.setdefault(parent, []).append({"id": fid, "name": name}); self.uploaded.append((name, len(data)))
+            return fid
+        def update_media(self, fid, data, mime="application/pdf"):
+            self.updated.append((fid, len(data)))
+        def download(self, fid):
+            return b"not-a-real-image"                        # ImageReader fails -> page notes it, no crash
+    fd = FakeDrive()
+
+    # one date has General (photo) but not Day/Night -> the pack's completeness list should flag the gaps
+    a = gate_records.save_attendance(con, cfg, {"date": "2026-12-05", "page": "General"})
+    gate_records.upload_attendance_photo(con, cfg, a["id"], b"img", drive=fd)
+    res = gate_pack.build_pack(con, cfg, _date(2026, 12, 1), _date(2026, 12, 15), "1-15", drive=fd, save=True)
+    assert res["ok"] and res["name"] == "2026-12 1-15.pdf" and res["pages"] == 1
+    assert ("2026-12-05", "Day") in {(m["date"], m["page"]) for m in res["missing"]}
+    assert res["drive_link"] and fd.uploaded and fd.uploaded[-1][0] == "2026-12 1-15.pdf"   # PDF saved privately
+
+    # the scheduled build runs once per period (monkeypatch the heavy build to avoid real Drive)
+    monkeypatch.setattr(gate_pack, "build_pack", lambda *a, **k: {"ok": True, "name": "2026-12 1-15.pdf", "pages": 1, "missing": []})
+    assert gate_pack.build_due(con, cfg, _date(2026, 12, 16)) is not None   # first run on the 16th builds
+    assert gate_pack.build_due(con, cfg, _date(2026, 12, 16)) is None       # already built this period
+    assert gate_pack.build_due(con, cfg, _date(2026, 12, 10)) is None       # not a build day
+
+
 def test_v0256_gate_app_slip_read(monkeypatch):
     # 0.25.6 item 20: the Gemini slip-read engine is kept but OFF by default (the owner made in/out photos-only,
     # matched to the ERP by register #). This test switches it on to prove the dormant engine still works: a SLIP
