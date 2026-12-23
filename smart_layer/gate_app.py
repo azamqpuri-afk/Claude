@@ -204,6 +204,31 @@ def _drive(cfg):
         return None, f"Drive auth failed: {str(e)[:150]}"
 
 
+def _resolve_photos_root(drive, cfg):
+    """The id of the EXISTING 'Gate Pass Photos' folder in the owner's My Drive (the old app's folder), so old and new
+    photos stay together. If several folders share the name, pick the one with the most date subfolders; only create
+    one when none exists. A configured photos_root_id wins outright."""
+    rid = str(cfg["gate_app"].get("photos_root_id") or "").strip()
+    if rid:
+        return rid
+    name = cfg["gate_app"].get("photos_root", "Gate Pass Photos")
+    from .approvals.drive import _norm
+    cands = [f for f in drive.children("root", folders_only=True) if _norm(f.get("name")) == _norm(name)]
+    if not cands:
+        return drive.create_folder("root", name)
+    if len(cands) == 1:
+        return cands[0]["id"]
+    best = None                                              # several: the real one has the most date subfolders
+    for f in cands:
+        try:
+            n = len(drive.children(f["id"], folders_only=True))
+        except Exception:
+            n = 0
+        if best is None or n > best[0]:
+            best = (n, f["id"])
+    return best[1]
+
+
 def upload_photo(con, cfg, entry_kind, eid, role_name, data, mime="image/jpeg", ext="jpg", caption="", drive=None):
     """Upload one photo/video for an entry into the owner's Drive (private) and record it. The folder is
     'Gate Pass Photos/<dd-mm-yyyy>/<entry folder>'; the file is named by role + index. `drive` may be injected for a
@@ -219,8 +244,7 @@ def upload_photo(con, cfg, entry_kind, eid, role_name, data, mime="image/jpeg", 
             return {"ok": False, "error": reason}
     try:
         from .approvals.drive import ensure_child_folder
-        root_id = str(cfg["gate_app"].get("photos_root_id") or "").strip() or \
-            ensure_child_folder(drive, "root", cfg["gate_app"].get("photos_root", "Gate Pass Photos"))
+        root_id = _resolve_photos_root(drive, cfg)           # the EXISTING "Gate Pass Photos" folder, not a new one
         folder = ensure_child_folder(drive, ensure_child_folder(drive, root_id, _dmy_folder(entry["e_date"])),
                                      _entry_folder_name(entry))
         name = _photo_filename(entry["photos"], role_name, ext)

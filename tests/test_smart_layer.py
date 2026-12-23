@@ -1905,6 +1905,25 @@ def test_v0256_gate_app_entries():
     exist = [{"role": "vehicle"}, {"role": "slip"}, {"role": "vehicle"}]
     assert gate_app._photo_filename(exist, "vehicle", "jpg") == "vehicle-3.jpg" and gate_app._photo_filename(exist, "slip", "mp4") == "slip-2.mp4"
 
+    # the photos root resolves to the EXISTING "Gate Pass Photos" folder (most date subfolders wins), never a duplicate
+    class FakeDrive:
+        def __init__(self):
+            self.created = []
+            self.tree = {"root": [{"id": "A", "name": "Gate Pass Photos"}, {"id": "B", "name": "gate pass photos"}],
+                         "A": [{"id": "a1", "name": "01-12-2026"}], "B": [{"id": "b1", "name": "01-12-2026"}, {"id": "b2", "name": "02-12-2026"}]}
+
+        def children(self, parent, folders_only=False):
+            return list(self.tree.get(parent, []))
+
+        def create_folder(self, parent, name):
+            self.created.append((parent, name))
+            return "NEW"
+    fd = FakeDrive()
+    assert gate_app._resolve_photos_root(fd, cfg) == "B" and not fd.created   # B has more date subfolders; nothing created
+    empty = type(fd)()
+    empty.tree = {"root": []}
+    assert gate_app._resolve_photos_root(empty, cfg) == "NEW" and empty.created == [("root", "Gate Pass Photos")]
+
 
 def test_v0256_veriflog_sheets_disabled_message():
     # item 5 helper: a 403 SERVICE_DISABLED from the Sheets API becomes a clear, actionable message with the enable
