@@ -2884,7 +2884,7 @@ function loadGateRegisterCheck(){
       return '<tr>'+dirtag(c.direction)+'<td>'+esc(c.reg_no||"")+(c.gp_no?' · GP '+esc(c.gp_no):'')+'</td><td class="muted">'+dshort(c.entry_date||c.gp_date||"")+'</td>'+
         '<td>'+esc(c.party||"—")+(c.diffs.indexOf("party")>=0&&c.erp_party?' <span class="muted">vs '+esc(c.erp_party)+'</span>':'')+'</td>'+
         '<td>'+esc(c.vehicle||"—")+(c.diffs.indexOf("vehicle")>=0&&c.erp_vehicle?' <span class="muted">vs '+esc(c.erp_vehicle)+'</span>':'')+'</td>'+
-        '<td class="num">'+num(c.reg_meters||c.reg_qty||0)+(c.diffs.indexOf("qty")>=0?' <span class="muted">vs '+num(c.erp_meters||c.erp_qty||0)+'</span>':'')+'</td><td>'+fl+'</td></tr>';
+        '<td class="num">'+num(c.reg_meters||c.reg_qty||0)+' <span class="muted">vs '+num(c.erp_meters||c.erp_qty||0)+'</span></td><td>'+fl+'</td></tr>';
     });
     var roRows=sect("In the register, not in the ERP", ro, "mid", function(c){
       return '<tr>'+dirtag(c.direction)+'<td>'+esc(c.reg_no||"")+(c.gp_no?' · GP '+esc(c.gp_no):'')+(c.erp_no?' · ERP '+esc(c.erp_no):'')+'</td><td class="muted">'+dshort(c.entry_date||"")+'</td>'+

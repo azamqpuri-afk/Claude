@@ -103,6 +103,80 @@ def _party_sim(a, b, strip, aliases):
     return max(ja, sm)
 
 
+def _initials_match(short, full, strip, aliases):
+    """True when a short register name (2-5 letters) is the initials of the ERP name's significant words, e.g.
+    'HTB' = Haji Taj Babu."""
+    sa = re.sub(r"[^A-Z]", "", str(short or "").upper())
+    if not (2 <= len(sa) <= 5):
+        return False
+    toks = _party_tokens(full, strip, aliases)
+    return bool(toks) and "".join(t[0] for t in toks) == sa
+
+
+def _lev_le1(a, b):
+    """Levenshtein distance <= 1 (one substitution, insertion or deletion). For catching plate typos (BFR vs BFQ)."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        return sum(x != y for x, y in zip(a, b)) == 1
+    if la < lb:
+        a, b, la, lb = b, a, lb, la                      # a is the longer
+    i = j = 0
+    skipped = False
+    while i < la and j < lb:
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+        elif skipped:
+            return False
+        else:
+            skipped = True
+            i += 1
+    return True
+
+
+def _plate_tokens(s):
+    """Every plate-like token in a vehicle field (it may list several, comma/slash separated): a real plate (2-4
+    letters + 2-5 digits) or a bare digit group (2-5 digits, e.g. '8475'). Normalised UPPER, punctuation removed."""
+    out = []
+    for raw in re.split(r"[,/;]+|\s{2,}", str(s or "")):
+        n = re.sub(r"[^A-Z0-9]", "", raw.upper())
+        if _plate(raw) or re.fullmatch(r"\d{2,5}", n):
+            out.append(n)
+    if not out:                                          # single token without separators
+        n = re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+        if _plate(s) or re.fullmatch(r"\d{2,5}", n):
+            out.append(n)
+    return out
+
+
+def _pl_match(x, y):
+    if _lev_le1(x, y):
+        return True
+    dx, dy = _digits(x), _digits(y)                      # a digits-only field matches a plate's digit part
+    return bool(dx and dx == dy and (x == dx or y == dy))
+
+
+def _veh_match(a, b):
+    """True when two vehicle fields share a plate (typo-tolerant, order-insensitive, as sets)."""
+    ta, tb = _plate_tokens(a), _plate_tokens(b)
+    return bool(ta and tb and any(_pl_match(x, y) for x in ta for y in tb))
+
+
+def _veh_conflict(a, b):
+    """True when BOTH fields are plates yet share none - a genuine vehicle mismatch (not a typo, not a name)."""
+    ta, tb = _plate_tokens(a), _plate_tokens(b)
+    return bool(ta and tb and not any(_pl_match(x, y) for x in ta for y in tb))
+
+
+def _is_fabric(typ):
+    t = str(typ or "").lower()
+    return "fabric" in t or "ogp" in t or "igp" in t
+
+
 def _daydiff(a, b):
     try:
         return abs((date.fromisoformat(str(a)[:10]) - date.fromisoformat(str(b)[:10])).days)
@@ -249,16 +323,13 @@ def _erp_passes(con, cfg, lo, hi):
                 p["meters"] += (qty or 0)
     except Exception:
         return [], {}, {}
-    by_gp, by_ge, by_plate = {}, {}, {}
+    by_gp, by_ge = {}, {}
     for p in passes.values():
         if p["gp_no"]:
             by_gp.setdefault((_digits(p["gp_no"]), p["direction"]), []).append(p)
         if p["ge_no"]:
             by_ge.setdefault((_digits(p["ge_no"]), p["direction"]), []).append(p)
-        pl = _plate(p["vehicle"])
-        if pl:
-            by_plate.setdefault((pl, p["direction"]), []).append(p)
-    return list(passes.values()), by_gp, by_ge, by_plate
+    return list(passes.values()), by_gp, by_ge
 
 
 # ---- match + assemble -----------------------------------------------------------------------------
@@ -282,21 +353,37 @@ def assemble(con, cfg, sheets, as_of=None):
     gp_out_only = bool(g.get("gp_key_outward_only", True))
     strip = {str(w).upper() for w in (g.get("party_strip") or [])}
     aliases = {str(k).upper(): str(v).upper() for k, v in (g.get("party_aliases") or {}).items()}
+    generic = {_norm(x) for x in (g.get("generic_parties") or [])}   # ERP cash accounts that never party-mismatch
 
-    def psim(a, b):
-        return _party_sim(a, b, strip, aliases)
+    def pmatch(a, b):
+        # two party names refer to the same party: stripped similarity, an initials abbreviation, or a generic account
+        if _norm(b) in generic or _norm(a) in generic:
+            return True
+        if _party_sim(a, b, strip, aliases) >= fuzzy:
+            return True
+        return _initials_match(a, b, strip, aliases) or _initials_match(b, a, strip, aliases)
 
     def party_differs(a, b):
-        # a REAL party difference, not a spelling/abbreviation variant. When either name reduces to no significant
-        # token (e.g. "MS Traders"), we cannot judge, so it is NOT a mismatch (the entry was paired on a stronger key).
+        # a REAL party difference, not a spelling/abbreviation/initials/generic variant, nor a name that reduces to
+        # no significant token (e.g. "MS Traders") where we cannot judge (the entry was paired on a stronger key).
+        if _norm(a) in generic or _norm(b) in generic:
+            return False
+        if _initials_match(a, b, strip, aliases) or _initials_match(b, a, strip, aliases):
+            return False
         if not _party_tokens(a, strip, aliases) or not _party_tokens(b, strip, aliases):
             return False
-        return psim(a, b) < pm_below
+        return _party_sim(a, b, strip, aliases) < pm_below
 
     entries, newest = _entries(cfg, sheets)
     entries = [e for e in entries if e["date"] and lo <= e["date"] <= hi]
-    passes, by_gp, by_ge, by_plate = _erp_passes(con, cfg, lo, hi)
+    passes, by_gp, by_ge = _erp_passes(con, cfg, lo, hi)
     used = set()                                            # gatepass_ids already matched to a register entry
+
+    def within(p, ed, days):
+        if not ed or not p["gp_date"]:
+            return True
+        dd = _daydiff(p["gp_date"], ed)
+        return dd is None or dd <= days
 
     def pick(cands, ed):
         cands = [p for p in cands if p["gatepass_id"] not in used]
@@ -310,53 +397,46 @@ def assemble(con, cfg, sheets, as_of=None):
         return cands[0]
 
     def match(e):
+        """Return (pass, cross_direction). Keys, strongest first: ERP #, vehicle plate, Gate-Pass # (outward), party.
+        Same direction is tried first; a vehicle-or-party + date hit in the OTHER direction is paired as a direction
+        mismatch rather than left as two one-sided rows."""
         ed, dr = e["date"], e["direction"]
-
-        def within(p, days):
-            if not ed or not p["gp_date"]:
-                return True
-            dd = _daydiff(p["gp_date"], ed)
-            return dd is None or dd <= days
-
         if e["erp_no"]:                                     # key 1: the ERP # written on the entry
             dg = _digits(e["erp_no"])
             m = pick((by_gp.get((dg, dr)) or []) + (by_ge.get((dg, dr)) or []), ed)
             if m:
-                return m
-        pl = _plate(e["vehicle"])                           # key 2 (strongest): vehicle plate + direction + date
-        if pl:
-            m = pick([p for p in (by_plate.get((pl, dr)) or []) if within(p, veh_days)], ed)
-            if m:
-                return m
-        if e["gp_no"] and (dr == "out" or not gp_out_only):  # key 3: Gate-Pass # digits (the inward # is a supplier challan)
-            m = pick([p for p in (by_gp.get((_digits(e["gp_no"]), dr)) or []) if within(p, gp_days)], ed)
-            if m:
-                return m
-        # key 4: party (stripped similarity) + direction + date +-party_match_days, vehicle plate as the tie-break
-        cand = [p for p in passes if p["gatepass_id"] not in used and p["direction"] == dr
-                and psim(e["party"], p["party"]) >= fuzzy and within(p, pm_days)]
-        if len(cand) > 1 and pl:
-            veh = [p for p in cand if _plate(p["vehicle"]) == pl]
-            cand = veh or cand
-        return pick(cand, ed)
+                return m, False
+        for cross in (False, True):                         # same direction first, then allow a direction mismatch
+            dirok = (lambda p: p["direction"] != dr) if cross else (lambda p: p["direction"] == dr)
+            veh = pick([p for p in passes if dirok(p) and within(p, ed, veh_days) and _veh_match(e["vehicle"], p["vehicle"])], ed)
+            if veh:
+                return veh, cross
+            if e["gp_no"] and not cross and (dr == "out" or not gp_out_only):   # key 3: Gate-Pass # digits (outward)
+                m = pick([p for p in (by_gp.get((_digits(e["gp_no"]), dr)) or []) if within(p, ed, gp_days)], ed)
+                if m:
+                    return m, False
+            par = pick([p for p in passes if dirok(p) and within(p, ed, pm_days) and pmatch(e["party"], p["party"])], ed)
+            if par:
+                return par, cross
+        return None, False
 
     register_only, mismatches, ok = [], [], 0
     for e in entries:
-        m = match(e)
+        m, cross = match(e)
         if m is None:
             register_only.append(_row("register_only", e, None, []))
             continue
         used.add(m["gatepass_id"])
         diffs = []
+        if cross:
+            diffs.append("direction")
         if e["party"] and m["party"] and party_differs(e["party"], m["party"]):
             diffs.append("party")
-        epl, mpl = _plate(e["vehicle"]), _plate(m["vehicle"])    # vehicle mismatch only when BOTH look like plates
-        if epl and mpl and epl != mpl:
+        if _veh_conflict(e["vehicle"], m["vehicle"]):       # both are plates yet share none (typos tolerated)
             diffs.append("vehicle")
-        base = m["meters"] or m["qty"]
-        reg_amt = e["meters"] or e["qty"]
-        if base and reg_amt and abs(reg_amt - base) > base * tol / 100.0:
-            diffs.append("qty")
+        if _is_fabric(m["type"]) and e["meters"] and m["meters"] \
+                and abs(e["meters"] - m["meters"]) > m["meters"] * tol / 100.0:   # fabric metres only; other qtys differ in unit
+            diffs.append("meters")
         if diffs:
             mismatches.append(_row("mismatch", e, m, diffs))
         else:

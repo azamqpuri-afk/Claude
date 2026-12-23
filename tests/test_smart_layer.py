@@ -1462,7 +1462,7 @@ def test_v0256_gate_register_vs_erp():
     con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, "
                     "vehicle, item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
         ("1", "500", "", "2026-12-20", "Inward",  "Yarn GRN",       "ACME TEXTILES", "ABC-123", "yarn",   150, "m"),
-        ("3", "501", "", "2026-12-20", "Inward",  "Yarn GRN",       "DELTA SPINNING","XYZ-9",   "yarn",   130, "m"),
+        ("3", "501", "", "2026-12-20", "Inward",  "Fabric IGP",     "DELTA SPINNING","XYZ-9",   "fabric", 130, "m"),
         ("2", "900", "", "2026-12-20", "Outward", "Fabric dispatch","GAMMA EXPORTS", "LMN-1",   "fabric", 300, "m"),
         ("4", "901", "", "2026-12-24", "Outward", "Fabric dispatch","ZETA TRADERS",  "PQR-2",   "fabric", 100, "m")])
     con.commit()
@@ -1480,7 +1480,7 @@ def test_v0256_gate_register_vs_erp():
     assert d["ok"] == 1                                               # R1 (150 m) matches pass 500 exactly
     assert [c["reg_no"] for c in d["register_only"]] == ["R2"]        # R2 has no ERP pass
     assert [c["gatepass_id"] for c in d["erp_only"]] == ["2"]         # pass 900 has no register entry (24/12 pass is later)
-    assert len(d["mismatches"]) == 1 and d["mismatches"][0]["reg_no"] == "R3" and "qty" in d["mismatches"][0]["diffs"]
+    assert len(d["mismatches"]) == 1 and d["mismatches"][0]["reg_no"] == "R3" and "meters" in d["mismatches"][0]["diffs"]
     assert d["banner"] is None                                        # register is current (newest 20/12, as-of 22/12)
     # persist + read back + the morning count line
     res = gate_register.refresh(con, cfg, as_of="2026-12-22", sheets=sheets)
@@ -1524,6 +1524,53 @@ def test_v0256_gate_register_matching():
     # the inward supplier challan (811) must NOT have matched ERP gp_no 14; the plate did the work
     for c in (d["register_only"] + d["mismatches"]):
         assert c["reg_no"] not in ("5228",)
+
+
+def test_v0256_gate_register_tuning():
+    # 0.25.6 item 12 tuning: plate typos (edit-distance <=1) and multi-plate fields are the same vehicle; qty is
+    # compared only for FABRIC metres (other units differ); generic cash accounts and initials never party-mismatch;
+    # a plate+party+date hit in the other direction is ONE "direction differs" row, not two one-sided rows.
+    from pathlib import Path
+    from smart_layer import gate_register
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, "
+                    "vehicle, item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+        ("20", "1", "", "2026-11-05", "Inward",  "GRN",            "ALLIED TRADERS",   "BFR-5326",          "x", 208, "bag"),  # typo vs BFQ
+        ("21", "2", "", "2026-11-05", "Inward",  "GRN",            "HAJI TAJ BABU",    "8475",              "x", 10,  "bag"),  # initials HTB; digits-only veh
+        ("22", "3", "", "2026-11-05", "Outward", "Fabric dispatch","HAROON FABRICS",   "FDL-5806/FDR-1822", "x", 5015,"m"),   # fabric metres
+        ("23", "4", "", "2026-11-06", "Inward",  "Yarn GRN",       "PURCHASE ON CASH", "ZZZ-1",             "x", 9,   "bag")]) # generic account
+    con.commit()
+    sheets = {"Inward Log": [
+        _gr_row(date="2026-11-05", register_no="A1", party="Allied Traders", vehicle="BFQ-5326", qty=1),          # plate typo + qty unit differs
+        _gr_row(date="2026-11-05", register_no="A2", party="HTB", vehicle="8475.0", qty=1),                       # initials + digits-only plate
+        _gr_row(date="2026-11-06", register_no="A4", party="Cash Customer", vehicle="ZZZ-1", qty=1)],             # generic ERP party
+        "Outward Log": [
+        _gr_row(date="2026-11-05", register_no="A3", party="Haroon", vehicle="FDR-1822, FDL-5806", meters=5771)]} # multi-plate set, fabric metres differ
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x",
+                                                 "generic_parties": ["PURCHASE ON CASH"]}}
+    cfg = config.Config(data, Path("."))
+    d = gate_register.assemble(con, cfg, sheets, as_of="2026-11-07")
+    assert not d["register_only"] and not d["erp_only"]              # every entry pairs to its ERP pass
+    by = {c["reg_no"]: c for c in d["mismatches"]}
+    ok_ids = {"A1", "A2", "A4"}
+    assert not (ok_ids & set(by))                                    # typo plate, initials, generic account -> NOT mismatches
+    assert "A3" in by and by["A3"]["diffs"] == ["meters"]            # only the genuine fabric-metre gap (5771 vs 5015) flags
+    assert d["ok"] == 3
+
+
+def test_v0256_gate_register_direction_differs():
+    # a plate+party+date match in the OTHER direction is paired as one "direction differs" row, not two one-sided rows.
+    from pathlib import Path
+    from smart_layer import gate_register
+    con = store.open_store(":memory:")
+    con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, vehicle, "
+                "item, qty, uom) VALUES ('30','8','','2026-11-13','Outward','Fabric dispatch','HAROON','FDL-5806/FDR-1822','x',100,'m')")
+    con.commit()
+    sheets = {"Inward Log": [_gr_row(date="2026-11-13", register_no="3086", party="Haroon", vehicle="FDL-5806,FDR-1822", meters=100)]}
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x"}}
+    d = gate_register.assemble(con, config.Config(data, Path(".")), sheets, as_of="2026-11-14")
+    assert not d["register_only"] and not d["erp_only"]
+    assert len(d["mismatches"]) == 1 and "direction" in d["mismatches"][0]["diffs"]
 
 
 def test_v0256_veriflog_sheets_disabled_message():

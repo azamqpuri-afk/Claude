@@ -139,6 +139,8 @@ DEFAULTS = {
                         "COMPANY", "AND", "SONS", "BROTHERS", "INDUSTRIES", "INDUSTRY", "PVT", "PRIVATE", "LTD",
                         "LIMITED", "CHEMICAL", "CHEMICALS", "DYES", "MILLS", "ENTERPRISES", "CORPORATION", "FSD"],
         "party_aliases": {},                       # transliteration pairs (UPPER), e.g. { "DHAKA" = "DACCA" }
+        "generic_parties": [],                      # ERP cash/generic accounts that never party-mismatch, e.g.
+                                                    # [ "PURCHASE ON CASH", "TOTAL PARCO CREDIT CARD" ]
         "qty_tol_pct": 2.0,                        # a matched pair's qty / meters is "off" beyond this %
         "stale_days": 3,                           # register not updated for this many days -> show ONE banner, stop flagging
         "erp_types": [],                           # ERP gate-pass type substrings that physically cross the gate; empty = all
