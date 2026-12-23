@@ -20,9 +20,11 @@ ATT_KIND = "attendance"
 # row per date; guest is a log (one row per visit). Fields live in body_json so a mill can shape meter/solar via config.
 YARN_FIELDS = ("fresh_bags", "fresh_cones", "rewind_bags", "rewind_cones")
 GUEST_FIELDS = ("name", "guest_of", "car_no", "time_in", "time_out")
-TYPED_KINDS = ("yarn_stock", "meter_solar", "guest")
-CARRY = {"yarn_stock": True, "meter_solar": True, "guest": False}         # which kinds pre-fill from the last entry
-KEYED = {"yarn_stock": "yarn_type", "meter_solar": None, "guest": None}   # the per-date uniqueness key (None = a log)
+TYPED_KINDS = ("yarn_stock", "meter_solar", "guest", "beam_stock")
+CARRY = {"yarn_stock": True, "meter_solar": True, "guest": False, "beam_stock": True}   # kinds that pre-fill from last
+# the per-(date) uniqueness key (None = a log of many rows per day); meter/solar allows two readings a day, keyed by
+# the reading time; beam stock is one row per quality.
+KEYED = {"yarn_stock": "yarn_type", "meter_solar": "reading_time", "guest": None, "beam_stock": "quality"}
 
 
 def _now():
@@ -99,11 +101,8 @@ def save_typed(con, cfg, kind, data, who="", role="reports"):
         if not row:
             return {"ok": False, "error": "record not found"}
         rid = row[0]
-    elif KEYED.get(kind) is not None:                            # yarn_stock: one per (date, yarn type)
+    elif KEYED.get(kind) is not None:                            # one per (date, key): yarn type / reading time / quality
         row = con.execute("SELECT id FROM gate_records WHERE kind=? AND r_date=? AND ref=?", (kind, d, ref)).fetchone()
-        rid = row[0] if row else None
-    elif kind == "meter_solar":                                  # one per date
-        row = con.execute("SELECT id FROM gate_records WHERE kind=? AND r_date=?", (kind, d)).fetchone()
         rid = row[0] if row else None
     with con:
         if rid:
@@ -192,6 +191,100 @@ def upload_record_photo(con, cfg, kind, rid, data, mime="image/jpeg", ext="jpg",
     link = f"https://drive.google.com/file/d/{fid}/view"
     res = gate_app.add_photo(con, cfg, kind, rid, "photo", drive_id=fid, drive_link=link, filename=name, caption=caption)
     return {**res, "drive_link": link, "filename": name}
+
+
+def _num(v):
+    try:
+        return float(str(v).replace(",", "").strip() or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _cones_per_bag(cfg, yarn_type, label):
+    """Cones per bag for a yarn type, from [weft_check].cones_per_bag — tried by the mapped weft label, the raw yarn
+    type, and the leading number of each (the config keys look like '52' / '54' / '34'). None when not configured."""
+    import re
+    cpb = (cfg["weft_check"].get("cones_per_bag") or {}) if "weft_check" in getattr(cfg, "data", {}) else {}
+    if not cpb:
+        return None
+    keys = []
+    for s in (label, yarn_type):
+        s = str(s or "")
+        if s:
+            keys.append(s)
+            m = re.match(r"\s*(\d+)", s)
+            if m:
+                keys.append(m.group(1))
+    for k in keys:
+        for ck, cv in cpb.items():
+            if str(ck).strip().lower() == k.strip().lower():
+                return float(cv or 0) or None
+    return None
+
+
+def physical_yarn_vs_live(con, cfg, day=None):
+    """Compare the physically-counted yarn stock (bags + cones -> kg) for `day` with item-11's weft LIVE godown per
+    count, and flag a gap beyond BOTH the weft-stock thresholds (alert_pct and alert_kg). Bags/cones convert with
+    [weft_check].bag_kg and cones_per_bag; the typed Yarn Type maps to a weft count label via [gate_app].yarn_type_alias.
+    Returns a list of rows (mapped and unmapped). Read-only."""
+    day = str(day or date.today())[:10]
+    wc = cfg["weft_check"] if "weft_check" in getattr(cfg, "data", {}) else {}
+    bag_kg = float(wc.get("bag_kg", 45.36) or 45.36)
+    ws = cfg["weft_stock"] if "weft_stock" in getattr(cfg, "data", {}) else {}
+    alert_pct = float(ws.get("alert_pct", 2.0) or 2.0)
+    alert_kg = float(ws.get("alert_kg", 50.0) or 50.0)
+    alias = {str(k).strip().lower(): str(v) for k, v in (cfg["gate_app"].get("yarn_type_alias") or {}).items()}
+    live = {}
+    try:
+        from .textile import weft_stock
+        for r in weft_stock.positions(con, cfg, as_of=date.fromisoformat(day))["rows"]:
+            live[str(r["count"]).strip().lower()] = r["godown"]
+    except Exception:
+        live = {}
+    out = []
+    for e in list_typed(con, cfg, "yarn_stock", day=day):
+        yt = e["ref"]
+        f = e["fields"]
+        bags = _num(f.get("fresh_bags")) + _num(f.get("rewind_bags"))
+        cones = _num(f.get("fresh_cones")) + _num(f.get("rewind_cones"))
+        label = alias.get(yt.strip().lower(), yt)
+        cpb = _cones_per_bag(cfg, yt, label)
+        note = ""
+        phys_kg = bags * bag_kg
+        if cones:
+            if cpb:
+                phys_kg += cones * bag_kg / cpb
+            else:
+                note = "cones not converted (no cones-per-bag)"
+        live_kg = live.get(str(label).strip().lower())
+        row = {"yarn_type": yt, "label": label, "bags": bags, "cones": cones, "physical_kg": round(phys_kg, 1),
+               "live_kg": None if live_kg is None else round(live_kg, 1), "note": note}
+        if live_kg is None:
+            row["note"] = (note + "; " if note else "") + "not matched to a weft count"
+            row["diff"] = None
+            row["alert"] = False
+        else:
+            diff = phys_kg - live_kg
+            row["diff"] = round(diff, 1)
+            row["alert"] = abs(diff) > alert_pct / 100.0 * abs(live_kg) and abs(diff) > alert_kg
+        out.append(row)
+    return out
+
+
+def yarn_gap_line(con, cfg, day=None):
+    """A morning line when a physical yarn count is off the live stock beyond the thresholds."""
+    if not gate_app.enabled(cfg):
+        return ""
+    try:
+        rows = physical_yarn_vs_live(con, cfg, day or (date.today() - timedelta(days=1)).isoformat())
+    except Exception:
+        return ""
+    bad = [r for r in rows if r.get("alert")]
+    if not bad:
+        return ""
+    from .dates import dmy
+    bits = ", ".join(f"{r['yarn_type']} {r['diff']:+,.0f} kg" for r in bad[:6])
+    return f"🧵 Physical yarn vs live off: {bits}"
 
 
 def _attendance_root(drive, cfg):

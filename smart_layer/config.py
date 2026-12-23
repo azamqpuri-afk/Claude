@@ -337,7 +337,11 @@ DEFAULTS = {
         "attendance_photos_root": "Attendance Photos",     # Drive folder the register-page photos are saved into (private)
         "attendance_pack_root": "Attendance Registers",    # Drive folder the half-month packs are saved into (private)
         "attendance_missing_hours": 36,                    # flag a date/page with no photo this many hours after the day
-        "meter_solar_fields": ["WAPDA meter", "Solar meter", "Generator meter"],   # Stage C: the daily reading fields (mill-set)
+        # Stage C: meter/solar daily readings (two a day, keyed by reading time). Fields and times are mill-set.
+        "meter_solar_fields": ["Off Peak 1", "Off Peak 2", "Peak", "WAPDA Out", "Solar 1", "Solar 2", "Solar 3",
+                               "Solar 4", "Diesel Stock"],
+        "meter_solar_times": ["Morning", "Evening"],       # reading-time options (key = date + reading time)
+        "yarn_type_alias": {},                             # typed Yarn Type -> weft-stock count label (for the >2% gap)
         # the following duty-rule settings are kept but OFF in this bundle (the owner dropped time-read / late-overtime)
         "attendance_groups": {},          # designation -> group (general / production); mill-specific, else defaults
         "duty_hours_12": ["SG", "SECURITY GUARD", "GUARD", "CHOWKIDAR"],    # designations on the 12h-with-2h-rest rule

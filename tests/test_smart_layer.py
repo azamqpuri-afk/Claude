@@ -2116,9 +2116,7 @@ def test_v0256_typed_records():
     assert cf["fresh_bags"] == "11" and cf["rewind_bags"] == "2"
     assert gr.yarn_types_seen(con, cfg) == ["30/1 CVC"]
 
-    # meter/solar: one per date; guests: a log (many per day)
-    m1 = gr.save_typed(con, cfg, "meter_solar", {"date": "2026-12-20", "fields": {"WAPDA meter": "12345"}})
-    assert gr.save_typed(con, cfg, "meter_solar", {"date": "2026-12-20", "fields": {"WAPDA meter": "12360"}})["id"] == m1["id"]
+    # guests: a log (many per day)
     g1 = gr.save_typed(con, cfg, "guest", {"date": "2026-12-20", "fields": {"name": "Mr A", "car_no": "LES 1"}})
     g2 = gr.save_typed(con, cfg, "guest", {"date": "2026-12-20", "fields": {"name": "Mr B"}})
     assert g1["id"] != g2["id"] and len(gr.list_typed(con, cfg, "guest", day="2026-12-20")) == 2
@@ -2133,6 +2131,45 @@ def test_v0256_typed_records():
         def upload(self, p, name, data, mime="image/jpeg"): self.n += 1; return "G%d" % self.n
     up = gr.upload_record_photo(con, cfg, "yarn_stock", a["id"], b"img", drive=FakeDrive())
     assert up["ok"] and gr.list_typed(con, cfg, "yarn_stock", day="2026-12-20")[0]["photo_count"] == 1
+
+    # meter/solar keyed by reading time (two a day); beam stock keyed + carried per quality
+    ms1 = gr.save_typed(con, cfg, "meter_solar", {"date": "2026-12-20", "reading_time": "Morning", "fields": {"Peak": "100"}})
+    ms2 = gr.save_typed(con, cfg, "meter_solar", {"date": "2026-12-20", "reading_time": "Evening", "fields": {"Peak": "150"}})
+    assert ms1["id"] != ms2["id"]                            # two readings on the same day
+    assert gr.save_typed(con, cfg, "meter_solar", {"date": "2026-12-20", "reading_time": "Morning", "fields": {"Peak": "110"}})["id"] == ms1["id"]
+    b1 = gr.save_typed(con, cfg, "beam_stock", {"date": "2026-12-20", "quality": "90x82", "fields": {"beam_numbers": "101,102,103"}})
+    assert b1["ok"] and gr.carry_forward(con, cfg, "beam_stock", ref="90x82")["beam_numbers"] == "101,102,103"
+
+
+def test_v0256_yarn_physical_vs_live(monkeypatch):
+    # item 20 Stage C edge: physical yarn count (bags + cones) -> kg and compared to item-11 weft live godown; a gap
+    # beyond BOTH 2% and 50 kg is flagged. Conversion reuses [weft_check].bag_kg + cones_per_bag.
+    from pathlib import Path
+    from smart_layer import gate_records as gr
+    from smart_layer.textile import weft_stock
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    cfg.data["weft_check"]["bag_kg"] = 45.36
+    cfg.data["weft_check"]["cones_per_bag"] = {"52": 40}
+    cfg.data["gate_app"]["yarn_type_alias"] = {"52 Ctn": "52 Ctn"}
+    # stub item-11 live stock: one weft count "52 Ctn" with a godown of 500 kg
+    monkeypatch.setattr(weft_stock, "positions", lambda con, cfg, as_of=None: {"rows": [{"count": "52 Ctn", "godown": 500.0}]})
+
+    # 10 fresh bags + 40 fresh cones = 10*45.36 + 40*(45.36/40) = 453.6 + 45.36 = 498.96 kg -> within 2%/50 of 500
+    gr.save_typed(con, cfg, "yarn_stock", {"date": "2026-12-20", "yarn_type": "52 Ctn",
+                   "fields": {"fresh_bags": "10", "fresh_cones": "40"}})
+    rows = gr.physical_yarn_vs_live(con, cfg, "2026-12-20")
+    assert len(rows) == 1 and abs(rows[0]["physical_kg"] - 498.96) < 0.1 and rows[0]["live_kg"] == 500.0
+    assert not rows[0]["alert"]                              # ~1 kg gap -> fine
+
+    # a big short count -> flagged (beyond both thresholds)
+    gr.save_typed(con, cfg, "yarn_stock", {"date": "2026-12-20", "yarn_type": "52 Ctn", "fields": {"fresh_bags": "1"}})
+    rows = gr.physical_yarn_vs_live(con, cfg, "2026-12-20")
+    assert rows[0]["alert"] and "off" not in (rows[0]["note"] or "")   # ~455 kg short of 500
+    # an unmapped yarn type is shown but not compared
+    gr.save_typed(con, cfg, "yarn_stock", {"date": "2026-12-20", "yarn_type": "99 Unknown", "fields": {"fresh_bags": "5"}})
+    unm = [r for r in gr.physical_yarn_vs_live(con, cfg, "2026-12-20") if r["yarn_type"] == "99 Unknown"][0]
+    assert unm["live_kg"] is None and "not matched" in unm["note"] and not unm["alert"]
 
 
 def test_v0256_attendance_pack(monkeypatch):

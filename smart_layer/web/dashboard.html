@@ -946,6 +946,7 @@
       <button class="btn ghost ga-modebtn" data-m="yarn_stock">🧵 Yarn stock</button>
       <button class="btn ghost ga-modebtn" data-m="meter_solar">⚡ Meter / Solar</button>
       <button class="btn ghost ga-modebtn" data-m="guest">👥 Guests</button>
+      <button class="btn ghost ga-modebtn" data-m="beam_stock">🪵 Beam stock</button>
     </div>
     <div class="card ga-gpmode" style="margin-bottom:14px">
       <div class="hd">
@@ -4410,7 +4411,7 @@ async function initGateApp(){
   gaLoadList();
 }
 var ATT={date:"", page:"", id:null};
-var TYPED_KINDS=["yarn_stock","meter_solar","guest"];
+var TYPED_KINDS=["yarn_stock","meter_solar","guest","beam_stock"];
 function gaSetMode(m){
   document.querySelectorAll(".ga-modebtn").forEach(function(b){ b.classList.toggle("primary", b.dataset.m===m); b.classList.toggle("ghost", b.dataset.m!==m); });
   document.querySelectorAll(".ga-gpmode").forEach(function(el){ el.style.display = m==="gate"?"":"none"; });
@@ -4424,9 +4425,11 @@ var TY={kind:null, id:null, fields:[], meta:{}};
 var TY_SPEC={
   yarn_stock:{title:"🧵 Physical yarn / weft stock", sub:"count the bags & cones — carries forward from the last entry",
     key:{k:"yarn_type", l:"Yarn type"}, fields:[{k:"fresh_bags",l:"Fresh bags"},{k:"fresh_cones",l:"Fresh cones"},{k:"rewind_bags",l:"Rewind bags"},{k:"rewind_cones",l:"Rewind cones"}], num:true, log:false},
-  meter_solar:{title:"⚡ Meter / Solar reading", sub:"daily readings", key:null, fields:[], num:true, log:false},
+  meter_solar:{title:"⚡ Meter / Solar reading", sub:"two readings a day (morning / evening)", key:{k:"reading_time", l:"Reading time"}, fields:[], num:true, log:false},
   guest:{title:"👥 Guest log", sub:"visitors in and out", key:null,
-    fields:[{k:"name",l:"Name"},{k:"guest_of",l:"Guest of"},{k:"car_no",l:"Car no"},{k:"time_in",l:"Time in"},{k:"time_out",l:"Time out"}], num:false, log:true}};
+    fields:[{k:"name",l:"Name"},{k:"guest_of",l:"Guest of"},{k:"car_no",l:"Car no"},{k:"time_in",l:"Time in"},{k:"time_out",l:"Time out"}], num:false, log:true},
+  beam_stock:{title:"🪵 Beam stock", sub:"beams held per quality — carries forward", key:{k:"quality", l:"Quality"},
+    fields:[{k:"beam_numbers",l:"Beam numbers (comma list)"}], num:false, log:false}};
 function tyInit(kind){
   TY.kind=kind; TY.id=null; TY.meta={};
   var sp=TY_SPEC[kind];
@@ -4443,7 +4446,8 @@ function tyField(f, val){
 function tyForm(){
   var sp=TY_SPEC[TY.kind], h='<label class="fld"><span>Date</span> <input type="date" id="tyf-date"></label>';
   if(sp.key){
-    var opts=(TY.meta.yarn_types||[]).map(function(x){return '<option value="'+esc(x)+'">';}).join("");
+    var src=(TY.meta.yarn_types||TY.meta.times||[]);
+    var opts=src.map(function(x){return '<option value="'+esc(x)+'">';}).join("");
     h+='<label class="fld"><span>'+esc(sp.key.l)+'</span> <input id="tyf-key" list="ty-keylist" style="min-width:150px"><datalist id="ty-keylist">'+opts+'</datalist></label>';
   }
   h+=sp.fields.map(function(f){ return tyField(f, ""); }).join("");
@@ -4501,9 +4505,17 @@ async function tyOnFile(ev){
 }
 function tyRenderList(recs){
   var sp=TY_SPEC[TY.kind];
-  if(!recs.length){ $("#ty-list").innerHTML='<p class="muted" style="padding:6px">No entries yet.</p>'; return; }
+  var cmp="";
+  if(TY.kind==="yarn_stock" && TY.meta.compare && TY.meta.compare.length){
+    cmp='<div style="margin-bottom:8px"><div class="muted" style="font-size:12px;margin-bottom:4px">Physical vs live weft stock (item 11):</div><table class="edtbl"><thead><tr><th>Yarn</th><th>Physical kg</th><th>Live kg</th><th>Gap</th></tr></thead><tbody>'+
+      TY.meta.compare.map(function(c){
+        var g=(c.diff==null)?esc(c.note||"—"):(c.diff.toLocaleString()+" kg"+(c.alert?' <span class="tag low" style="font-size:10px">⚠ off</span>':''));
+        return '<tr><td>'+esc(c.yarn_type)+'</td><td class="num">'+(c.physical_kg!=null?c.physical_kg.toLocaleString():"")+'</td><td class="num">'+(c.live_kg!=null?c.live_kg.toLocaleString():"—")+'</td><td>'+g+'</td></tr>';
+      }).join("")+'</tbody></table></div>';
+  }
+  if(!recs.length){ $("#ty-list").innerHTML=cmp+'<p class="muted" style="padding:6px">No entries yet.</p>'; return; }
   var cols=['<th>Date</th>'].concat(sp.key?['<th>'+esc(sp.key.l)+'</th>']:[]).concat(sp.fields.map(function(f){return '<th>'+esc(f.l)+'</th>';})).concat(['<th>📷</th>']);
-  $("#ty-list").innerHTML='<table class="edtbl"><thead><tr>'+cols.join("")+'</tr></thead><tbody>'+
+  $("#ty-list").innerHTML=cmp+'<table class="edtbl"><thead><tr>'+cols.join("")+'</tr></thead><tbody>'+
     recs.map(function(e){
       var tds='<td class="muted">'+dshort(e.date)+'</td>';
       if(sp.key) tds+='<td>'+esc(e.ref||"")+'</td>';

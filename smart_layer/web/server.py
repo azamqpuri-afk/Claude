@@ -1391,8 +1391,13 @@ class App:
             out = {"records": gate_records.list_typed(con, self.cfg, kind, day, start, end)}
             if kind == "meter_solar":
                 out["fields"] = gate_records.meter_fields(self.cfg)
+                out["times"] = list(self.cfg["gate_app"].get("meter_solar_times") or ["Morning", "Evening"])
             if kind == "yarn_stock":
                 out["yarn_types"] = gate_records.yarn_types_seen(con, self.cfg)
+                try:
+                    out["compare"] = gate_records.physical_yarn_vs_live(con, self.cfg, day)
+                except Exception:
+                    out["compare"] = []
             return out
         finally:
             con.close()
