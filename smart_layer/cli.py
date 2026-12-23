@@ -139,8 +139,30 @@ def cmd_sync(cfg, args):
         _gate_tick(cfg)
         _gate_register_tick(cfg)
         _gate_app_read_tick(cfg)
+        _gate_app_match_tick(cfg)
     _search_reindex(cfg)
     return rc
+
+
+def _gate_app_match_tick(cfg):
+    """item 20 (stage A): re-link in/out gate entries to the ERP gate passes by register # + date. Own lock; silent
+    no-op when off or there are no entries; never breaks the sync."""
+    try:
+        from . import gate_app, gate_match
+        if not gate_app.enabled(cfg):
+            return
+        data_dir = cfg.path(cfg["store"]["path"]).parent
+        with store.sync_lock(data_dir, name="gate_app.lock") as got:
+            if not got:
+                return
+            con = _store(cfg)
+            if not con.execute("SELECT 1 FROM gate_entries WHERE kind IN ('inward','outward') LIMIT 1").fetchone():
+                return
+            res = gate_match.match_entries(con, cfg)
+            if res.get("linked") or res.get("waiting"):
+                print(f"Gate match: {res.get('linked', 0)} entry(ies) linked to the ERP, {res.get('waiting', 0)} waiting.")
+    except Exception as e:
+        print(f"Gate-app match skipped: {str(e)[:120]}")
 
 
 def _gate_app_read_tick(cfg):

@@ -985,6 +985,10 @@
       <div class="hd"><h3 class="ga-l" data-k="recent">Recent entries</h3></div>
       <div id="ga-list" class="tscroll"></div>
     </div>
+    <div class="card" id="ga-gaps-card" style="display:none">
+      <div class="hd"><h3>🚪 Gate ↔ ERP gaps</h3><span class="muted">owner view — photos vs the ERP gate passes</span></div>
+      <div id="ga-gaps"></div>
+    </div>
   </section>
 
   <!-- EDITS (ERP edit history, item 31) -->
@@ -4258,15 +4262,31 @@ async function gaLoadList(){
   GA.role=j.role||GA.role; GA.me=j.me||"";
   var es=j.entries||[];
   if(!es.length){ $("#ga-list").innerHTML='<p class="muted" style="padding:6px">No entries yet.</p>'; return; }
-  $("#ga-list").innerHTML='<table class="edtbl"><thead><tr><th>Date</th><th>Reg #</th><th>GP</th><th>Party</th><th>Vehicle</th><th>📷</th><th>State</th><th></th></tr></thead><tbody>'+
+  $("#ga-list").innerHTML='<table class="edtbl"><thead><tr><th>Date</th><th>Reg #</th><th>📷</th><th>ERP match</th><th>State</th><th></th></tr></thead><tbody>'+
     es.map(function(e){
       var st={draft:'<span class="tag mid">draft</span>',saved:'<span class="tag ok">saved</span>',locked:'<span class="tag low">locked</span>',cancelled:'<span class="tag" style="opacity:.6">cancelled</span>'}[e.state]||e.state;
       var pc=Object.keys(e.photo_counts||{}).reduce(function(a,k){return a+e.photo_counts[k];},0);
       var own=(e.made_by===GA.me)||GA.role==="full";
-      return '<tr><td class="muted">'+dshort(e.e_date)+'</td><td>'+esc(e.register_no||"")+'</td><td>'+esc(e.gp_no||"")+'</td><td>'+esc(e.party||"")+'</td><td>'+esc(e.vehicle||"")+'</td><td class="num">'+(pc||"")+'</td><td>'+st+'</td>'+
+      var erp=e.erp||{}; var emark=erp.state==="linked"?'<span class="tag ok" style="font-size:11px">'+esc(erp.text||"")+'</span>'
+        :'<span class="tag mid" style="font-size:11px">⏳ waiting for ERP</span>';
+      return '<tr><td class="muted">'+dshort(e.e_date)+'</td><td>'+esc(e.register_no||"")+'</td><td class="num">'+(pc||"")+'</td><td>'+emark+'</td><td>'+st+'</td>'+
         '<td>'+(own&&e.state!=="cancelled"&&e.state!=="locked"?'<a href="#" onclick="gaEdit('+e.id+');return false">edit</a>':'')+
         (GA.role==="full"&&e.state!=="cancelled"?' · <a href="#" onclick="gaLock('+e.id+');return false">lock</a> · <a href="#" onclick="gaCancel('+e.id+');return false">cancel</a>':'')+'</td></tr>';
     }).join("")+'</tbody></table>';
+  if(GA.role==="full") gaLoadGaps();
+}
+async function gaLoadGaps(){
+  var box=$("#ga-gaps"); if(!box) return;
+  var card=$("#ga-gaps-card"); if(card) card.style.display="";
+  var g; try{ g=await (await fetch("api/gate-app/gaps")).json(); }catch(e){ return; }
+  var a=(g.no_erp||[]), b=(g.no_photo||[]);
+  if(!a.length && !b.length){ box.innerHTML='<p class="muted" style="padding:6px">No gate gaps — every photo set is matched and every ERP pass has photos.</p>'; return; }
+  var h='';
+  if(a.length) h+='<p style="margin:6px 0 2px"><b>⚠ Gate photos with no ERP gate pass yet ('+a.length+')</b> — the truck crossed; the office hasn\'t keyed it.</p><ul style="margin:0 0 8px;padding-inline-start:18px">'+
+    a.map(function(x){return '<li>'+esc((x.kind==="inward"?"IN":"OUT"))+' reg '+esc(x.register_no||"?")+' · '+dshort(x.e_date)+'</li>';}).join("")+'</ul>';
+  if(b.length) h+='<p style="margin:6px 0 2px"><b>⚠ ERP gate passes with no photo ('+b.length+')</b> — keyed, but the gate missed the photo.</p><ul style="margin:0;padding-inline-start:18px">'+
+    b.slice(0,50).map(function(x){return '<li>'+esc((x.direction==="in"?"IN":"OUT"))+' '+esc(x.type||"")+' '+esc(x.gp_no||x.ge_no||"?")+' · '+esc(x.party||"")+' · '+dshort(x.gp_date)+'</li>';}).join("")+(b.length>50?'<li class="muted">… +'+(b.length-50)+' more</li>':'')+'</ul>';
+  box.innerHTML=h;
 }
 async function gaEdit(id){
   var e=await (await fetch("api/gate-app/entry?id="+id)).json(); if(!e||e.error) return;

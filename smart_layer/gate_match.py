@@ -134,7 +134,8 @@ def gaps(con, cfg, as_of=None):
     from the cut-over date with no gate photos. Returns {no_erp: [...], no_photo: [...], cutover: iso-or-None}."""
     g = cfg["gate_app"]
     as_of = as_of if isinstance(as_of, date) else (date.fromisoformat(str(as_of)[:10]) if as_of else date.today())
-    gap_hours = float(g.get("gap_hours", 24) or 24)
+    gh = g.get("gap_hours", 24)
+    gap_hours = 24.0 if gh is None else float(gh)
     cutover = str(g.get("cutover_date") or "")[:10]
     linked_ids = {gid for (gid,) in con.execute("SELECT DISTINCT gatepass_id FROM gate_erp_links")}
     linked_entries = {eid for (eid,) in con.execute("SELECT DISTINCT entry_id FROM gate_erp_links")}

@@ -1300,19 +1300,35 @@ class App:
 
     # 0.25.6 item 20: the gate screens (inward/outward/store entries)
     def gate_app_list(self, who, role, kind=None, direction=None, day=None):
-        from .. import gate_app
+        from .. import gate_app, gate_match
         con = self._loading_con()
         try:
-            return {"entries": gate_app.list_entries(con, self.cfg, who, role, kind, direction, day),
-                    "role": role, "me": who, "lang": self.cfg["gate_app"].get("lang", "ur")}
+            entries = gate_app.list_entries(con, self.cfg, who, role, kind, direction, day)
+            by_entry = gate_match.links_by_entry(con)                    # the auto ERP match status per entry
+            for e in entries:
+                e["erp"] = gate_match.entry_status(by_entry.get(e["id"], []))
+            return {"entries": entries, "role": role, "me": who, "lang": self.cfg["gate_app"].get("lang", "ur")}
         finally:
             con.close()
 
     def gate_app_get(self, eid):
-        from .. import gate_app
+        from .. import gate_app, gate_match
         con = self._loading_con()
         try:
-            return gate_app.get_entry(con, self.cfg, int(eid)) or {"error": "not found"}
+            e = gate_app.get_entry(con, self.cfg, int(eid))
+            if not e:
+                return {"error": "not found"}
+            e["erp"] = gate_match.entry_status(gate_match.links_for_entry(con, int(eid)))
+            return e
+        finally:
+            con.close()
+
+    def gate_app_gaps(self):
+        """Owner-only: the two gap lists (photos with no ERP pass; ERP passes with no photos)."""
+        from .. import gate_match
+        con = self._loading_con()
+        try:
+            return gate_match.gaps(con, self.cfg)
         finally:
             con.close()
 
@@ -2334,6 +2350,10 @@ def handler(app):
                     return self._emit(200, app.gate_app_get(prm.get("id", 0)), "application/json; charset=utf-8", {})
                 if path == "/api/gate-app/parties":
                     return self._emit(200, app.loading_parties(), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/gaps":                          # owner-only: the two ERP-vs-photo gap lists
+                    if role != "full":
+                        return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
+                    return self._emit(200, app.gate_app_gaps(), "application/json; charset=utf-8", {})
                 return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})

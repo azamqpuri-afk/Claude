@@ -1989,6 +1989,56 @@ def test_v0256_sizer_empty_beam_batches():
     assert pushes.beam_sizer_alerts(cfg, con) == 0                                   # nothing new on the next run
 
 
+def test_v0256_gate_app_erp_match():
+    # item 20 (stage A) + item 19: an in/out gate entry links automatically to the ERP gate pass(es) by direction +
+    # register # (= ge_no, ranges expand) + date; the owner gets the two gap lists; photos surface on the ERP pass.
+    from pathlib import Path
+    from datetime import date as _date
+    from smart_layer import gate_app, gate_match
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    cfg.data["gate_app"]["cutover_date"] = "2026-12-01"                    # enables gap list (b)
+
+    def gp(gid, ge, direc, party, veh, d, typ="IGP yarn"):
+        con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, vehicle, "
+                    "item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (gid, gid.split("-")[1], ge, d, direc, typ, party, veh, "item", 1, "kg"))
+    gp("IGP-5288", "5288", "in", "ABC YARN", "LES 123", "2026-12-20")      # two lines -> one slip (grouping)
+    con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, item, qty, uom) "
+                "VALUES ('IGP-5288','5288','5288','2026-12-20','in','IGP yarn','ABC YARN','item2',2,'kg')")
+    gp("IGP-5289", "5289", "in", "XYZ YARN", "LES 999", "2026-12-20")      # the range 5288-89 should reach this too
+    gp("OGP-5288", "5288", "out", "OUT CO", "VEH 1", "2026-12-20")         # same ge, OTHER direction -> must NOT match
+    gp("IGP-7777", "7777", "in", "NOPHOTO CO", "VEH 2", "2026-12-20")      # no entry -> gap (b)
+    con.commit()
+
+    r = gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-12-20", "register_no": "5288-89",
+                                       "submit": True}, who="tahir", role="reports")
+    gate_app.add_photo(con, cfg, "inward", r["id"], "vehicle", drive_link="http://d/v1", filename="vehicle-1.jpg")
+    # an entry whose ERP pass has not been keyed yet -> gap (a)
+    r2 = gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-12-20", "register_no": "6000",
+                                        "submit": True}, who="tahir", role="reports")
+    gate_app.add_photo(con, cfg, "inward", r2["id"], "slip", drive_link="http://d/s1", filename="slip-1.jpg")
+    con.execute("UPDATE gate_entries SET created_at='2026-12-20 10:00:00' WHERE id=?", (r2["id"],))   # keyed >24h ago
+    con.commit()
+
+    assert gate_match._expand("5288-89") == {"5288", "5289"} and gate_match._expand("100, 102") == {"100", "102"}
+    res = gate_match.match_entries(con, cfg, _date(2026, 12, 23))
+    assert res["linked"] == 1 and res["waiting"] == 1
+    links = gate_match.links_for_entry(con, r["id"])
+    ids = {l["gatepass_id"] for l in links}
+    assert ids == {"IGP-5288", "IGP-5289"}                                 # range matched both IN passes, not the OUT one
+    assert gate_match.entry_status(links)["state"] == "linked"
+    assert gate_match.entry_status(gate_match.links_for_entry(con, r2["id"]))["state"] == "waiting"
+    # photos surface on the ERP gate pass (for the Gate tab / approvals / search)
+    ph = gate_match.photos_for_gatepass(con, "IGP-5288")
+    assert len(ph) == 1 and ph[0]["role"] == "vehicle"
+    g = gate_match.gaps(con, cfg, _date(2026, 12, 23))
+    assert [x["register_no"] for x in g["no_erp"]] == ["6000"]             # (a) photos, no ERP pass
+    nophoto = {x["gatepass_id"] for x in g["no_photo"]}
+    assert "IGP-7777" in nophoto and "OGP-5288" in nophoto and "IGP-5288" not in nophoto   # (b) ERP passes, no photo
+    assert "no ERP gate pass" in gate_match.morning_line(con, cfg, _date(2026, 12, 23))
+
+
 def test_v0256_gate_app_slip_read(monkeypatch):
     # 0.25.6 item 20: the Gemini slip-read engine is kept but OFF by default (the owner made in/out photos-only,
     # matched to the ERP by register #). This test switches it on to prove the dormant engine still works: a SLIP
