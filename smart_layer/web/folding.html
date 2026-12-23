@@ -25,35 +25,66 @@
   button.ok{background:#12502c;border-color:#1c6b3c} button.warn{background:#5a3c0e;border-color:#6b4a11}
   .msg{color:var(--muted);font-size:12px;margin-left:6px} .empty{color:var(--muted);text-align:center;padding:50px}
   .diff.pos{color:var(--warn)} .diff.neg{color:var(--blue)}
+  /* item 22: the clean stepped Upload view */
+  .fu-sum{position:sticky;top:0;background:var(--panel);border:1px solid var(--blue);border-radius:999px;padding:9px 18px;font-weight:700;font-size:16px;margin:0 0 16px;display:inline-block}
+  .fu-step{margin:0 0 22px} .fu-step h3{font-size:13px;color:var(--muted);margin:0 0 10px;text-transform:uppercase;letter-spacing:.05em}
+  .loomgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+  .loombtn{padding:16px 0;font-size:18px;font-weight:700;border-radius:12px;text-align:center}
+  .loombtn.miss{background:#6b4a11;border-color:var(--warn);color:#ffe29a}
+  .loombtn.sel{background:var(--blue);border-color:var(--blue);color:#021226}
+  .loombtn .bdg{display:block;font-size:10px;font-weight:600;margin-top:3px}
+  .chips{display:flex;gap:10px;flex-wrap:wrap} .bigchip{padding:15px 22px;font-size:16px;border-radius:12px}
+  .bigchip.sel{background:var(--blue);border-color:var(--blue);color:#021226}
+  .sides4{display:flex;gap:10px;flex-wrap:wrap} .sidebtn{padding:22px 0;font-size:17px;font-weight:700;border-radius:14px;flex:1;min-width:130px;text-align:center}
+  .sidebtn.done{background:#12502c;border-color:var(--good)} .sidebtn .thumb{display:block;font-size:11px;color:#9fe0b5;margin-top:5px}
+  .fu-done{width:100%;padding:18px;font-size:17px;font-weight:700;border-radius:14px;background:var(--blue);border-color:var(--blue);color:#021226;margin-top:8px}
+  .menu{position:relative} .menu-pop{position:absolute;right:0;top:40px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px;display:none;z-index:9;min-width:180px}
+  .menu-pop a{display:block;padding:10px 12px;color:var(--ink);text-decoration:none;border-radius:8px} .menu-pop a:hover{background:var(--chip)}
+  #fup[dir=rtl]{text-align:right}
 </style>
 </head>
 <body>
-<header><h1 id="ftitle">Roll differences</h1><span class="sub" id="sub">Forms vs ERP — metres only</span>
-  <span style="margin-left:auto;display:flex;gap:8px">
-    <button id="nav-diff" style="background:#1f6feb;color:#fff;border:0;padding:6px 12px;border-radius:8px;font-size:14px;cursor:pointer">Differences</button>
-    <button id="nav-up" style="background:#30363d;color:#fff;border:0;padding:6px 12px;border-radius:8px;font-size:14px;cursor:pointer">📷 Upload form</button>
-    <a href="/#loading" style="text-decoration:none;background:#1f6feb;color:#fff;padding:6px 12px;border-radius:8px;font-size:14px">📦 Loading</a>
-  </span>
+<header>
+  <h1 id="ftitle">Roll differences</h1><span class="sub" id="sub">Forms vs ERP — metres only</span>
+  <span class="spacer" style="flex:1"></span>
+  <button id="fu-lang" style="display:none" title="اردو / English">اردو</button>
+  <span class="menu"><button id="nav-menu" aria-label="menu">☰</button>
+    <div class="menu-pop" id="menu-pop">
+      <a href="#" id="m-diff">📊 Roll differences</a>
+      <a href="#" id="m-up">📷 Upload form</a>
+      <a href="/#loading">📦 Loading voucher</a>
+    </div></span>
   <span class="sub" id="whoami"></span></header>
 <div class="wrap" id="out"><p class="empty">Loading…</p></div>
 <div class="wrap" id="fup" style="display:none">
-  <div style="max-width:620px">
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">
-      <label>Loom<br><select id="fu-loom" style="padding:7px;min-width:120px"></select></label>
-      <label>Cut date<br><input type="date" id="fu-date" style="padding:7px"></label>
-      <label>Cut time (optional)<br><input id="fu-time" placeholder="9:15 AM" style="padding:7px;width:110px"></label>
+  <div style="max-width:640px">
+    <div id="fu-summary" class="fu-sum" style="display:none"></div>
+    <div class="fu-step" id="fu-step1">
+      <h3 data-k="loom">Loom</h3>
+      <div id="fu-misscount" class="sub" style="margin:-4px 0 10px"></div>
+      <div id="fu-loomgrid" class="loomgrid"></div>
     </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-      <button class="fu-day" data-d="0" style="padding:5px 10px">Today</button>
-      <button class="fu-day" data-d="1" style="padding:5px 10px">Yesterday</button>
-      <button class="fu-day" data-d="2" style="padding:5px 10px">2 days ago</button>
+    <div class="fu-step" id="fu-step2" style="display:none">
+      <h3 data-k="date">Date</h3>
+      <div class="chips">
+        <button class="bigchip fu-day sel" data-d="0" data-k="today">Today</button>
+        <button class="bigchip fu-day" data-d="1" data-k="yest">Yesterday</button>
+        <button class="bigchip fu-day" data-d="2" data-k="d2">2 days ago</button>
+        <button class="bigchip" id="fu-other" data-k="other">Other date…</button>
+        <button class="bigchip" id="fu-addtime" data-k="addtime">+ time</button>
+      </div>
+      <div style="margin-top:10px;display:flex;gap:12px;flex-wrap:wrap">
+        <input type="date" id="fu-date" style="padding:10px;display:none">
+        <input id="fu-time" placeholder="9:15 AM" style="padding:10px;width:120px;display:none">
+      </div>
     </div>
-    <div style="margin:6px 0"><b>Photograph each side:</b></div>
-    <div id="fu-sides" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"></div>
-    <div id="fu-shots" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"></div>
+    <div class="fu-step" id="fu-step3" style="display:none">
+      <h3 data-k="photos">Photos</h3>
+      <div id="fu-sides" class="sides4"></div>
+      <div id="fu-status" class="sub" style="margin-top:12px;min-height:18px"></div>
+      <button class="fu-done" id="fu-done" data-k="done">Done — next loom</button>
+    </div>
     <input type="file" id="fu-file" accept="image/*" capture="environment" style="display:none">
-    <div id="fu-msg" class="sub"></div>
-    <div style="margin-top:16px"><b>Forms still missing (tap to fill):</b><div id="fu-missing" style="margin-top:6px"></div></div>
   </div>
 </div>
 <script>
@@ -127,78 +158,130 @@ async function bind(){
 load();
 setInterval(load, 300000);
 
-/* ---------- item 22: in-app folding-form upload ---------- */
+/* ---------- item 22: in-app folding-form upload (clean stepped screen) ---------- */
+var FL = {
+  en:{loom:"Loom",date:"Date",photos:"Photos",today:"Today",yest:"Yesterday",d2:"2 days ago",other:"Other date…",
+      addtime:"+ time",done:"Done — next loom",title:"Folding form"},
+  ur:{loom:"لوم",date:"تاریخ",photos:"تصاویر",today:"آج",yest:"کل",d2:"2 دن پہلے",other:"دوسری تاریخ…",
+      addtime:"+ وقت",done:"مکمل — اگلا لوم",title:"فولڈنگ فارم"}};
+var FU = {lang:"en", loaded:false, loom:null, loomName:"", cutDate:"", cutTime:"", side:null, sides:[], miss:[], missBy:{}, last:{}};
+function fuL(){ return FL[FU.lang]||FL.en; }
 function fuHashCheck(){ if((location.hash||"").toLowerCase()==="#upload") fuShow(true); }
 window.addEventListener("hashchange", fuHashCheck);
-var FU = {side:null, sides:[], loaded:false};
 function fuShow(up){
-  $("#out").style.display = up?"none":"";
+  $("#out").style.display = up?"none":""; $("#sub").style.display = up?"none":"";
   $("#fup").style.display = up?"":"none";
-  $("#ftitle").textContent = up?"Upload folding form":"Roll differences";
-  if(up && !FU.loaded) fuInit();
-  if(up) fuMissing();
+  $("#fu-lang").style.display = up?"":"none";
+  $("#ftitle").textContent = up?fuL().title:"Roll differences";
+  $("#menu-pop").style.display="none";
+  if(up){ if(!FU.loaded) fuInit(); else fuReloadLooms(); }
 }
-$("#nav-diff").onclick = function(){ fuShow(false); };
-$("#nav-up").onclick = function(){ fuShow(true); };
+$("#nav-menu").onclick = function(e){ e.stopPropagation(); var p=$("#menu-pop"); p.style.display = p.style.display==="block"?"none":"block"; };
+document.addEventListener("click", function(){ $("#menu-pop").style.display="none"; });
+$("#m-diff").onclick = function(e){ e.preventDefault(); fuShow(false); };
+$("#m-up").onclick = function(e){ e.preventDefault(); fuShow(true); };
+$("#fu-lang").onclick = function(){ FU.lang = FU.lang==="ur"?"en":"ur"; fuApplyLang(); };
+function fuApplyLang(){
+  var L=fuL();
+  $("#fu-lang").textContent = FU.lang==="ur"?"English":"اردو";
+  $("#ftitle").textContent = L.title;
+  $("#fup").setAttribute("dir", FU.lang==="ur"?"rtl":"ltr");
+  document.querySelectorAll("#fup [data-k]").forEach(function(el){ if(L[el.dataset.k]) el.textContent=L[el.dataset.k]; });
+  fuMissCount();
+}
 function fuInit(){
   FU.loaded = true;
-  $("#fu-date").value = new Date().toISOString().slice(0,10);
   fetch("api/folding/app-looms").then(function(r){return r.json();}).then(function(j){
-    $("#fu-loom").innerHTML = (j.looms||[]).map(function(l){ return '<option value="'+esc(l.code)+'">'+esc(l.name)+'</option>'; }).join("");
-    FU.sides = j.sides || ["P.S","TK","R.S"];
-    $("#fu-sides").innerHTML = FU.sides.concat(["Single side"]).map(function(s){ return '<button class="fu-side" data-s="'+esc(s)+'" style="padding:8px 12px">📷 '+esc(s)+'</button>'; }).join("");
-    $("#fu-sides").querySelectorAll(".fu-side").forEach(function(b){ b.onclick=function(){ FU.side=b.dataset.s; $("#fu-file").click(); }; });
-    fuLast();
-  }).catch(function(){ $("#fu-msg").textContent="Could not load looms."; });
-  $("#fu-loom").onchange = fuLast;
-  document.querySelectorAll(".fu-day").forEach(function(b){ b.onclick=function(){ var d=new Date(); d.setDate(d.getDate()-(+b.dataset.d)); $("#fu-date").value=d.toISOString().slice(0,10); }; });
+    FU.looms = j.looms||[]; FU.sides = j.sides || ["P.S","TK","R.S"];
+    $("#fu-sides").innerHTML = FU.sides.concat(["Single"]).map(function(s){ return '<button class="sidebtn" data-s="'+esc(s)+'">📷 '+esc(s)+'</button>'; }).join("");
+    $("#fu-sides").querySelectorAll(".sidebtn").forEach(function(b){ b.onclick=function(){ FU.side=b.dataset.s; FU._btn=b; $("#fu-file").click(); }; });
+    fuReloadLooms();
+  }).catch(function(){ $("#fu-misscount").textContent="Could not load looms."; });
+  document.querySelectorAll(".fu-day").forEach(function(b){ b.onclick=function(){ var d=new Date(); d.setDate(d.getDate()-(+b.dataset.d)); fuSetDate(d.toISOString().slice(0,10)); }; });
+  $("#fu-other").onclick = function(){ var el=$("#fu-date"); el.style.display=""; el.focus(); };
+  $("#fu-date").onchange = function(){ fuSetDate($("#fu-date").value); };
+  $("#fu-addtime").onclick = function(){ $("#fu-time").style.display=""; $("#fu-time").focus(); };
+  $("#fu-time").oninput = function(){ FU.cutTime=$("#fu-time").value; };
+  $("#fu-done").onclick = fuReset;
   $("#fu-file").onchange = fuOnFile;
+  fuApplyLang();
 }
-function fuLast(){
-  fetch("api/folding/app-lastcut?loom="+encodeURIComponent($("#fu-loom").value)).then(function(r){return r.json();}).then(function(j){
-    FU.last = j||{};
-  }).catch(function(){});
+function fuReloadLooms(){
+  fetch("api/folding/app-missing").then(function(r){return r.json();}).then(function(j){
+    FU.miss = j.missing||[]; FU.missBy={};
+    FU.miss.forEach(function(x){ var k=String(x.loom); if(!FU.missBy[k]) FU.missBy[k]=x; });   // newest first from the API
+    fuMissCount(); fuGrid();
+  }).catch(function(){ fuGrid(); });
+}
+function fuMissCount(){
+  var n=FU.miss.length;
+  $("#fu-misscount").textContent = n? (n+" "+(FU.lang==="ur"?"فارم باقی":"form"+(n>1?"s":"")+" missing")) : "";
+}
+function fuGrid(){
+  $("#fu-loomgrid").innerHTML = (FU.looms||[]).map(function(l){
+    var mk=FU.missBy[String(parseInt(l.code,10))]||FU.missBy[String(l.code)];
+    var cls="loombtn"+(mk?" miss":"")+(String(FU.loom)===String(l.code)?" sel":"");
+    var bdg=mk?('<span class="bdg">'+dmy(mk.cut_date)+(mk.sides&&mk.sides.length?" "+mk.sides.map(esc).join("/"):"")+'</span>'):"";
+    return '<button class="'+cls+'" data-code="'+esc(l.code)+'">'+esc(l.name)+bdg+'</button>';
+  }).join("");
+  $("#fu-loomgrid").querySelectorAll(".loombtn").forEach(function(b){ b.onclick=function(){ fuSelectLoom(b.dataset.code); }; });
+}
+function fuSelectLoom(code){
+  var l=(FU.looms||[]).find(function(x){return String(x.code)===String(code);})||{code:code,name:code};
+  FU.loom=code; FU.loomName=l.name;
+  var mk=FU.missBy[String(parseInt(code,10))]||FU.missBy[String(code)];
+  fuSetDate((mk&&mk.cut_date)?String(mk.cut_date).slice(0,10):new Date().toISOString().slice(0,10));
+  // reset the side buttons for the new loom
+  $("#fu-sides").querySelectorAll(".sidebtn").forEach(function(b){ b.classList.remove("done"); b.innerHTML="📷 "+esc(b.dataset.s); });
+  $("#fu-status").textContent = mk&&mk.sides&&mk.sides.length ? ((FU.lang==="ur"?"درکار: ":"needed: ")+mk.sides.join(", ")) : "";
+  fetch("api/folding/app-lastcut?loom="+encodeURIComponent(code)).then(function(r){return r.json();}).then(function(j){ FU.last=j||{}; }).catch(function(){});
+  $("#fu-step2").style.display=""; $("#fu-step3").style.display="";
+  fuGrid(); fuSummary(); window.scrollTo(0,0);
+}
+function fuSetDate(iso){
+  FU.cutDate=iso; $("#fu-date").value=iso;
+  var today=new Date(); today.setHours(0,0,0,0);
+  var diff=Math.round((today-new Date(iso+"T00:00:00"))/86400000);
+  document.querySelectorAll(".fu-day").forEach(function(b){ b.classList.toggle("sel", (+b.dataset.d)===diff); });
+  if(diff<0||diff>2) $("#fu-date").style.display="";
+  fuSummary();
+}
+function fuSummary(){
+  if(!FU.loom){ $("#fu-summary").style.display="none"; return; }
+  $("#fu-summary").style.display=""; $("#fu-summary").textContent = fuL().loom+" "+FU.loom+" · "+dmy(FU.cutDate);
 }
 function fuOnFile(ev){
-  var f = ev.target.files && ev.target.files[0]; ev.target.value=""; if(!f) return;
-  var rd = new FileReader();
-  rd.onload = function(){ fuSend(rd.result, (f.name.split(".").pop()||"jpg").toLowerCase(), f.type||"image/jpeg", false); };
+  var f=ev.target.files && ev.target.files[0]; ev.target.value=""; if(!f) return;
+  var rd=new FileReader();
+  rd.onload=function(){ fuSend(rd.result, (f.name.split(".").pop()||"jpg").toLowerCase(), f.type||"image/jpeg", false); };
   rd.readAsDataURL(f);
 }
 function fuSend(dataUrl, ext, mime, confirmOld){
-  $("#fu-msg").textContent = "Uploading "+FU.side+"…";
-  var body = {loom:$("#fu-loom").value, cut_date:$("#fu-date").value, cut_time:$("#fu-time").value, side:FU.side,
-              last_cut_date:(FU.last&&FU.last.cut_date)||"", last_cut_time:(FU.last&&FU.last.cut_time)||"",
-              data:dataUrl, ext:ext, mime:mime, confirm_old:!!confirmOld};
+  if(!FU.loom){ $("#fu-status").textContent="Pick a loom first."; return; }
+  $("#fu-status").textContent=(FU.lang==="ur"?"اپلوڈ":"Uploading")+" "+FU.side+"…";
+  var body={loom:FU.loom, cut_date:FU.cutDate, cut_time:FU.cutTime||$("#fu-time").value, side:FU.side,
+            last_cut_date:(FU.last&&FU.last.cut_date)||"", last_cut_time:(FU.last&&FU.last.cut_time)||"",
+            data:dataUrl, ext:ext, mime:mime, confirm_old:!!confirmOld};
   fetch("api/folding/app-upload",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){return r.json();}).then(function(j){
-      if(j.ok && !j.deduped){ $("#fu-msg").textContent = "Uploaded "+(j.side||FU.side)+" ✓"+(j.date_bad?" (old date — sent to review)":"");
-        $("#fu-shots").insertAdjacentHTML("beforeend", '<a href="'+esc(j.drive_link||"#")+'" target="_blank" style="background:#238636;color:#fff;padding:4px 8px;border-radius:6px;font-size:12px;text-decoration:none">'+esc(j.filename||FU.side)+'</a>'); fuMissing(); }
-      else if(j.ok && j.deduped){ $("#fu-msg").textContent = "Already uploaded (same photo)."; }
-      else if(j.needs_confirm){ if(confirm(j.error+" — upload anyway?")) fuSend(dataUrl, ext, mime, true); else $("#fu-msg").textContent="Cancelled."; }
-      else $("#fu-msg").textContent = j.error || "Upload failed (is the owner's Drive connected?).";
-    }).catch(function(){ $("#fu-msg").textContent="Could not reach the server."; });
+      if(j.ok && !j.deduped){
+        $("#fu-status").textContent=(FU.lang==="ur"?"اپلوڈ ہو گیا ":"Uploaded ")+(j.side||FU.side)+" ✓"+(j.date_bad?(FU.lang==="ur"?" (پرانی تاریخ — جائزہ)":" (old date — review)"):"");
+        if(FU._btn){ FU._btn.classList.add("done"); FU._btn.innerHTML="✓ "+esc(FU.side)+'<span class="thumb">'+esc((j.filename||"").replace(/^.* - /,""))+'</span>'; }
+        fuReloadLooms();
+      } else if(j.ok && j.deduped){ $("#fu-status").textContent=(FU.lang==="ur"?"پہلے اپلوڈ ہو چکا۔":"Already uploaded (same photo)."); }
+      else if(j.needs_confirm){ if(confirm(j.error+" — upload anyway?")) fuSend(dataUrl, ext, mime, true); else $("#fu-status").textContent="Cancelled."; }
+      else $("#fu-status").textContent=j.error || "Upload failed (is the owner's Drive connected?).";
+    }).catch(function(){ $("#fu-status").textContent="Could not reach the server."; });
 }
-function fuMissing(){
-  fetch("api/folding/app-missing").then(function(r){return r.json();}).then(function(j){
-    var m = j.missing||[];
-    $("#fu-missing").innerHTML = m.length ? m.map(function(x,i){
-      return '<div class="fu-miss" data-i="'+i+'" style="cursor:pointer;background:#21262d;border:1px solid #30363d;border-radius:8px;padding:8px 10px;margin-bottom:6px">loom '+esc(x.loom)+' · '+dmy(x.cut_date)+(x.sides&&x.sides.length?' · '+x.sides.map(esc).join("/")+' missing':'')+'</div>';
-    }).join("") : '<span class="sub">✓ nothing outstanding.</span>';
-    FU.miss = m;
-    $("#fu-missing").querySelectorAll(".fu-miss").forEach(function(d){ d.onclick=function(){ fuPick(FU.miss[+d.dataset.i]); }; });
-  }).catch(function(){});
+function fuReset(){
+  FU.loom=null; FU.side=null; FU._btn=null; FU.cutTime="";
+  $("#fu-step2").style.display="none"; $("#fu-step3").style.display="none";
+  $("#fu-summary").style.display="none"; $("#fu-status").textContent="";
+  $("#fu-time").value=""; $("#fu-time").style.display="none"; $("#fu-date").style.display="none";
+  document.querySelectorAll(".fu-day").forEach(function(b){ b.classList.toggle("sel", b.dataset.d==="0"); });
+  fuReloadLooms(); window.scrollTo(0,0);
 }
-function fuPick(x){
-  if(!x) return;
-  if(x.cut_date) $("#fu-date").value = String(x.cut_date).slice(0,10);
-  var opts = $("#fu-loom").options;
-  for(var i=0;i<opts.length;i++){ if(String(opts[i].value)===String(x.loom)){ $("#fu-loom").selectedIndex=i; break; } }
-  fuLast();
-  $("#fu-msg").textContent = "Loom "+x.loom+" · "+dmy(x.cut_date)+(x.sides&&x.sides.length?" — photograph: "+x.sides.join(", "):"")+". Tap a side to shoot.";
-  window.scrollTo(0,0);
-}
-fuHashCheck();   // open the Upload view directly when the page is reached as /folding#upload
+fuHashCheck();   // open the Upload view directly when reached as /folding#upload
 </script>
 </body>
 </html>
