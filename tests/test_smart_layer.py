@@ -1898,6 +1898,12 @@ def test_v0256_gate_app_entries():
     assert gate_app.set_entry_state(con, cfg, r["id"], "locked", who="owner", role="full")["ok"]
     assert not gate_app.save_entry(con, cfg, {"id": r["id"], "kind": "outward", "lines": []}, who="tahir", role="reports")["ok"]  # locked
     assert not gate_app.set_entry_state(con, cfg, r["id"], "cancelled", who="tahir", role="reports")["ok"]  # owner-only
+    # the Drive folder + file naming (the app's convention), pure and testable
+    assert gate_app._entry_folder_name({"kind": "outward", "register_no": "3110", "gp_no": "44"}) == "OUT-3110 · GP44"
+    assert gate_app._entry_folder_name({"kind": "store", "slip_no": "77"}) == "STORE-77"
+    assert gate_app._dmy_folder("2026-12-22") == "22-12-2026"
+    exist = [{"role": "vehicle"}, {"role": "slip"}, {"role": "vehicle"}]
+    assert gate_app._photo_filename(exist, "vehicle", "jpg") == "vehicle-3.jpg" and gate_app._photo_filename(exist, "slip", "mp4") == "slip-2.mp4"
 
 
 def test_v0256_veriflog_sheets_disabled_message():

@@ -1298,6 +1298,61 @@ class App:
         finally:
             con.close()
 
+    # 0.25.6 item 20: the gate screens (inward/outward/store entries)
+    def gate_app_list(self, who, role, kind=None, direction=None, day=None):
+        from .. import gate_app
+        con = self._loading_con()
+        try:
+            return {"entries": gate_app.list_entries(con, self.cfg, who, role, kind, direction, day),
+                    "role": role, "me": who, "lang": self.cfg["gate_app"].get("lang", "ur")}
+        finally:
+            con.close()
+
+    def gate_app_get(self, eid):
+        from .. import gate_app
+        con = self._loading_con()
+        try:
+            return gate_app.get_entry(con, self.cfg, int(eid)) or {"error": "not found"}
+        finally:
+            con.close()
+
+    def gate_app_save(self, data, who, role):
+        from .. import gate_app
+        con = self._loading_con()
+        try:
+            return gate_app.save_entry(con, self.cfg, data, who, role)
+        finally:
+            con.close()
+
+    def gate_app_state(self, eid, state, who, role, reason=""):
+        from .. import gate_app
+        con = self._loading_con()
+        try:
+            return gate_app.set_entry_state(con, self.cfg, int(eid), state, who, role, reason)
+        finally:
+            con.close()
+
+    def gate_app_upload(self, entry_kind, eid, role_name, b64, mime="image/jpeg", ext="jpg", caption=""):
+        from .. import gate_app
+        import base64 as _b64
+        try:
+            data = _b64.b64decode((b64 or "").split(",")[-1])
+        except Exception:
+            return {"ok": False, "error": "bad image data"}
+        con = self._loading_con()
+        try:
+            return gate_app.upload_photo(con, self.cfg, entry_kind, int(eid), role_name, data, mime=mime, ext=ext, caption=caption)
+        finally:
+            con.close()
+
+    def gate_app_remove_photo(self, pid):
+        from .. import gate_app
+        con = self._loading_con()
+        try:
+            return gate_app.remove_photo(con, int(pid))
+        finally:
+            con.close()
+
     def save_gate_action(self, check_id, action, who="", role="", detail=""):
         from .. import gate
         if action not in ("accept", "dispute", "rematch"):
@@ -2257,6 +2312,18 @@ def handler(app):
                     return self._emit(403, {"error": "no search"}, "application/json; charset=utf-8", {})
                 prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
                 return self._emit(200, app.search(prm.get("q", ""), role), "application/json; charset=utf-8", {})
+            if path.startswith("/api/gate-app"):                         # 0.25.6 item 20: the gate screens ('reports' + owner)
+                if role not in ("reports", "full"):
+                    return self._emit(403, {"error": "gate screens only for the gate login"}, "application/json; charset=utf-8", {})
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                who = self._current_user() if app.logins else ""
+                if path == "/api/gate-app/entries":
+                    return self._emit(200, app.gate_app_list(who, role, prm.get("kind"), prm.get("direction"), prm.get("day")), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/entry":
+                    return self._emit(200, app.gate_app_get(prm.get("id", 0)), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/parties":
+                    return self._emit(200, app.loading_parties(), "application/json; charset=utf-8", {})
+                return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
             if role == "production" and path not in self._PRODUCTION_PATHS and not self._loading_may_get(path):
@@ -2442,14 +2509,32 @@ def handler(app):
                            "/api/approvals/sendback")                     # 0.25: owner-only actions
             _LOAD_WRITE = ("/api/loading/save", "/api/loading/state", "/api/loading/link")   # 0.25.6 item 14
             _LOAD_MAKER = ("/api/loading/save",)                              # save is open to the entry roles
+            _GATEAPP_WRITE = ("/api/gate-app/save", "/api/gate-app/state", "/api/gate-app/photo",   # 0.25.6 item 20
+                              "/api/gate-app/photo-remove")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
                 return self._send(403, {"error": "folding screen only"})
             if role == "loading" and self.path not in _LOAD_MAKER:            # loading login: save its own vouchers only
                 return self._send(403, {"error": "loading screen only"})
-            if role == "reports" and self.path not in _APPR_SENDER:            # 0.25.5: report sender posts only sends
-                return self._send(403, {"error": "approvals send only"})
+            if role == "reports" and self.path not in _APPR_SENDER + _GATEAPP_WRITE:   # report sender: sends + gate screens
+                return self._send(403, {"error": "approvals send / gate screens only"})
+            if self.path in _GATEAPP_WRITE:                                   # 0.25.6 item 20: gate-screen writes
+                if role not in ("reports", "full"):
+                    return self._send(403, {"error": "not allowed"})
+                if self.path == "/api/gate-app/state" and role != "full":
+                    return self._send(403, {"error": "owner only"})
+                n = min(int(self.headers.get("Content-Length", 0)), 24000000)   # a photo can be large
+                body = json.loads(self.rfile.read(n) or b"{}")
+                who = self._current_user() if app.logins else str(body.get("who", "")).strip()[:60]
+                if self.path == "/api/gate-app/save":
+                    return self._send(200, app.gate_app_save(body, who, role))
+                if self.path == "/api/gate-app/state":
+                    return self._send(200, app.gate_app_state(body.get("id"), str(body.get("state", "")), who, role, str(body.get("reason", ""))))
+                if self.path == "/api/gate-app/photo":
+                    return self._send(200, app.gate_app_upload(str(body.get("entry_kind", "")), body.get("id"), str(body.get("role", "other")),
+                                                               body.get("data", ""), str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
+                return self._send(200, app.gate_app_remove_photo(body.get("photo_id")))
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})
             if self.path in _LOAD_WRITE:                                      # 0.25.6 item 14: loading voucher writes

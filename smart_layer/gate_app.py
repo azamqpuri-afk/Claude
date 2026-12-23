@@ -160,6 +160,80 @@ def remove_photo(con, pid):
     return {"ok": True}
 
 
+# ---- Drive upload (owner OAuth) - gate photos are PRIVATE, never shared ---------------------------
+
+def _dmy_folder(iso):
+    try:
+        y, m, dd = str(iso)[:10].split("-")
+        return f"{dd}-{m}-{y}"
+    except Exception:
+        return str(iso or "")[:10]
+
+
+def _entry_folder_name(entry):
+    """The Drive subfolder for one entry: 'IN-<reg> · GP<gp>' / 'OUT-…' / 'STORE-<slip>' (the app's own convention)."""
+    k = entry.get("kind")
+    if k == "store":
+        return "STORE-" + str(entry.get("slip_no") or entry.get("register_no") or entry.get("id") or "")
+    d = {"inward": "IN", "outward": "OUT"}.get(k, "")
+    reg = str(entry.get("register_no") or "").strip()
+    gp = str(entry.get("gp_no") or "").strip()
+    return f"{d}-{reg}" + (f" · GP{gp}" if gp else "")
+
+
+def _photo_filename(existing, role_name, ext):
+    """Name a photo by its role + the next index for that role, e.g. slip-1.jpg, vehicle-2.mp4."""
+    n = sum(1 for p in existing if p.get("role") == role_name) + 1
+    return f"{role_name}-{n}.{(ext or 'jpg').lstrip('.')}"
+
+
+def _drive(cfg):
+    """An owner-OAuth Drive wrapper that NEVER shares what it creates (gate photos hold driver IDs), or (None, reason)."""
+    a = cfg["approvals"] if "approvals" in getattr(cfg, "data", {}) else (cfg.get("approvals") or {})
+    cs, tok = a.get("owner_client_secrets"), a.get("owner_token_file")
+    if not cs or not tok:
+        return None, "owner Drive OAuth is not configured (approvals.owner_client_secrets / owner_token_file)"
+    try:
+        from googleapiclient.discovery import build
+        from .approvals import drive as drivemod
+        creds = drivemod._credentials(cfg.path(cs) if hasattr(cfg, "path") else cs,
+                                      cfg.path(tok) if hasattr(cfg, "path") else tok)
+        svc = build("drive", "v3", credentials=creds, cache_discovery=False, static_discovery=True)
+        return drivemod.Drive(svc, share_viewers=None), None     # share_viewers=None -> private
+    except Exception as e:
+        return None, f"Drive auth failed: {str(e)[:150]}"
+
+
+def upload_photo(con, cfg, entry_kind, eid, role_name, data, mime="image/jpeg", ext="jpg", caption="", drive=None):
+    """Upload one photo/video for an entry into the owner's Drive (private) and record it. The folder is
+    'Gate Pass Photos/<dd-mm-yyyy>/<entry folder>'; the file is named by role + index. `drive` may be injected for a
+    test. Read-only on the ERP."""
+    if not enabled(cfg):
+        return {"ok": False, "error": "gate app is off"}
+    entry = get_entry(con, cfg, eid)
+    if not entry:
+        return {"ok": False, "error": "entry not found"}
+    if drive is None:
+        drive, reason = _drive(cfg)
+        if reason:
+            return {"ok": False, "error": reason}
+    try:
+        from .approvals.drive import ensure_child_folder
+        root_id = str(cfg["gate_app"].get("photos_root_id") or "").strip() or \
+            ensure_child_folder(drive, "root", cfg["gate_app"].get("photos_root", "Gate Pass Photos"))
+        folder = ensure_child_folder(drive, ensure_child_folder(drive, root_id, _dmy_folder(entry["e_date"])),
+                                     _entry_folder_name(entry))
+        name = _photo_filename(entry["photos"], role_name, ext)
+        fid = drive.upload(folder, name, data, mime=mime)
+    except Exception as e:
+        return {"ok": False, "error": f"Drive upload failed: {str(e)[:150]}"}
+    link = f"https://drive.google.com/file/d/{fid}/view"
+    with con:
+        con.execute("UPDATE gate_entries SET drive_folder=?, updated_at=? WHERE id=?", (folder, _now(), eid))
+    res = add_photo(con, cfg, entry_kind, eid, role_name, drive_id=fid, drive_link=link, filename=name, caption=caption)
+    return {**res, "drive_link": link, "filename": name}
+
+
 def get_entry(con, cfg, eid):
     row = con.execute(f"SELECT {','.join(ENTRY_COLS)} FROM gate_entries WHERE id=?", (eid,)).fetchone()
     if not row:
