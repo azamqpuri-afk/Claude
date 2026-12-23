@@ -1388,6 +1388,43 @@ def test_v0256_weft_stock_consumption_by_code():
     assert {x["count"].upper(): x for x in d2["rows"]}["52/1 CTN"]["consumption"] > before   # 70b folded in via the alias
 
 
+def test_v0256_weft_stock_stale_contract():
+    # 0.25.6 item 11 fix: a loom's December scoreboard metres must NOT be credited to a contract that FINISHED before
+    # the window. Carry-forward is guarded: when a loom's last ERP production is before the opening date (the loom has
+    # physically moved on, weaving uncut cloth not yet booked), that weft is surfaced as STALE, never booked onto the
+    # dead contract. A loom that genuinely switched to a live contract in the window attributes to the live one.
+    from pathlib import Path
+    from smart_layer.textile import weft_stock, weft_check
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO contracts (contract_no, width_in, weft_count, picks_per_inch, weft_yarn, quality) VALUES (?,?,?,?,?,?)",
+                    [("67", 50, 36, 42, "Y36", "50x42 36/36"),       # old VA contract, finished before the window
+                     ("70", 46, 52, 54, "Y52", "90x82 54/54")])      # the live December contract
+    con.executemany("INSERT INTO yarn_movements (yarn_code, yarn_name, move_type, move_date, kg) VALUES (?,?,?,?,?)",
+                    [("Y36", "36/2 VA", "party_receipt", "2026-10-01", 1), ("Y52", "52/1 CTN", "party_receipt", "2026-12-01", 1)])
+    con.executemany("INSERT INTO loom_production (prod_date, loom_code, contract_no, meters) VALUES (?,?,?,?)",
+                    [("2026-11-10", "L1", "67", 300),    # L1: last VA roll 10/11, then switched...
+                     ("2026-12-05", "L1", "70", 300),    # ...to 70, booked 05/12 (inside the window)
+                     ("2026-11-08", "L2", "67", 300)])   # L2: ONLY ever ran 67 (last roll 08/11), no December ERP
+    con.executemany("INSERT INTO loom_monitor (read_date, loom_code, meters, picks_per_inch) VALUES (?,?,?,?)",
+                    [("2026-12-10", "L1", 100, 54),      # L1 December reading -> the live contract 70
+                     ("2026-12-10", "L2", 100, 42)])     # L2 December reading -> 67 is stale (finished pre-window)
+    con.commit()
+    data = {**config.DEFAULTS,
+            "weft_stock": {**config.DEFAULTS["weft_stock"], "enabled": True, "opening_date": "2026-11-30",
+                           "opening_kg": {"52/1 CTN": 100.0, "36/2 VA": 100.0}}}
+    cfg = config.Config(data, Path("."))
+    d = weft_stock.positions(con, cfg)
+    r = {x["count"].upper(): x for x in d["rows"]}
+    assert r["52/1 CTN"]["consumption"] > 0                           # L1 December -> the LIVE contract 70
+    assert r["36/2 VA"]["consumption"] == 0.0                         # the finished contract is NOT credited December weft
+    assert d["stale_kg"] > 0 and any(s["contract"] == "67" for s in d["stale"])   # L2's weaving surfaced as stale, not 67
+    assert "36/2 VA" in (next(s for s in d["stale"] if s["contract"] == "67")["label"])
+    # the existing weft-check tab has the same carry-forward: the gap guard (weft_carry_max_days, default 21) drops the
+    # stale reading there too, so a December reading 30+ days after the loom's last 67 roll is never attributed to 67.
+    rows = weft_check._attributed(con, cfg)
+    assert not any(cno == "67" and rd >= "2026-12-01" for cno, rd, kg in rows)
+
+
 def test_v0256_long_stop_push():
     # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress
     # only as the loom's LATEST open episode on a FRESH scoreboard copy; every other NULL-restart row counts as 0 s.

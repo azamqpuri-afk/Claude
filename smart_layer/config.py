@@ -266,6 +266,9 @@ DEFAULTS = {
                                           # on a 118" loom is physically impossible); panels = floor(max / width_in)
         "weft_ply_markers": ["DOUB", "DBL", "PLY"],   # yarn-name text that means 2-ply (effective count = count / plies)
         "weft_ply_max_single": 6,         # in a "a/b" count, a side at or below this is read as the ply, not the count
+        "weft_carry_max_days": 21,        # a loom reading with no ERP production is carried to its last ERP contract only
+                                          # this many days back; a bigger gap means the loom has moved on (ERP rolls are
+                                          # cut every few days), so the stale contract is NOT credited the weft
     },
     "weft_stock": {                       # 0.25.6 item 11: weft LIVE STOCK per count - see smart_layer/textile/weft_stock.py
         "enabled": False,                 # OFF until a mill fills in the opening counts

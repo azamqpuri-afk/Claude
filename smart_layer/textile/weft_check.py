@@ -86,8 +86,27 @@ def _erp_carry(con):
     return seq
 
 
-def _resolver(con):
+STALE = "__stale__"       # a carry-forward contract too old to credit: the loom has physically moved on
+
+
+def _gap_days(a, b):
+    """Whole days from date b to date a (a-b), both ISO; None if unparseable."""
+    from datetime import date as _date
+    try:
+        return (_date.fromisoformat(str(a)[:10]) - _date.fromisoformat(str(b)[:10])).days
+    except Exception:
+        return None
+
+
+def _resolver(con, since=None, max_gap_days=None):
+    """resolve(loom, date) -> the contract physically on the loom that date. The beam mounted that date (beam_movements
+    run) is authoritative; otherwise the loom's last ERP production contract is carried forward over gap days. The
+    carry-forward is GUARDED so a finished contract is not credited weft woven long after it left the loom: a carried
+    contract is 'stale' (returned as (STALE, contract)) when its last ERP production on the loom is before `since` (the
+    caller's window start), or more than `max_gap_days` before the reading. A beam run is never stale - the beam is the
+    physical truth."""
     runs, carry = _beam_runs(con), _erp_carry(con)
+    since = str(since)[:10] if since else None
 
     def resolve(loom, d):
         loom, d = str(loom), str(d)
@@ -97,13 +116,17 @@ def _resolver(con):
                 best = (s, c)
         if best:
             return best[1]
-        last = None                                      # else carry forward the last ERP contract on/before the date
+        last, last_pd = None, None                       # else carry forward the last ERP contract on/before the date
         for pd, c in carry.get(loom, []):
             if pd <= d:
-                last = c
+                last, last_pd = c, pd
             else:
                 break
-        return last
+        if last is None:
+            return None
+        gap = _gap_days(d, last_pd)
+        stale = bool((since and last_pd < since) or (max_gap_days and gap is not None and gap > float(max_gap_days)))
+        return (STALE, last) if stale else last
     return resolve
 
 
@@ -153,19 +176,25 @@ def _contract_plies(con, cfg):
     return out, plies
 
 
-def _attributed(con, cfg, ne=None, waste=None, count_override=None):
+def _attributed(con, cfg, ne=None, waste=None, count_override=None, since=None, max_gap_days=None, with_stale=False):
     """(contract, read_date, kg) per scoreboard reading, attributed by the beam on the loom (carry-forward fallback).
     The weft count is divided by the yarn's plies, and the panels are capped to a sane reed width (a stale 3-panel
     count on a 118" loom would otherwise treble the weft). `ne` (metres per kg of 1-Ne yarn) and `waste` (fraction)
     override the weft-check basis - the weft-stock ledger passes the owner's sheet basis (1693.3 m/kg, 5% waste).
     `count_override` {contract: count} replaces the weft count AND the ply for that contract (the weft-stock ledger
-    passes the yarn's measured actual count, which already accounts for ply)."""
+    passes the yarn's measured actual count, which already accounts for ply).
+    `since` / `max_gap_days` guard the carry-forward (see _resolver): a reading whose only contract is a finished one
+    (last ERP before the window / older than the gap) is STALE. With `with_stale`, STALE readings are yielded as a
+    4-tuple (contract, read_date, kg, stale) so the caller can surface them instead of crediting the dead contract;
+    without it they are simply dropped (never mis-attributed)."""
     count_override = count_override or {}
     w0, ne0, _ = _cfg(cfg)
     waste = w0 if waste is None else waste
     ne = ne0 if ne is None else ne
+    if max_gap_days is None:
+        max_gap_days = cfg["weaving"].get("weft_carry_max_days")
     max_reed = float(cfg["weaving"].get("max_reed_width_in", 150))
-    resolve = _resolver(con)
+    resolve = _resolver(con, since=since, max_gap_days=max_gap_days)
     cplies, plies = _contract_plies(con, cfg)
     cinfo = {str(c): (w, wc, ppi) for c, w, wc, ppi in
              con.execute("SELECT contract_no, width_in, weft_count, picks_per_inch FROM contracts")}
@@ -174,7 +203,12 @@ def _attributed(con, cfg, ne=None, waste=None, count_override=None):
     for loom, rd, meters, ppi_m, pieces, style, picks in con.execute(
             f"SELECT loom_code, read_date, COALESCE(meters,0), picks_per_inch, pieces, style{pk} FROM loom_monitor"):
         cno = resolve(loom, rd)
+        stale = isinstance(cno, tuple)
+        if stale:
+            cno = cno[1]
         if not cno or cno not in cinfo:
+            continue
+        if stale and not with_stale:                     # carry-forward to a finished contract: drop, never credit it
             continue
         width_in, weft_count, ppi_c = cinfo[cno]
         if not width_in or not weft_count:
@@ -191,7 +225,7 @@ def _attributed(con, cfg, ne=None, waste=None, count_override=None):
             ply = max(cplies.get(cno, 1), plies(style))        # the scoreboard style can also carry the ply (DOUB)
             eff_count = float(weft_count) / float(ply or 1)
         kg = float(p) * float(width_in) * panels * IN_TO_M * (1 + waste) / (eff_count * ne)
-        out.append((cno, str(rd), kg))
+        out.append((cno, str(rd), kg, stale) if with_stale else (cno, str(rd), kg))
     return out
 
 

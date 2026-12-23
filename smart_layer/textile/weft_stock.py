@@ -134,11 +134,21 @@ def positions(con, cfg, as_of=None):
     waste = float(w.get("waste_pct", 5.0) or 0) / 100.0
     hi = as_of.isoformat() if hasattr(as_of, "isoformat") else (str(as_of)[:10] if as_of else None)
     unmapped = {}                                              # weft code -> {"code", "kg", "contracts"}
-    for cno, rd, kg in _attributed(con, cfg, ne=ne, waste=waste, count_override=count_override):
+    stale = {}                                                 # contract -> {"contract", "label", "kg"} (finished contract)
+    # since-guarded attribution: a December reading on a loom whose last ERP production is BEFORE the opening date is a
+    # FINISHED contract carried forward (the loom has physically moved on) - never credit it; surface it as stale so the
+    # weft it really wove is visible as unattributed, not booked onto a dead contract. max_gap_days=0 disables the extra
+    # gap guard here (within the window, uncut cloth after the last roll correctly stays on that roll's contract).
+    for cno, rd, kg, is_stale in _attributed(con, cfg, ne=ne, waste=waste, count_override=count_override,
+                                             since=since, max_gap_days=0, with_stale=True):
         if (since and str(rd)[:10] <= since) or (hi and str(rd)[:10] > hi):
             continue
         key = cweft.get(str(cno))
-        if key and key in acc:
+        if is_stale:
+            label = acc[key]["label"] if key and key in acc else (ccode.get(str(cno), "") or "")
+            s = stale.setdefault(str(cno), {"contract": str(cno), "label": label, "kg": 0.0})
+            s["kg"] += kg
+        elif key and key in acc:
             acc[key]["consumption"] += kg
             acc[key]["contracts"][str(cno)] = acc[key]["contracts"].get(str(cno), 0.0) + kg
         elif str(cno) in cunmapped:
@@ -184,9 +194,12 @@ def positions(con, cfg, as_of=None):
     unmapped_list = sorted(({"code": u["code"], "name": c2l.get(u["code"]) or "", "kg": round(u["kg"], 1),
                              "contracts": sorted(u["contracts"])} for u in unmapped.values()),
                            key=lambda u: -u["kg"])
+    stale_list = sorted(({"contract": s["contract"], "label": s["label"], "kg": round(s["kg"], 1)}
+                         for s in stale.values() if round(s["kg"], 1)), key=lambda s: -s["kg"])
     return {"opening_date": since, "rows": rows, "totals": totals, "alerts": [r for r in rows if r["alert"]],
             "unmapped_kg": round(sum(u["kg"] for u in unmapped.values()), 1),
-            "unmapped_contracts": sum(len(u["contracts"]) for u in unmapped.values()), "unmapped": unmapped_list}
+            "unmapped_contracts": sum(len(u["contracts"]) for u in unmapped.values()), "unmapped": unmapped_list,
+            "stale_kg": round(sum(s["kg"] for s in stale.values()), 1), "stale": stale_list}
 
 
 def enabled(cfg):
