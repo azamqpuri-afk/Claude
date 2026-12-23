@@ -56,6 +56,12 @@ def _expand(s):
     return {x for x in out if x}
 
 
+def _ge_numbers(ge):
+    """The matchable register numbers an ERP ge_no yields: ranges expand ("2381-82" -> 2381, 2382); a blank,
+    non-numeric or single-digit ge_no (like "1") yields none — it can never be a gate-register number."""
+    return {x for x in _expand(ge) if len(x) >= 2}
+
+
 def _entry_dir(kind):
     return {"inward": "in", "outward": "out"}.get(kind, "")
 
@@ -72,8 +78,8 @@ def match_entries(con, cfg, as_of=None):
     _passes, _by_gp, _by_ge = _erp_passes(con, cfg, lo, hi)
     by_ge = {}                                                # (canonical ge number, direction) -> [passes]
     for p in _passes:
-        if p.get("ge_no"):
-            by_ge.setdefault((_canon(p["ge_no"]), p["direction"]), []).append(p)
+        for num in _ge_numbers(p.get("ge_no")):               # the ERP ge_no can be a RANGE ("2381-82") -> 2381, 2382
+            by_ge.setdefault((num, p["direction"]), []).append(p)
     entries = con.execute("SELECT id, kind, register_no, e_date FROM gate_entries "
                           "WHERE kind IN ('inward','outward') AND state IN ('saved','locked')").fetchall()
     linked = waiting = 0
@@ -207,9 +213,9 @@ def gaps(con, cfg, as_of=None):
                 continue
             row = {"gatepass_id": p["gatepass_id"], "gp_no": p["gp_no"], "ge_no": p["ge_no"], "type": p["type"],
                    "direction": p["direction"], "party": p["party"], "vehicle": p["vehicle"], "gp_date": p["gp_date"]}
-            # a pass with no gate-entry number can NEVER match a register # - it is a data-quality finding, not a
-            # missing photo, so it is listed separately and kept out of the "no photo" gap.
-            (no_ge if not _digits(p["ge_no"]) else no_photo).append(row)
+            # a pass whose ge_no can't be a register number (blank, non-numeric, or a single digit like "1") can NEVER
+            # match a photo - it is a data-quality finding, not a missing photo, so it goes in its own list.
+            (no_photo if _ge_numbers(p["ge_no"]) else no_ge).append(row)
     return {"no_erp": no_erp, "no_photo": no_photo, "no_ge": no_ge, "cutover": cutover or None}
 
 

@@ -237,8 +237,10 @@ def physical_yarn_vs_live(con, cfg, day=None):
     live = {}
     try:
         from .textile import weft_stock
-        for r in weft_stock.positions(con, cfg, as_of=date.fromisoformat(day))["rows"]:
-            live[str(r["count"]).strip().lower()] = r["godown"]
+        if weft_stock.enabled(cfg):                          # a live comparison is meaningless without an opening stock
+            for r in weft_stock.positions(con, cfg, as_of=date.fromisoformat(day))["rows"]:
+                if r.get("opening"):                         # only counts with an opening have a real godown figure
+                    live[str(r["count"]).strip().lower()] = r["godown"]
     except Exception:
         live = {}
     out = []

@@ -1461,12 +1461,12 @@ class App:
         finally:
             con.close()
 
-    def gate_app_import_sheet(self):
-        """Run the one-time import of the old gate sheet. Owner. Idempotent."""
+    def gate_app_import_sheet(self, force=False):
+        """Run the one-time import of the old gate sheet. Owner. Re-runnable; refuses past cut-over unless force."""
         from .. import gate_migrate
         con = self._loading_con()
         try:
-            return gate_migrate.import_sheet(con, self.cfg)
+            return gate_migrate.import_sheet(con, self.cfg, force=bool(force))
         finally:
             con.close()
 
@@ -2734,7 +2734,7 @@ def handler(app):
                 if self.path == "/api/gate-app/daily":                   # Stage D: build the daily-summary PDF (owner)
                     return self._send(200, app.gate_app_daily(str(body.get("date", ""))))
                 if self.path == "/api/gate-app/import-sheet":            # Stage D: one-time import of the old sheet (owner)
-                    return self._send(200, app.gate_app_import_sheet())
+                    return self._send(200, app.gate_app_import_sheet(bool(body.get("force"))))
                 return self._send(200, app.gate_app_remove_photo(body.get("photo_id")))
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})

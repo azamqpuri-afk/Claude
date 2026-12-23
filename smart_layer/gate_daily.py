@@ -19,6 +19,31 @@ from .dates import dmy
 
 IMG_BUDGET = 2_000_000                                        # ~2 MB of inline thumbnail bytes per PDF
 
+# the built-in PDF font is latin-1 only, so map the symbols/Urdu we use to plain words and drop anything else it can't
+# draw (it would show as a black box). Reading times come through in Urdu on the old sheet.
+_SYM = {"✓": "OK", "⚠": "!", "■": "", "→": "->", "–": "-", "—": "-"}
+_READ_TIME = {"صبح": "Morning", "شام": "Evening"}
+
+
+def _pdf(s):
+    s = str(s or "")
+    for k, v in _SYM.items():
+        s = s.replace(k, v)
+    return s.encode("latin-1", "replace").decode("latin-1")
+
+
+def _bags_cones(bags, cones):
+    """'96 bags' / '3 bags 22 cones' / '5 cones' — whole parts only, empties dropped."""
+    def _n(v):
+        try:
+            f = float(str(v).replace(",", "") or 0)
+            return int(f) if f == int(f) else f
+        except (TypeError, ValueError):
+            return 0
+    b, c = _n(bags), _n(cones)
+    parts = ([f"{b} bags"] if b else []) + ([f"{c} cones"] if c else [])
+    return " ".join(parts) or "0"
+
 
 def day_signature(con, cfg, day):
     """A short hash of a day's content, so a rebuild happens only when something changed."""
@@ -88,7 +113,7 @@ class _Doc:
         self._need(14 * self.mm)
         self.y -= 4 * self.mm
         self.c.setFont("Helvetica-Bold", 12)
-        self.c.drawString(self.x, self.y, text)
+        self.c.drawString(self.x, self.y, _pdf(text))
         self.y -= 2 * self.mm
         self.c.setStrokeColorRGB(.8, .8, .8)
         self.c.line(self.x, self.y, self.W - 18 * self.mm, self.y)
@@ -97,7 +122,7 @@ class _Doc:
     def line(self, text, bold=False, indent=0):
         self._need(6 * self.mm)
         self.c.setFont("Helvetica-Bold" if bold else "Helvetica", 10)
-        for chunk in _wrap(str(text), 110):
+        for chunk in _wrap(_pdf(text), 110):
             self._need(5.2 * self.mm)
             self.c.drawString(self.x + indent * self.mm, self.y, chunk)
             self.y -= 5.2 * self.mm
@@ -172,10 +197,10 @@ def _render(cfg, day, data, drive):
     if not data["attendance"] and not data["att_missing"]:
         d.line("— none —", indent=2)
     for a in data["attendance"]:
-        d.line(f"{a['page']} — {a['photo_count']} photo(s)", bold=True, indent=2)
+        d.line(f"{a['page']} - {a['photo_count']} photo(s)", bold=True, indent=2)
         d.thumbs(a.get("photos") or [])
     for m in data["att_missing"]:
-        d.line(f"⚠ {m['page']} — no photo", indent=2)
+        d.line(f"MISSING - {m['page']} has no photo", indent=2)
     d.head("Guests")
     if not data["guests"]:
         d.line("— none —", indent=2)
@@ -191,10 +216,10 @@ def _render(cfg, day, data, drive):
         f = y["fields"]
         c = cmp.get(y["ref"], {})
         gap = ""
-        if c.get("live_kg") is not None:
-            gap = f" · physical {c['physical_kg']:,.0f} vs live {c['live_kg']:,.0f} kg ({c['diff']:+,.0f}{' ⚠' if c.get('alert') else ''})"
-        d.line(f"{y['ref']}: fresh {f.get('fresh_bags', 0)}b/{f.get('fresh_cones', 0)}c · "
-               f"rewind {f.get('rewind_bags', 0)}b/{f.get('rewind_cones', 0)}c{gap}", indent=2)
+        if c.get("live_kg") is not None:                     # only when weft stock is enabled and the count has an opening
+            gap = f" · physical {c['physical_kg']:,.0f} vs live {c['live_kg']:,.0f} kg ({c['diff']:+,.0f}{' GAP' if c.get('alert') else ''})"
+        d.line(f"{y['ref']}: fresh {_bags_cones(f.get('fresh_bags'), f.get('fresh_cones'))} · "
+               f"rewind {_bags_cones(f.get('rewind_bags'), f.get('rewind_cones'))}{gap}", indent=2)
     d.head("Beam stock")
     if not data["beam"]:
         d.line("— none —", indent=2)
@@ -205,7 +230,8 @@ def _render(cfg, day, data, drive):
         d.line("— none —", indent=2)
     for m in data["meter"]:
         vals = " · ".join(f"{k} {v}" for k, v in m["fields"].items() if k != "reading_time" and str(v).strip())
-        d.line(f"{m['ref'] or 'reading'}: {vals}", indent=2)
+        rt = _READ_TIME.get(str(m["ref"] or "").strip(), m["ref"] or "reading")
+        d.line(f"{rt}: {vals}", indent=2)
     return d.save()
 
 

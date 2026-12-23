@@ -4376,14 +4376,18 @@ function gaOwnerInit(){
       $("#ga-daily-msg").innerHTML=j.ok?(j.drive_link?('Built ✓ — <a href="'+esc(j.drive_link)+'" target="_blank">'+esc(j.name)+'</a>'):'Built ✓'):(j.error||"Could not build.");
     }).catch(function(){ db.disabled=false; $("#ga-daily-msg").textContent="Could not build."; }); }; }
   var ib=$("#ga-import-btn");
-  if(ib && !ib._wired){ ib._wired=true; ib.onclick=function(){
-    if(!confirm("Import the old gate sheet now? This is safe to run more than once (no duplicates).")) return;
-    $("#ga-import-msg").textContent="Importing…"; ib.disabled=true;
-    fetch("api/gate-app/import-sheet",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(r){return r.json();}).then(function(j){
-      ib.disabled=false;
-      if(j.ok){ var im=j.imported||{}; $("#ga-import-msg").textContent="Imported "+(j.total||0)+" ("+Object.keys(im).map(function(k){return k+" "+im[k];}).join(", ")+")"; gaLoadList(); }
-      else $("#ga-import-msg").textContent=j.error||"Import failed.";
-    }).catch(function(){ ib.disabled=false; $("#ga-import-msg").textContent="Import failed."; }); }; }
+  if(ib && !ib._wired){ ib._wired=true; ib.onclick=function(){ gaRunImport(false); }; }
+}
+function gaRunImport(force){
+  var ib=$("#ga-import-btn");
+  if(!force && !confirm("Import the old gate sheet now? Safe to run more than once — your edits/locked entries are kept.")) return;
+  $("#ga-import-msg").textContent="Importing…"; ib.disabled=true;
+  fetch("api/gate-app/import-sheet",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({force:!!force})}).then(function(r){return r.json();}).then(function(j){
+    ib.disabled=false;
+    if(j.ok){ var im=j.imported||{}; $("#ga-import-msg").textContent="Imported "+(j.total||0)+" ("+Object.keys(im).map(function(k){return k+" "+im[k];}).join(", ")+")"+(j.preserved?(" · kept "+j.preserved+" edited"):""); gaLoadList(); }
+    else if(j.needs_force){ if(confirm(j.error+"\n\nImport anyway?")) gaRunImport(true); else $("#ga-import-msg").textContent="Import cancelled."; }
+    else $("#ga-import-msg").textContent=j.error||"Import failed.";
+  }).catch(function(){ ib.disabled=false; $("#ga-import-msg").textContent="Import failed."; });
 }
 async function gaLoadGaps(){
   gaOwnerInit();

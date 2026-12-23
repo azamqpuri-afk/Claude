@@ -304,11 +304,14 @@ def cmd_gate_app(cfg, args):
     con = _store(cfg)
     if args.action == "import-sheet":
         from . import gate_migrate
-        res = gate_migrate.import_sheet(con, cfg)
+        res = gate_migrate.import_sheet(con, cfg, force=getattr(args, "force", False))
         if not res.get("ok"):
             print("Import failed:", res.get("error"))
+            if res.get("needs_force"):
+                print("  (re-run with --force to override)")
             return 1
-        print("Imported from the old sheet:", res["imported"], "- total", res["total"], "(idempotent; re-run is safe).")
+        print("Imported from the old sheet:", res["imported"], "- total", res["total"],
+              f"(preserved {res.get('preserved', 0)} rows edited/locked in Smart Layer; re-run is safe).")
         return 0
     if args.action == "daily":
         from . import gate_daily
@@ -1183,6 +1186,7 @@ def main(argv=None):
     gapp = sub.add_parser("gate-app")                     # item 20: the gate-app one-time sheet import / daily PDF
     gapp.add_argument("action", choices=["import-sheet", "daily"], help="import-sheet = one-time import of the old sheet; daily = build today's PDF")
     gapp.add_argument("--date")
+    gapp.add_argument("--force", action="store_true", help="re-import even after the cut-over date")
     mg = sub.add_parser("morning")
     mg.add_argument("--date")
     ns = sub.add_parser("night-sensor")

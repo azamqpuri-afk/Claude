@@ -98,12 +98,15 @@ def _have(con, table, src_key):
 
 
 def _purge_sheet(con):
-    """Remove everything a previous import wrote (source like 'sheet%') — its entries, records, their lines and photos —
-    so a re-import rebuilds cleanly (also fixing any old float-form keys). Owner-entered rows (source '') are untouched."""
-    ent = [r[0] for r in con.execute("SELECT id FROM gate_entries WHERE source LIKE 'sheet%'")]
-    rec = [r[0] for r in con.execute("SELECT id FROM gate_records WHERE source LIKE 'sheet%'")]
-    ent_kinds = ("inward", "outward", "store")
-    rec_kinds = ("attendance", "yarn_stock", "meter_solar", "guest", "beam_stock")
+    """Remove the rows a previous import wrote (source like 'sheet%') so a re-import rebuilds cleanly (also fixing any
+    old float-form keys). PRESERVES any imported row the owner has since touched in Smart Layer — locked, or edited
+    (updated_at > created_at) — those are skipped and not re-imported. Owner-entered rows (source '') are untouched.
+    Returns the number of preserved rows."""
+    keep = "AND state != 'locked' AND (updated_at IS NULL OR updated_at <= created_at)"
+    ent = [r[0] for r in con.execute(f"SELECT id FROM gate_entries WHERE source LIKE 'sheet%' {keep}")]
+    rec = [r[0] for r in con.execute(f"SELECT id FROM gate_records WHERE source LIKE 'sheet%' {keep}")]
+    preserved = (con.execute("SELECT COUNT(*) FROM gate_entries WHERE source LIKE 'sheet%'").fetchone()[0] - len(ent)
+                 + con.execute("SELECT COUNT(*) FROM gate_records WHERE source LIKE 'sheet%'").fetchone()[0] - len(rec))
     if ent:
         qs = ",".join("?" * len(ent))
         con.execute(f"DELETE FROM gate_app_photos WHERE entry_kind IN ('inward','outward','store') AND entry_id IN ({qs})", ent)
@@ -114,12 +117,19 @@ def _purge_sheet(con):
         con.execute(f"DELETE FROM gate_app_photos WHERE entry_kind IN ('attendance','yarn_stock','meter_solar','guest','beam_stock') "
                     f"AND entry_id IN ({qs})", rec)
         con.execute(f"DELETE FROM gate_records WHERE id IN ({qs})", rec)
+    return preserved
 
 
-def import_sheet(con, cfg):
-    """Import every tab of the old sheet. Idempotent. Returns a per-tab count dict, or {ok: False, error}."""
+def import_sheet(con, cfg, force=False):
+    """Import every tab of the old sheet. Re-runnable: it rebuilds its own rows from the sheet (the read-only source),
+    preserving any imported row the owner has since edited/locked. Once the cut-over date has passed it refuses without
+    force, so a stray re-run can't disturb live data. Returns a per-tab count dict (+ preserved), or {ok: False}."""
     if not gate_app.enabled(cfg):
         return {"ok": False, "error": "gate app is off"}
+    cutover = str(cfg["gate_app"].get("cutover_date") or "")[:10]
+    if cutover and not force and date.today().isoformat() > cutover:
+        return {"ok": False, "error": f"the gate app went live on {cutover}; re-importing the old sheet now could "
+                f"disturb live data. Re-run with --force (CLI) if you are sure.", "needs_force": True}
     raw, reason = _export_xlsx(cfg)
     if reason:
         return {"ok": False, "error": reason}
@@ -130,7 +140,7 @@ def import_sheet(con, cfg):
         return {"ok": False, "error": f"could not read the sheet: {str(e)[:150]}"}
     n = {}
     with con:
-        _purge_sheet(con)                                     # rebuild cleanly: re-run = same result, no duplicates
+        preserved = _purge_sheet(con)                         # rebuild cleanly, but keep rows edited/locked since import
         n["inward"] = _imp_gate(con, wb, "Inward Log", "inward")
         n["outward"] = _imp_gate(con, wb, "Outward Log", "outward")
         n["pending"] = _imp_pending(con, wb)
@@ -141,7 +151,7 @@ def import_sheet(con, cfg):
         n["yarn_stock"] = _imp_typed(con, cfg, wb, "Yarn Stock Log", "yarn_stock")
         n["beam_stock"] = _imp_typed(con, cfg, wb, "Beam Stock Log", "beam_stock")
         n["store"] = _imp_store(con, wb)
-    return {"ok": True, "imported": n, "total": sum(n.values())}
+    return {"ok": True, "imported": n, "total": sum(n.values()), "preserved": preserved}
 
 
 def _imp_gate(con, wb, tab, kind):
