@@ -328,6 +328,10 @@ DEFAULTS = {
         "read_slips": False,              # OFF (owner: in/out is photos-only, matched to the ERP by register #); the
                                           # Gemini slip-read engine is kept dormant and can be switched on per mill
         "read_queue_limit": 20,           # at most this many waiting slip photos read per sync tick (when read_slips on)
+        "cutover_date": "",               # the day the gate starts using this screen; blank = the "ERP passes with no
+                                          # photos" gap list (b) is OFF (don't flag passes from before the gate app)
+        "match_days": 3,                  # link an entry to an ERP gate pass within this many days of its date
+        "gap_hours": 24,                  # an unlinked entry older than this = "photos with no ERP gate pass"
         "attendance_groups": {},          # designation -> group (general / production); mill-specific, else defaults
         "duty_hours_12": ["SG", "SECURITY GUARD", "GUARD", "CHOWKIDAR"],    # designations on the 12h-with-2h-rest rule
         "general_report_time": "08:00", "general_end_time": "16:00", "general_rest_hours": 1.0},

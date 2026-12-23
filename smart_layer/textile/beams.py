@@ -296,8 +296,10 @@ def sizer_ledger(con, cfg, as_of=None):
 # lately): 'short' when sets have been coming back from this sizer, else 'overdue' once older than batch_overdue_days.
 
 def empty_beam_holdings(con, cfg, as_of=None):
-    """Per sizer: the open empty-beam batches, the net count still held (>=0), the last movement, and any
-    'set back short' / 'overdue' flags. Counts only; beam numbers are carried as info. Read-only on the ERP."""
+    """Per sizer: the count still HELD (the reliable fact = max(0, opening + sent - back) over the window), the totals,
+    whether it is flagged (held > 0 and the sizer has been quiet for batch_short_days — a recent return is 'in
+    progress'), and a SEPARATE 'likely short sets' list (batches whose next set came back with fewer beams, computed
+    before any credit — worded as likely because numbers swap). Counts only. Read-only on the ERP."""
     as_of = as_of or date.today()
     t = settings(cfg)
     own = t["own_beam_sizers"]
@@ -307,114 +309,93 @@ def empty_beam_holdings(con, cfg, as_of=None):
     # compare on the DATE part only, so a same-day receipt that carries a time is not excluded by a date-only as_of.
     rows = con.execute(
         "SELECT substr(move_date,1,10) d, COALESCE(doc_no,''), move_type, COALESCE(party_name,''), COALESCE(set_no,''), "
-        "COUNT(*), GROUP_CONCAT(COALESCE(beam_no,'')) FROM beam_movements "
+        "COUNT(*) FROM beam_movements "
         "WHERE move_type IN ('empty_to_sizer','empty_from_sizer','sized_received') "
         "AND substr(move_date,1,10) >= ? AND substr(move_date,1,10) <= ? "
         "GROUP BY d, doc_no, move_type, party_name, set_no ORDER BY d, (move_type='empty_to_sizer') DESC",
         (since, as_of.isoformat())).fetchall()
     sends, recvs = defaultdict(list), defaultdict(list)                       # sizer -> events
-    for d, doc, mt, sizer, set_no, n, beams in rows:
+    for d, doc, mt, sizer, set_no, n in rows:
         if not sizer or is_own_sizer(sizer, own):
             continue
         if mt == "empty_to_sizer":
-            sends[sizer].append({"date": d[:10], "doc": doc, "sent": n, "out": n, "consumed": 0,
-                                 "sets": [], "empties_back": 0, "last_back": None, "beams": beams})
+            sends[sizer].append({"date": d[:10], "doc": doc, "sent": n})
         else:
             recvs[sizer].append({"date": d[:10], "kind": "sized" if mt == "sized_received" else "empty",
                                  "set_no": set_no, "n": n})
     out = {}
     for sizer in sorted(set(sends) | set(recvs) | set(opening), key=str):
-        batches = []
-        if opening.get(sizer):
-            batches.append({"date": since, "doc": "opening", "sent": opening[sizer], "out": opening[sizer],
-                            "consumed": 0, "sets": [], "empties_back": 0, "last_back": None, "beams": ""})
-        batches += sends.get(sizer, [])
-        total_sent = sum(b["sent"] for b in batches)
+        bsends = sorted(sends.get(sizer, []), key=lambda b: b["date"])
+        total_sent = opening.get(sizer, 0) + sum(b["sent"] for b in bsends)
         total_back = sum(r["n"] for r in recvs.get(sizer, []))
-        # Returns close the oldest open batch first (credit carries - a return never sits idle, even if it exceeds what
-        # was sent to date). Processing receipts oldest-first keeps the set attribution sensible for the card text.
-        for r in sorted(recvs.get(sizer, []), key=lambda r: r["date"]):
-            remaining = r["n"]
-            for b in batches:
-                if remaining <= 0:
-                    break
-                take = min(b["out"], remaining)
-                if take <= 0:
-                    continue
-                b["out"] -= take
-                b["consumed"] += take
-                b["last_back"] = r["date"]
-                if r["kind"] == "sized" and r["set_no"]:
-                    b["sets"].append(r["set_no"])
-                else:
-                    b["empties_back"] += take
-                remaining -= take
-        held = sum(b["out"] for b in batches)                                 # == max(0, opening + sent - back)
-        overflow = max(0, total_back - total_sent)                            # returned more than sent in the window
-        last_set = max([r["date"] for r in recvs.get(sizer, []) if r["kind"] == "sized"], default=None)
+        held = max(0, total_sent - total_back)                                # the fact: numbers swap, so count is truth
+        returned_older = total_back > total_sent                              # returned beams sent before holdings_since
         last_back = max([r["date"] for r in recvs.get(sizer, [])], default=None)
         quiet = last_back is None or (as_of - date.fromisoformat(last_back)).days >= short_days
-        alerts = []
-        for b in batches:                                                     # still-out batches, oldest first
-            if b["out"] <= 0 or not quiet:                                    # a recent return = in progress, don't flag
-                continue
-            age = (as_of - date.fromisoformat(b["date"])).days
-            if last_set is not None:                                          # sets come back from this sizer -> 'short'
-                if age >= short_days:
-                    alerts.append({"kind": "short", "batch": b})
-            elif age >= overdue_days:                                         # nothing ever came back -> 'overdue'
-                alerts.append({"kind": "overdue", "batch": b})
-        last_move = max([b["date"] for b in batches] + [r["date"] for r in recvs.get(sizer, [])] + [since])
-        out[sizer] = {"sizer": sizer, "held": held, "sent": total_sent, "back": total_back,
-                      "open_batches": [b for b in batches if b["out"] > 0], "all_batches": batches,
-                      "overflow": overflow, "returned_older": overflow > 0, "last_move": last_move, "alerts": alerts}
+        # likely-short sets: pair each batch with the NEXT sized set for this sizer; flag when that set had fewer beams
+        # than the batch sent (before any credit). "Likely" because the sizer may have returned the rest under swapped
+        # numbers or a later set.
+        sized = sorted([r for r in recvs.get(sizer, []) if r["kind"] == "sized"], key=lambda r: r["date"])
+        short_sets = []
+        for b in bsends:
+            nxt = next((r for r in sized if r["date"] >= b["date"]), None)
+            if nxt and nxt["n"] < b["sent"]:
+                short_sets.append({"date": b["date"], "doc": b["doc"], "sent": b["sent"],
+                                   "set_no": nxt["set_no"], "got": nxt["n"], "short": b["sent"] - nxt["n"]})
+        oldest_batch = bsends[0]["date"] if bsends else since
+        flagged = held > 0 and quiet and (as_of - date.fromisoformat(oldest_batch)).days >= short_days
+        last_move = max([b["date"] for b in bsends] + [r["date"] for r in recvs.get(sizer, [])] + [since])
+        out[sizer] = {"sizer": sizer, "held": held, "sent": total_sent, "back": total_back, "since": since,
+                      "returned_older": returned_older, "last_move": last_move, "flagged": flagged,
+                      "short_sets": short_sets}
     return out
 
 
-def _batch_line(sizer, b):
-    """One alert line for a short/overdue batch, in the owner's words."""
-    came = ""
-    if b["sets"]:
-        came = " (set " + ", ".join(b["sets"][:4]) + (" ..." if len(b["sets"]) > 4 else "") + ")"
-    elif b["empties_back"]:
-        came = " (empties)"
-    doc = f" (doc {b['doc']})" if b["doc"] and b["doc"] != "opening" else ""
-    if b["consumed"] > 0:
-        return (f"{sizer}: {b['sent']} empties sent {dmy(b['date'])}{doc}, only {b['consumed']} came back{came} "
-                f"- {b['out']} still with them")
-    return f"{sizer}: {b['sent']} empties sent {dmy(b['date'])}{doc} not back - {b['out']} still with them"
+def _held_fact(sizer, h):
+    """The reliable sentence: the count still held, with the sent/back totals behind it."""
+    return (f"{sizer}: {h['held']} empty beam(s) still with them "
+            f"(sent {h['sent']}, back {h['back']} since {dmy(h['since'])})")
+
+
+def _short_sets_text(h):
+    """The 'likely short' note (numbers swap, so it is a hint, not a fact)."""
+    if not h["short_sets"]:
+        return ""
+    bits = [f"{dmy(s['date'])} doc {s['doc'] or '?'}: {s['sent']} sent, set {s['set_no'] or '?'} had {s['got']}"
+            for s in h["short_sets"][:6]]
+    return "Likely short: " + "; ".join(bits) + ("; ..." if len(h["short_sets"]) > 6 else "")
 
 
 def empty_beam_batch_report(con, cfg, as_of=None):
-    """The 'Empty beams with sizers' card: net count held per sizer, each open batch (date, doc, sent/back/out),
-    last movement, and the short/overdue flags. Counts only; numbers can swap, so they are info."""
+    """The 'Empty beams with sizers' card: the count held per sizer (the fact) with the sent/back totals, the likely-
+    short sets (a hint, since numbers swap), and the last movement."""
     as_of = as_of or date.today()
-    since = str(settings(cfg).get("holdings_since") or "2025-01-01")[:10]
     held = empty_beam_holdings(con, cfg, as_of)
-    out, flagged = [], []
+    out = []
     for sizer, h in sorted(held.items(), key=lambda kv: (-kv[1]["held"], kv[0])):
         if h["held"] <= 0 and not h["returned_older"]:
             continue
-        batch_txt = "; ".join(f"{dmy(b['date'])} doc {b['doc'] or '?'}: {b['sent']} sent / {b['consumed']} back / {b['out']} out"
-                              for b in h["open_batches"]) or ("returned older beams" if h["returned_older"] else "-")
-        note = " ".join(([f"{len(h['alerts'])} to chase"] if h["alerts"] else [])
-                        + ([f"returned more than sent since {dmy(since)}"] if h["returned_older"] else []))
-        out.append([sizer, h["held"], h["sent"], h["back"], batch_txt, dmy(h["last_move"]), note])
-        flagged += [_batch_line(sizer, a["batch"]) for a in h["alerts"]]
-    summary = ["Empty beams still with sizers, by count (beam numbers swap, so counts are the truth)."]
+        note = []
+        if h["flagged"]:
+            note.append("to chase")
+        if h["returned_older"]:
+            note.append(f"returned more than sent since {dmy(h['since'])}")
+        out.append([sizer, h["held"], h["sent"], h["back"], _short_sets_text(h) or "-", dmy(h["last_move"]),
+                    " · ".join(note)])
+    summary = ["Empty beams still with sizers, by COUNT — the reliable figure (beam numbers swap between sends).",
+               "'Likely short' pairs a batch with its next set and is a hint to check, not a proven shortfall."]
+    flagged = [_held_fact(s, h) + (". " + _short_sets_text(h) if h["short_sets"] else "")
+               for s, h in sorted(held.items(), key=lambda kv: (-kv[1]["held"], kv[0])) if h["flagged"]]
     if flagged:
         summary.append("To chase: " + " | ".join(flagged))
     return Report(f"Empty beams with sizers - {dmy(as_of)}",
-                  ["Sizer", "Held now", "Sent", "Back", "Open batches", "Last movement", "Note"], out, summary)
+                  ["Sizer", "Held now", "Sent", "Back", "Likely short sets", "Last movement", "Note"], out, summary)
 
 
 def empty_beam_morning_line(con, cfg, as_of=None):
-    """A morning-summary line only when something is short/overdue: '🪵 Beams with sizers: Manzoor 2 (since dd/mm/yyyy)'."""
+    """A morning line only when a sizer is holding beams and has gone quiet:
+    '🪵 Beams with sizers: Manzoor 2 (sent 90 / back 88 since 01/01/2025)'."""
     held = empty_beam_holdings(con, cfg, as_of or date.today())
-    bits = []
-    for sizer, h in sorted(held.items(), key=lambda kv: (-kv[1]["held"], kv[0])):
-        if not h["alerts"]:
-            continue
-        oldest = min(a["batch"]["date"] for a in h["alerts"])
-        bits.append(f"{sizer} {h['held']} (since {dmy(oldest)})")
+    bits = [f"{s} {h['held']} (sent {h['sent']} / back {h['back']} since {dmy(h['since'])})"
+            for s, h in sorted(held.items(), key=lambda kv: (-kv[1]["held"], kv[0])) if h["flagged"]]
     return "🪵 Beams with sizers: " + "; ".join(bits) if bits else ""

@@ -278,22 +278,22 @@ def beam_sizer_alerts(cfg, con):
         held = beams.empty_beam_holdings(con, cfg)
     except Exception:
         return 0
-    flags = [(s, a) for s, h in held.items() for a in h["alerts"]]
-    key = lambda s, a: f"{s}|{a['batch']['doc']}|{a['batch']['date']}|{a['kind']}"   # noqa: E731
-    allkeys = {key(s, a) for s, a in flags}
+    flags = [(s, h) for s, h in held.items() if h["flagged"]]
+    key = lambda s, h: f"{s}|{h['held']}"                   # noqa: E731  (re-alert if the held count changes)
+    allkeys = {key(s, h) for s, h in flags}
     done = set(store.get_state(con, "beam_sizer_pushed", []) or [])
     first_run = store.get_state(con, "beam_sizer_seeded", None) is None
     if first_run:                                           # seed existing shortfalls silently (shown on the card)
         store.set_state(con, "beam_sizer_pushed", sorted(done | allkeys)[-5000:])
         store.set_state(con, "beam_sizer_seeded", True)
         return 0
-    new = [(s, a) for s, a in flags if key(s, a) not in done]
+    new = [(s, h) for s, h in flags if key(s, h) not in done]
     sent = 0
-    for s, a in new:
-        b = a["batch"]
-        outbox.queue(con, f"beamsizer-{key(s, a)}",
-                     f"🪵 Empty beams {'short' if a['kind'] == 'short' else 'overdue'} — {s}",
-                     beams._batch_line(s, b) + ". Counts only (beam numbers swap); check with the sizer.",
+    for s, h in new:
+        short = beams._short_sets_text(h)
+        outbox.queue(con, f"beamsizer-{key(s, h)}", f"🪵 Empty beams with {s}",
+                     beams._held_fact(s, h) + (". " + short if short else "")
+                     + ". Counts only (beam numbers swap); check with the sizer.",
                      priority="high", tags="warning")
         sent += 1
     store.set_state(con, "beam_sizer_pushed", sorted(done | allkeys)[-5000:])

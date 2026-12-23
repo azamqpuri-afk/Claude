@@ -1965,21 +1965,22 @@ def test_v0256_sizer_empty_beam_batches():
     con.commit()
 
     h = beams.empty_beam_holdings(con, cfg, _date(2026, 12, 23))
-    assert h["MANZOOR"]["held"] == 2 and [a["kind"] for a in h["MANZOOR"]["alerts"]] == ["short"]
-    assert h["RAFI"]["held"] == 4 and not h["RAFI"]["alerts"]                       # came back yesterday: in progress
-    assert h["OVERDUECO"]["held"] == 3 and [a["kind"] for a in h["OVERDUECO"]["alerts"]] == ["overdue"]
-    assert h["SAMEDAY"]["held"] == 0 and not h["SAMEDAY"]["alerts"]                  # same-day send+receipt squares off
-    assert h["HAJI"]["held"] == 0 and h["HAJI"]["returned_older"] and not h["HAJI"]["alerts"]   # negative clamps to 0
+    # held is the FACT (max(0, sent-back)); it is never credited to the wrong batch in the text.
+    assert h["MANZOOR"]["held"] == 2 and h["MANZOOR"]["flagged"]                    # sent 4, back 2 -> 2, quiet -> flag
+    assert [s["set_no"] for s in h["MANZOOR"]["short_sets"]] == ["250142"]          # the set that came back short
+    assert h["RAFI"]["held"] == 4 and not h["RAFI"]["flagged"]                      # came back yesterday: in progress
+    assert h["OVERDUECO"]["held"] == 3 and h["OVERDUECO"]["flagged"] and not h["OVERDUECO"]["short_sets"]  # overdue
+    assert h["SAMEDAY"]["held"] == 0 and not h["SAMEDAY"]["flagged"]                # same-day send+receipt squares off
+    assert h["HAJI"]["held"] == 0 and h["HAJI"]["returned_older"] and not h["HAJI"]["flagged"]   # clamps to 0
     assert h["CREDIT"]["held"] == 2                                                  # early excess carried forward
-    c2 = [b for b in h["CREDIT"]["open_batches"] if b["doc"] == "C2"]
-    assert len(c2) == 1 and c2[0]["out"] == 2 and not any(b["doc"] == "C1" for b in h["CREDIT"]["open_batches"])
     # the same-day-with-time receipt is counted (held 0), proving it is not excluded on its own day
     assert beams.empty_beam_holdings(con, cfg, _date(2026, 12, 22))["TIMED"]["held"] == 0
     line = beams.empty_beam_morning_line(con, cfg, _date(2026, 12, 23))
-    assert "MANZOOR 2 (since 03/07/2025)" in line and "OVERDUECO 3" in line and "RAFI" not in line
+    assert "MANZOOR 2 (sent 4 / back 2 since 01/01/2025)" in line and "OVERDUECO 3" in line and "RAFI" not in line
     rep = beams.empty_beam_batch_report(con, cfg, _date(2026, 12, 23))
-    assert any("MANZOOR: 4 empties sent 03/07/2025 (doc 136), only 2 came back (set 250142) - 2 still with them" in s
-               for s in rep.summary)
+    # the card states the held count as the fact and the short set only as a "likely" hint
+    assert any("MANZOOR: 2 empty beam(s) still with them (sent 4, back 2 since 01/01/2025)" in s for s in rep.summary)
+    assert any("Likely short: 03/07/2025 doc 136: 4 sent, set 250142 had 2" in s for s in rep.summary)
 
     # no push blast on the first run: the existing shortfalls are seeded silently (still shown on the card above)
     from smart_layer import pushes

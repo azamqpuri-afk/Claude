@@ -292,6 +292,12 @@ def create(con):
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, entry_kind TEXT, entry_id INTEGER, at TEXT, who TEXT, role TEXT, "
                 " field TEXT, old_value TEXT, new_value TEXT, action TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_gate_entry_history_e ON gate_entry_history (entry_kind, entry_id)")
+    # item 20 (stage A): the auto match of a gate entry to the ERP gate pass(es), by direction + register # (= ge_no)
+    # + date. One row per (entry, matched ERP slip); rebuilt each sync. Read-only on the ERP - just a link table here.
+    con.execute("CREATE TABLE IF NOT EXISTS gate_erp_links "
+                "(entry_id INTEGER, gatepass_id TEXT, gp_no TEXT, ge_no TEXT, gp_type TEXT, direction TEXT, "
+                " party TEXT, vehicle TEXT, gp_date TEXT, matched_at TEXT, PRIMARY KEY (entry_id, gatepass_id))")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_erp_links_gp ON gate_erp_links (gatepass_id)")
     # the other gate screens (attendance / guest / meter / yarn-stock / beam-stock) - one row per record, body in JSON
     con.execute("CREATE TABLE IF NOT EXISTS gate_records "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, r_date TEXT, page TEXT, ref TEXT, body_json TEXT, "
