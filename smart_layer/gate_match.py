@@ -129,6 +129,40 @@ def photos_for_gatepass(con, gatepass_id):
                 "WHERE k.gatepass_id=? ORDER BY p.id", (gatepass_id,))]
 
 
+def photos_by_gatepass(con, ids=None):
+    """{gatepass_id: [{role, drive_link, filename, entry_id}]} for a list of ERP slips (or all linked slips when ids is
+    None). One query - for the Gate tab / approval cards / search to show a 📷 on a matched gate pass."""
+    sql = ("SELECT k.gatepass_id, p.role, p.drive_link, p.filename, p.entry_id FROM gate_erp_links k "
+           "JOIN gate_app_photos p ON p.entry_id = k.entry_id")
+    args = ()
+    if ids:
+        ids = [str(i) for i in ids]
+        sql += " WHERE k.gatepass_id IN (%s)" % ",".join("?" * len(ids))
+        args = tuple(ids)
+    sql += " ORDER BY p.id"
+    out = {}
+    for gid, role, link, fn, eid in con.execute(sql, args):
+        out.setdefault(gid, []).append({"role": role, "drive_link": link, "filename": fn, "entry_id": eid})
+    return out
+
+
+def photos_by_number(con):
+    """{"<dir>|<digits>": [photos]} keyed by BOTH the printed gp_no and the ge_no of each matched slip, so the views
+    that show a printed number (gate register, search, approval cards) can find a slip's photos without its id."""
+    out = {}
+    for gp, ge, direc, role, link, fn, eid in con.execute(
+            "SELECT k.gp_no, k.ge_no, k.direction, p.role, p.drive_link, p.filename, p.entry_id FROM gate_erp_links k "
+            "JOIN gate_app_photos p ON p.entry_id = k.entry_id ORDER BY p.id"):
+        photo = {"role": role, "drive_link": link, "filename": fn, "entry_id": eid}
+        for no in (gp, ge):
+            d = "".join(ch for ch in str(no or "") if ch.isdigit())
+            if d:
+                out.setdefault(f"{direc}|{d}", [])
+                if photo not in out[f"{direc}|{d}"]:
+                    out[f"{direc}|{d}"].append(photo)
+    return out
+
+
 def gaps(con, cfg, as_of=None):
     """The owner's two gap lists. (a) entries with photos but no ERP link, older than gap_hours; (b) ERP gate passes
     from the cut-over date with no gate photos. Returns {no_erp: [...], no_photo: [...], cutover: iso-or-None}."""
@@ -152,16 +186,18 @@ def gaps(con, cfg, as_of=None):
             old = True
         if old and con.execute("SELECT 1 FROM gate_app_photos WHERE entry_id=? LIMIT 1", (eid,)).fetchone():
             no_erp.append({"entry_id": eid, "kind": kind, "register_no": reg, "e_date": str(edate or "")[:10]})
-    no_photo = []                                                            # (b) ERP passes, no photos (from cut-over)
+    no_photo, no_ge = [], []                                                 # (b) ERP passes, no photos (from cut-over)
     if cutover:
         _passes, _by_gp, _by_ge = _erp_passes(con, cfg, cutover, as_of.isoformat())
         for p in _passes:
             if p["direction"] not in ("in", "out") or p["gatepass_id"] in linked_ids:
                 continue
-            no_photo.append({"gatepass_id": p["gatepass_id"], "gp_no": p["gp_no"], "ge_no": p["ge_no"],
-                             "type": p["type"], "direction": p["direction"], "party": p["party"],
-                             "vehicle": p["vehicle"], "gp_date": p["gp_date"]})
-    return {"no_erp": no_erp, "no_photo": no_photo, "cutover": cutover or None}
+            row = {"gatepass_id": p["gatepass_id"], "gp_no": p["gp_no"], "ge_no": p["ge_no"], "type": p["type"],
+                   "direction": p["direction"], "party": p["party"], "vehicle": p["vehicle"], "gp_date": p["gp_date"]}
+            # a pass with no gate-entry number can NEVER match a register # - it is a data-quality finding, not a
+            # missing photo, so it is listed separately and kept out of the "no photo" gap.
+            (no_ge if not _digits(p["ge_no"]) else no_photo).append(row)
+    return {"no_erp": no_erp, "no_photo": no_photo, "no_ge": no_ge, "cutover": cutover or None}
 
 
 def morning_line(con, cfg, as_of=None):

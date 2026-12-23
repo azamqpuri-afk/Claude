@@ -2009,6 +2009,7 @@ def test_v0256_gate_app_erp_match():
     gp("IGP-5289", "5289", "in", "XYZ YARN", "LES 999", "2026-12-20")      # the range 5288-89 should reach this too
     gp("OGP-5288", "5288", "out", "OUT CO", "VEH 1", "2026-12-20")         # same ge, OTHER direction -> must NOT match
     gp("IGP-7777", "7777", "in", "NOPHOTO CO", "VEH 2", "2026-12-20")      # no entry -> gap (b)
+    gp("TO_SIZING-9", "", "out", "RAFI", "MLJ-8947", "2026-12-20", "TO_SIZING")   # no ge_no -> data-quality list, not (b)
     con.commit()
 
     r = gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-12-20", "register_no": "5288-89",
@@ -2032,10 +2033,17 @@ def test_v0256_gate_app_erp_match():
     # photos surface on the ERP gate pass (for the Gate tab / approvals / search)
     ph = gate_match.photos_for_gatepass(con, "IGP-5288")
     assert len(ph) == 1 and ph[0]["role"] == "vehicle"
+    bynum = gate_match.photos_by_number(con)                              # keyed by printed no + direction
+    assert bynum.get("in|5288") and bynum["in|5288"][0]["role"] == "vehicle"
+    from smart_layer.reports import gatepass as gpr                       # the Gate-tab register shows a 📷 count
+    rep2 = gpr.register(con, cfg)
+    assert rep2.columns[-1] == "📷" and any(row[-1] == "📷 1" for row in rep2.rows)
     g = gate_match.gaps(con, cfg, _date(2026, 12, 23))
     assert [x["register_no"] for x in g["no_erp"]] == ["6000"]             # (a) photos, no ERP pass
     nophoto = {x["gatepass_id"] for x in g["no_photo"]}
     assert "IGP-7777" in nophoto and "OGP-5288" in nophoto and "IGP-5288" not in nophoto   # (b) ERP passes, no photo
+    assert "TO_SIZING-9" not in nophoto                                    # a blank ge_no pass is NOT a missing photo
+    assert {x["gatepass_id"] for x in g["no_ge"]} == {"TO_SIZING-9"}       # it is a separate data-quality finding
     assert "no ERP gate pass" in gate_match.morning_line(con, cfg, _date(2026, 12, 23))
 
 

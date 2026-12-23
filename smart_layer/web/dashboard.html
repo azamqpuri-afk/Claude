@@ -4127,6 +4127,29 @@ var loaded={};
 /* ---------- 0.25.6 item 7: Spotlight search ---------- */
 var SPOT={t:null, seq:0};
 var SPOT_ICON={gatepass:"🚪",dispatch:"📦",approval:"✅",loading:"📦",folding:"🧵",party:"🏷",contract:"📄",loom:"🧰",beam:"🪵",count:"🧶",employee:"👤"};
+var GCAM=[];
+function gcamStash(photos){ GCAM.push(photos||[]); return GCAM.length-1; }     // park a photo list for a 📷 click
+function gatePhotoBox(photos){                                                  // a simple lightbox of the gate photos
+  if(!photos||!photos.length) return;
+  var ov=document.createElement("div");
+  ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px";
+  ov.innerHTML='<div style="background:var(--card,#fff);color:var(--ink,#111);border-radius:12px;max-width:560px;width:100%;max-height:86vh;overflow:auto;padding:14px">'+
+    '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b>🚪 Gate photos ('+photos.length+')</b>'+
+    '<button class="btn ghost" id="gpb-x">✕</button></div>'+
+    '<div style="display:flex;flex-direction:column;gap:8px">'+photos.map(function(p){
+      return '<a href="'+esc(p.drive_link||"#")+'" target="_blank" rel="noopener" class="tag ok" style="display:block;padding:8px">'+
+        '📷 '+esc(p.role||"photo")+' — '+esc(p.filename||"open in Drive")+'</a>';
+    }).join("")+'</div>'+
+    '<p class="muted" style="font-size:11px;margin-top:8px">Photos open in the owner\'s Google Drive.</p></div>';
+  ov.onclick=function(e){ if(e.target===ov||e.target.id==="gpb-x") document.body.removeChild(ov); };
+  document.body.appendChild(ov);
+}
+function gateOpenPhotos(no, dir, id){                                           // fetch then show (for approval cards)
+  var qs=id?("id="+encodeURIComponent(id)):("no="+encodeURIComponent(no||"")+"&dir="+encodeURIComponent(dir||""));
+  fetch("api/gate-app/photos?"+qs).then(function(r){return r.ok?r.json():{photos:[]};}).then(function(j){
+    if(j.photos&&j.photos.length) gatePhotoBox(j.photos); else alert("No gate photos matched to this gate pass yet.");
+  }).catch(function(){});
+}
 function spotHide(){ var r=$("#spot-res"); if(r){ r.style.display="none"; r.innerHTML=""; } }
 function spotRun(){
   var q=$("#spot-q").value.trim();
@@ -4136,17 +4159,22 @@ function spotRun(){
     if(my!==SPOT.seq) return;                                   // a newer keystroke already fired
     var res=$("#spot-res");
     if(!j.groups||!j.groups.length){ res.innerHTML='<div class="muted" style="padding:10px">No matches.</div>'; res.style.display=""; return; }
+    GCAM=[];                                                             // reset the per-render 📷 photo stash
     res.innerHTML=j.groups.map(function(g){
       return '<div style="padding:6px 8px 2px;font-size:11px;font-weight:600;color:var(--muted,#667);text-transform:uppercase;letter-spacing:.04em">'+esc(g.label)+'</div>'+
         g.rows.map(function(r){
           var sub=[r.date?dshort(r.date):"", r.party, r.fig].filter(Boolean).map(esc).join(" · ");
+          var cam=(r.photos&&r.photos.length)?' <span class="gcam" data-i="'+gcamStash(r.photos)+'" title="gate photos" style="cursor:pointer">📷'+r.photos.length+'</span>':'';
           return '<div class="spot-row" tabindex="0" style="padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;gap:8px;align-items:baseline" '+
             'data-kind="'+esc(r.kind)+'" data-gotab="'+esc(r.tab||"")+'" data-arg="'+esc(r.arg||"")+'" data-key="'+esc(r.key||"")+'">'+
-            '<span>'+(SPOT_ICON[r.kind]||"•")+'</span><span style="flex:1"><b>'+esc(r.title)+'</b>'+(sub?'<div class="muted" style="font-size:12px">'+sub+'</div>':'')+'</span></div>';
+            '<span>'+(SPOT_ICON[r.kind]||"•")+'</span><span style="flex:1"><b>'+esc(r.title)+'</b>'+cam+(sub?'<div class="muted" style="font-size:12px">'+sub+'</div>':'')+'</span></div>';
         }).join("")+
         (g.more?'<div class="muted" style="padding:2px 10px 8px;font-size:12px">+ '+g.more+' more — refine the search</div>':'');
     }).join("");
     res.style.display="";
+    res.querySelectorAll(".gcam").forEach(function(c){                   // 📷 opens the gate-photo lightbox
+      c.onclick=function(ev){ ev.stopPropagation(); gatePhotoBox(GCAM[+c.dataset.i]||[]); };
+    });
     res.querySelectorAll(".spot-row").forEach(function(el){
       var go=function(){ spotOpen({kind:el.dataset.kind, tab:el.dataset.gotab, arg:el.dataset.arg, key:el.dataset.key}); };
       el.onclick=go; el.onkeydown=function(e){ if(e.key==="Enter") go(); };
@@ -4279,13 +4307,15 @@ async function gaLoadGaps(){
   var box=$("#ga-gaps"); if(!box) return;
   var card=$("#ga-gaps-card"); if(card) card.style.display="";
   var g; try{ g=await (await fetch("api/gate-app/gaps")).json(); }catch(e){ return; }
-  var a=(g.no_erp||[]), b=(g.no_photo||[]);
-  if(!a.length && !b.length){ box.innerHTML='<p class="muted" style="padding:6px">No gate gaps — every photo set is matched and every ERP pass has photos.</p>'; return; }
+  var a=(g.no_erp||[]), b=(g.no_photo||[]), c=(g.no_ge||[]);
+  if(!a.length && !b.length && !c.length){ box.innerHTML='<p class="muted" style="padding:6px">No gate gaps — every photo set is matched and every ERP pass has photos.</p>'; return; }
   var h='';
   if(a.length) h+='<p style="margin:6px 0 2px"><b>⚠ Gate photos with no ERP gate pass yet ('+a.length+')</b> — the truck crossed; the office hasn\'t keyed it.</p><ul style="margin:0 0 8px;padding-inline-start:18px">'+
     a.map(function(x){return '<li>'+esc((x.kind==="inward"?"IN":"OUT"))+' reg '+esc(x.register_no||"?")+' · '+dshort(x.e_date)+'</li>';}).join("")+'</ul>';
-  if(b.length) h+='<p style="margin:6px 0 2px"><b>⚠ ERP gate passes with no photo ('+b.length+')</b> — keyed, but the gate missed the photo.</p><ul style="margin:0;padding-inline-start:18px">'+
+  if(b.length) h+='<p style="margin:6px 0 2px"><b>⚠ ERP gate passes with no photo ('+b.length+')</b> — keyed, but the gate missed the photo.</p><ul style="margin:0 0 8px;padding-inline-start:18px">'+
     b.slice(0,50).map(function(x){return '<li>'+esc((x.direction==="in"?"IN":"OUT"))+' '+esc(x.type||"")+' '+esc(x.gp_no||x.ge_no||"?")+' · '+esc(x.party||"")+' · '+dshort(x.gp_date)+'</li>';}).join("")+(b.length>50?'<li class="muted">… +'+(b.length-50)+' more</li>':'')+'</ul>';
+  if(c.length) h+='<p style="margin:6px 0 2px"><b>ℹ ERP gate passes with no gate-register no ('+c.length+')</b> — ask the office to enter the gate register no; these can never be matched to a photo.</p><ul style="margin:0;padding-inline-start:18px">'+
+    c.slice(0,50).map(function(x){return '<li>'+esc((x.direction==="in"?"IN":"OUT"))+' '+esc(x.type||"")+' '+esc(x.gp_no||"?")+' · '+esc(x.party||"")+' · '+dshort(x.gp_date)+'</li>';}).join("")+(c.length>50?'<li class="muted">… +'+(c.length-50)+' more</li>':'')+'</ul>';
   box.innerHTML=h;
 }
 async function gaEdit(id){
@@ -4796,7 +4826,14 @@ function initApprovals(){
   loadApprovals();
 }
 
+var APPR_PHOTOS={};                                       // {"<dir>|<digits>": [gate photos]} for the 📷 on cards
+function apprPhotosFor(no){
+  var d=String(no||"").replace(/\D/g,""); if(!d) return [];
+  return (APPR_PHOTOS["in|"+d]||[]).concat(APPR_PHOTOS["out|"+d]||[]);
+}
 function loadApprovals(){
+  fetch("api/gate-app/photos?all=1").then(function(r){return r.ok?r.json():{map:{}};})
+    .then(function(j){ APPR_PHOTOS=j.map||{}; }).catch(function(){ APPR_PHOTOS={}; });
   Promise.all([
     fetch("api/approvals/overview").then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; }),
     fetch("api/approvals/board").then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; })
@@ -4960,7 +4997,8 @@ function apprCard(r){
     + '<div style="flex:1;min-width:0">'
     +   '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+badge+urgent
     +     '<span class="spacer" style="flex:1"></span><span class="muted">'+apprDMY(r.erp_date)+'</span></div>'
-    +   '<div style="font-weight:600;margin:4px 0">'+esc(r.title || (r._tname+" "+r.erp_no))+'</div>'
+    +   '<div style="font-weight:600;margin:4px 0">'+esc(r.title || (r._tname+" "+r.erp_no))
+    +     (apprPhotosFor(r.erp_no).length ? ' <span class="appr-cam tag ok" style="cursor:pointer;font-size:11px" title="gate photos">📷 '+apprPhotosFor(r.erp_no).length+'</span>' : '')+'</div>'
     +   rnote
     +   enote
     +   cline
@@ -4976,6 +5014,8 @@ function wireApprCard(r){
   var card = document.getElementById(apprCardId(r)); if(!card) return;
   var th = card.querySelector(".appr-thumb");            // tap the thumbnail to open the full PDF (phone-friendly)
   if(th) th.onclick = function(){ window.open("api/approvals/pdf?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank"); };
+  var cam = card.querySelector(".appr-cam");             // 📷 opens the gate photos matched to this gate pass
+  if(cam) cam.onclick = function(){ gatePhotoBox(apprPhotosFor(r.erp_no)); };
   var act = card.querySelector(".appr-actions"), owner = (APPR.role==="full"||APPR.role==="owner");
   var html = apprBtn("Preview");
   if(r.state==="approved" || r.state==="withdrawn") html += apprBtn("View signed");

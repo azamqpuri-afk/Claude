@@ -1332,6 +1332,27 @@ class App:
         finally:
             con.close()
 
+    def gate_app_photos(self, no="", direc="", gatepass_id="", want_all=False):
+        """The gate photos matched to an ERP gate pass (by its id, or by printed number + direction) — for the Gate
+        tab / approval cards / Spotlight to show and open them. With want_all, the whole by-number map (for a screen
+        that annotates many rows at once, e.g. the approval cards)."""
+        from .. import gate_match
+        con = self._loading_con()
+        try:
+            if want_all:
+                return {"map": gate_match.photos_by_number(con)}
+            if gatepass_id:
+                return {"photos": gate_match.photos_for_gatepass(con, gatepass_id)}
+            d = "".join(ch for ch in str(no or "") if ch.isdigit())
+            if not d:
+                return {"photos": []}
+            idx = gate_match.photos_by_number(con)
+            dirn = "in" if "in" in str(direc or "").lower() else ("out" if "out" in str(direc or "").lower() else "")
+            got = idx.get(f"{dirn}|{d}") if dirn else (idx.get(f"in|{d}") or []) + (idx.get(f"out|{d}") or [])
+            return {"photos": got or []}
+        finally:
+            con.close()
+
     def gate_app_save(self, data, who, role):
         from .. import gate_app
         con = self._loading_con()
@@ -2340,7 +2361,9 @@ def handler(app):
                 prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
                 return self._emit(200, app.search(prm.get("q", ""), role), "application/json; charset=utf-8", {})
             if path.startswith("/api/gate-app"):                         # 0.25.6 item 20: the gate screens ('reports' + owner)
-                if role not in ("reports", "full"):
+                # the photos lookup is read-only and feeds the Gate tab / approval cards / search, so any document-
+                # viewing role may call it; the rest of the gate screens stay for the gate login and the owner.
+                if role not in ("reports", "full") and not (path == "/api/gate-app/photos" and role in ("accountant", "production", "loading")):
                     return self._emit(403, {"error": "gate screens only for the gate login"}, "application/json; charset=utf-8", {})
                 prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
                 who = self._current_user() if app.logins else ""
@@ -2354,6 +2377,8 @@ def handler(app):
                     if role != "full":
                         return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
                     return self._emit(200, app.gate_app_gaps(), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/photos":                        # photos matched to an ERP gate pass
+                    return self._emit(200, app.gate_app_photos(prm.get("no", ""), prm.get("dir", ""), prm.get("id", ""), bool(prm.get("all"))), "application/json; charset=utf-8", {})
                 return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})

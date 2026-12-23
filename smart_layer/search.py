@@ -210,6 +210,20 @@ def query(con, cfg, text, role="full", per=8):
             continue
         total += len(g)
         groups.append({"kind": kind, "label": label, "rows": g[:per], "more": max(0, len(g) - per)})
+    try:                                                       # item 20 stage A: tag gate-pass hits that have photos
+        from .gate_match import photos_by_number
+        idx = photos_by_number(con)
+        if idx:
+            for grp in groups:
+                if grp["kind"] != "gatepass":
+                    continue
+                for r in grp["rows"]:
+                    d = "".join(ch for ch in str(r.get("arg") or "") if ch.isdigit())
+                    ph = ((idx.get(f"in|{d}") or []) + (idx.get(f"out|{d}") or [])) if d else []
+                    if ph:
+                        r["photos"] = ph
+    except Exception:
+        pass
     return {"groups": groups, "total": total}
 
 

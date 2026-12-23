@@ -23,17 +23,25 @@ def _qty_text(q, u, bags, cones, thaan):
 
 
 def register(con, cfg, as_of=None):
-    """Recent gate passes, newest first (one row per item line). Quantity is shown in each line's own unit."""
-    cols = ["Date", "Type", "GP no", "In/Out", "Party", "Item / beam", "Quantity", "Vehicle"]
+    """Recent gate passes, newest first (one row per item line). Quantity is shown in each line's own unit. The 📷
+    column counts the gate photos matched to the slip (item 20 stage A)."""
+    cols = ["Date", "Type", "GP no", "In/Out", "Party", "Item / beam", "Quantity", "Vehicle", "📷"]
     rows = con.execute("""SELECT gp_date, type, gp_no, direction, party_name,
-                                 COALESCE(item, beam_no), qty, uom, bags, cones, thaan, vehicle
+                                 COALESCE(item, beam_no), qty, uom, bags, cones, thaan, vehicle, gatepass_id
                           FROM gate_passes ORDER BY gp_date DESC, gp_no DESC LIMIT 500""").fetchall()
-    out = [[d, t, no, dirn, p, it, _qty_text(q, u, bg, cn, th), v]
-           for d, t, no, dirn, p, it, q, u, bg, cn, th, v in rows]
+    try:
+        from ..gate_match import photos_by_gatepass
+        photos = photos_by_gatepass(con)
+    except Exception:
+        photos = {}
+    out = [[d, t, no, dirn, p, it, _qty_text(q, u, bg, cn, th), v, (f"📷 {len(photos[gid])}" if photos.get(gid) else "")]
+           for d, t, no, dirn, p, it, q, u, bg, cn, th, v, gid in rows]
     slips = con.execute("SELECT COUNT(DISTINCT gatepass_id) FROM gate_passes").fetchone()[0]
-    return Report("Gate register (latest 500 lines)", cols, out,
-                  [f"{slips:,} gate passes in all; showing the most recent lines."] if slips
-                  else ["No gate passes have been synced yet."])
+    npics = sum(1 for r in out if r[-1])
+    note = [f"{slips:,} gate passes in all; showing the most recent lines."] if slips else ["No gate passes have been synced yet."]
+    if npics:
+        note.append(f"{npics} line(s) here have gate photos (📷) — open the gate entry or search to view them.")
+    return Report("Gate register (latest 500 lines)", cols, out, note)
 
 
 def summary(con, cfg, as_of=None):
