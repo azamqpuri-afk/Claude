@@ -53,8 +53,10 @@ def reindex(con, cfg=None):
     rows = []
 
     def add(kind, key, doc_date, party, title, fig, tab, arg, pno="", *extra):
+        # the haystack excludes `arg` (a routing value like a trans_id / voucher id) so an INTERNAL id never produces a
+        # false text hit; only the printed key, party, title and the explicit extras are searchable.
         rows.append((kind, str(key or ""), (str(doc_date)[:10] if doc_date else None), party or "", title, fig or "",
-                     tab, str(arg or ""), _low(key, party, title, arg, *extra), str(pno or "")))
+                     tab, str(arg or ""), _low(key, party, title, *extra), str(pno or "")))
 
     def q(sql, *a):
         try:
@@ -69,6 +71,14 @@ def reindex(con, cfg=None):
         no = gpno or geno or gid
         fig = (f"{thaan:g} thaan" if thaan else (f"{qty:g} {uom}" if qty else ""))
         add("gatepass", no, gdate, party, f"{typ or 'Gate pass'} {no}", fig, "gate", no, _nums(gpno, geno), item, typ, direc)
+    # YARN documents live in yarn_movements (not gate_passes): index them as gate-pass kind with the printed GP no
+    _YTT = {"IGP_YARN": "Yarn IGP", "OGP_YARN": "Yarn OGP", "to_sizer": "Yarn to sizer", "from_sizer": "Yarn from sizer",
+            "to_looms": "Yarn to looms", "from_looms": "Yarn from looms"}
+    for no, tt, dd, party, kg in q(
+            "SELECT COALESCE(gatepass_no, doc_no), tt, MAX(move_date), MAX(party_name), COALESCE(SUM(kg),0) "
+            "FROM yarn_movements WHERE COALESCE(gatepass_no, doc_no) IS NOT NULL GROUP BY COALESCE(gatepass_no, doc_no), tt"):
+        label = _YTT.get(str(tt or ""), f"Yarn {tt}" if tt else "Yarn doc")
+        add("gatepass", no, dd, party, f"{label} {no}", (f"{kg:g} kg" if kg else ""), "gate", no, _nums(no), tt)
     for doc, trans, transno, dd, party, qual, meters, thaan in q(
             "SELECT MAX(doc_no), COALESCE(trans_id, doc_no), MAX(trans_no), MAX(dispatch_date), MAX(party_code), "
             "quality, COALESCE(SUM(meters),0), COALESCE(SUM(thaan),0) FROM fabric_dispatches "

@@ -1787,6 +1787,15 @@ def test_v0256_spotlight_search():
     assert search.query(con, cfg, "haroon", role="floor")["groups"] == []
     # a printed number matches exactly and ranks first; an invalid "date" like 52/1 falls back to text
     assert search.query(con, cfg, "626")["groups"][0]["kind"] == "gatepass"
+    # yarn documents live in yarn_movements, indexed as gate-pass kind by the printed GP no
+    con.execute("INSERT INTO yarn_movements (gatepass_no, tt, move_date, party_name, kg) VALUES ('700','IGP_YARN','2026-12-12','SUPPLIER',500)")
+    # an internal trans_id must NOT match: this dispatch prints 571 but its trans_id is 700
+    con.execute("INSERT INTO fabric_dispatches (doc_no, trans_id, trans_no, dispatch_date, quality, party_code, direction, meters, thaan) "
+                "VALUES ('D9','700','571','2026-12-12','Q','PX','out',100,1)")
+    con.commit(); search.reindex(con, cfg)
+    r700 = search.query(con, cfg, "700")
+    assert r700["groups"] and r700["groups"][0]["kind"] == "gatepass"           # the yarn IGP 700, exact
+    assert not any(g["kind"] == "dispatch" for g in r700["groups"])             # the trans_id 700 is not a text hit
     con.execute("INSERT INTO yarn_stock (section, count, brand) VALUES ('weft','52/1 CTN','X')")
     con.commit(); search.reindex(con, cfg)
     assert "count" in {g["kind"] for g in search.query(con, cfg, "52/1")["groups"]}   # not swallowed as a date

@@ -452,11 +452,18 @@ def _overnight_stops_line(con, cfg, d):
     mins = float(cfg["monitor"].get("long_stop_minutes", 120) or 120)
     if mins <= 0:
         return None
-    cands = _stop_candidates(con, cfg, datetime.now(), mins)        # the SAME episode logic as the long-stop push
+    now = datetime.now()
+    base = now.date() if now.hour >= 18 else (now.date() - timedelta(days=1))
+    night_start = datetime(base.year, base.month, base.day, 18, 0)   # last night 18:00 -> now (the same episode logic)
+    cands = _stop_candidates(con, cfg, now, mins)
     if not cands:
         return None
-    looms = {str(c[0]) for c in cands}
-    return f"⏸️ {len(looms)} loom(s) stopped over {int(mins // 60)}h." if looms else None
+    looms = sorted({str(c[0]) for c in cands if c[1] >= night_start},
+                   key=lambda x: (_lnum(x) if _lnum(x) is not None else 1 << 30))
+    if not looms:
+        return None
+    names = ", ".join(str(_lnum(x) if _lnum(x) is not None else x) for x in looms)
+    return f"⏸️ Stopped over {int(mins // 60)}h overnight: looms {names}."
 
 
 def _store_stock_line(con, cfg):
