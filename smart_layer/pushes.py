@@ -392,6 +392,13 @@ def morning_summary(cfg, con, d=None):
     ws_line = _weft_stock_line(con, cfg, d)                 # 0.25.6 item 11: weekly weft live-stock gain/loss
     if ws_line:
         body += f"\n{ws_line}"
+    try:                                                    # 0.25.6 item 12: gate register vs ERP count
+        from . import gate_register
+        gr_line = gate_register.count_line(con, cfg)
+        if gr_line:
+            body += f"\n{gr_line}"
+    except Exception:
+        pass
     outbox.queue(con, f"morning-{d.isoformat()}", f"Morning summary {dmy(d)}", body, tags="sunrise")
     outbox.flush(con, cfg)
     outbox.prune(con)                                      # keep the outbox from growing forever (daily)

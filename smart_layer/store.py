@@ -236,6 +236,15 @@ def create(con):
     con.execute("CREATE INDEX IF NOT EXISTS ix_gate_checks_k ON gate_checks (direction, ge_no)")
     con.execute("CREATE TABLE IF NOT EXISTS gate_actions "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, check_id TEXT, action TEXT, detail TEXT)")
+    # 0.25.6 item 12: the gate-app register (a Google Sheet, read-only via Drive export) cross-checked against the ERP
+    # gate passes. kind = register_only | erp_only | mismatch | ok. Store-only, separate from the photo pipeline's
+    # gate_checks; nothing is written to the sheet or the ERP.
+    con.execute("CREATE TABLE IF NOT EXISTS gate_register_checks "
+                "(check_id TEXT PRIMARY KEY, kind TEXT, direction TEXT, reg_no TEXT, gp_no TEXT, erp_no TEXT, "
+                " gatepass_id TEXT, entry_date TEXT, gp_date TEXT, party TEXT, erp_party TEXT, vehicle TEXT, "
+                " erp_vehicle TEXT, reg_meters REAL, erp_meters REAL, reg_pieces REAL, reg_qty REAL, erp_qty REAL, "
+                " type TEXT, diffs_json TEXT, created_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_reg_kind ON gate_register_checks (kind, entry_date)")
     # 0.24 Stock count: the accountant's physical fabric + yarn count vouchers, compared with the ERP's system stock.
     # Draft -> submitted -> approved/rejected. The body (fabric-by-quality grades + yarn-by-count lines, each with the
     # system figure captured at the count date and the typed physical figure) is a JSON blob. Never written to the ERP.

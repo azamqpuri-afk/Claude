@@ -1192,6 +1192,14 @@ class App:
         finally:
             con.close()
 
+    def gate_register(self, day=None):
+        from .. import gate_register
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return gate_register.view(con, self.cfg, day)
+        finally:
+            con.close()
+
     def save_gate_action(self, check_id, action, who="", role="", detail=""):
         from .. import gate
         if action not in ("accept", "dispute", "rematch"):
@@ -1632,6 +1640,14 @@ def get_response(app, path, query, check_licence=True):
         except ValueError:
             pass
         return 200, app.gate_checks(audience=("review" if path == "/api/gate/review" else "all"), day=day), "application/json", {}
+    if path == "/api/gate/register-check":                    # 0.25.6 item 12: gate register (Google Sheet) vs ERP
+        p = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+        day = None
+        try:
+            day = date.fromisoformat(p["date"]) if p.get("date") else None
+        except ValueError:
+            pass
+        return 200, app.gate_register(day=day), "application/json", {}
     if path == "/api/licence":
         st = licence.status(app.cfg)
         return 200, {"state": st.state, "message": st.message, "allowed": st.allowed,

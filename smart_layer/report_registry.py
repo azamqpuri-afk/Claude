@@ -86,6 +86,8 @@ REPORTS = {
     "fabric-stock": (stock_position.fabric_stock,   "Fabric stock position", False),
     "gate-register": (gatepass.register,            "Gate passes: latest register", False),
     "gate-summary": (gatepass.summary,              "Gate passes: summary by type", True),
+    "gate-reg-check": (lambda con, cfg, day=None: __import__("smart_layer.gate_register", fromlist=["report"]).report(con, cfg, day),
+                       "Gate: register vs ERP cross-check", False),
     "wage-bill":    (payroll.wage_bill,             "Payroll: wage bill by section", False),
     "payslips":     (payroll.payslips,              "Payroll: payslips for the period", False),
     "staff":        (payroll.staff,                 "Payroll: employee list", False),

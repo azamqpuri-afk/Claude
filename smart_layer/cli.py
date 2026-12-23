@@ -137,6 +137,7 @@ def cmd_sync(cfg, args):
     if getattr(args, "live", False):
         _folding_tick(cfg)
         _gate_tick(cfg)
+        _gate_register_tick(cfg)
     return rc
 
 
@@ -178,6 +179,38 @@ def _gate_tick(cfg):
                 print(f"Gate: read {res.get('read', 0)} slip(s), {res.get('review', 0)} need review.")
     except Exception as e:
         print(f"Gate tick skipped: {str(e)[:120]}")
+
+
+def _gate_register_tick(cfg):
+    """0.25.6 item 12: re-read the gate-register sheet (Drive export, read-only) and rebuild the register-vs-ERP
+    checks. Silent no-op when off or unconfigured; never breaks the sync. Throttled by [gate_register].poll_seconds."""
+    try:
+        from . import gate_register
+        if not gate_register.enabled(cfg):
+            return
+        data_dir = cfg.path(cfg["store"]["path"]).parent
+        with store.sync_lock(data_dir, name="gate_register.lock") as got:   # own lock: never holds the ERP sync lock
+            if not got:
+                return
+            con = _store(cfg)
+            st = store.get_state(con, gate_register.STATE_KEY, {}) or {}
+            poll = int(cfg["gate_register"].get("poll_seconds", 900) or 900)
+            from datetime import datetime
+            last = st.get("at")
+            if last:
+                try:
+                    if (datetime.now() - datetime.fromisoformat(str(last).replace("T", " ")[:19])).total_seconds() < poll:
+                        return                                 # read recently enough - skip this tick
+                except Exception:
+                    pass
+            res = gate_register.refresh(con, cfg)
+            if res.get("ok"):
+                print(f"Gate register: {res.get('register_only', 0)} not in ERP, {res.get('erp_only', 0)} not in "
+                      f"register, {res.get('mismatches', 0)} mismatched.")
+            elif res.get("reason"):
+                print(f"Gate register tick: {res['reason']}")
+    except Exception as e:
+        print(f"Gate register tick skipped: {str(e)[:120]}")
 
 
 def cmd_gate(cfg, args):

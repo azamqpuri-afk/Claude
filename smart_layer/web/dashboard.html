@@ -886,6 +886,7 @@
   <!-- GATE PASSES -->
   <section class="pane" data-pane="gate" hidden>
     <div class="grid g4" id="gate-tiles" style="margin-bottom:16px"></div>
+    <div id="gate-registercheck"></div>
     <div id="gate-photocheck"></div>
     <div class="tools">
       <label class="fld">🔎 <input id="gate-q" placeholder="Search gate pass, party, item, vehicle"></label>
@@ -2859,8 +2860,42 @@ function initGate(){
       tile("🏷 Types", num(new Set(j.rows.map(r=>r[0])).size), "");
     if(!gateReady){ gateReady=true; [...new Set(j.rows.map(r=>r[0]))].filter(Boolean).sort().forEach(t=>$("#gate-type").insertAdjacentHTML("beforeend",`<option>${esc(t)}</option>`)); }
   }).catch(()=>{});
+  loadGateRegisterCheck();
   loadGatePhotoCheck();
   loadGate();
+}
+/* 0.25.6 item 12: the gate register (Google Sheet) vs ERP cross-check (shows only when the module is on) */
+function loadGateRegisterCheck(){
+  if(STATIC_DATA) return;
+  fetch("api/gate/register-check").then(r=>r.json()).then(function(j){
+    var ro=j.register_only||[], eo=j.erp_only||[], mm=j.mismatches||[], c=j.counts||{};
+    if(!ro.length && !eo.length && !mm.length && !j.banner){ $("#gate-registercheck").innerHTML=""; return; }
+    function dirtag(d){ return '<td>'+esc(String(d||"").toUpperCase())+'</td>'; }
+    function sect(title, list, cls, render){
+      if(!list.length) return "";
+      return '<div class="muted" style="margin:8px 2px 4px;font-weight:600">'+title+' ('+list.length+')</div>'+
+        '<div class="tscroll"><table class="edtbl"><tbody>'+list.map(render).join("")+'</tbody></table></div>';
+    }
+    var head='<div class="hd"><h3>🚪 Register vs ERP</h3><span class="count">'+(c.register_only||0)+' not in ERP · '+(c.erp_only||0)+' not in register · '+(c.mismatches||0)+' mismatch · '+(c.ok||0)+' OK</span>'+
+      '<span class="spacer" style="flex:1"></span><a class="btn ghost" href="api/report?name=gate-reg-check&fmt=pdf">⤓ PDF</a> <a class="btn ghost" href="api/report?name=gate-reg-check&fmt=xlsx">⤓ Excel</a></div>';
+    var ban=j.banner?'<div class="rep-sum" style="margin:2px 2px 8px;color:var(--amber)">⚠ '+esc(j.banner)+'</div>':'';
+    var mmRows=sect("Mismatched (register vs ERP)", mm, "low", function(c){
+      var fl=(c.diffs||[]).map(function(d){return '<span class="tag low" style="font-size:10px">'+esc(d)+'</span>';}).join(" ");
+      return '<tr>'+dirtag(c.direction)+'<td>'+esc(c.reg_no||"")+(c.gp_no?' · GP '+esc(c.gp_no):'')+'</td><td class="muted">'+dshort(c.entry_date||c.gp_date||"")+'</td>'+
+        '<td>'+esc(c.party||"—")+(c.diffs.indexOf("party")>=0&&c.erp_party?' <span class="muted">vs '+esc(c.erp_party)+'</span>':'')+'</td>'+
+        '<td>'+esc(c.vehicle||"—")+(c.diffs.indexOf("vehicle")>=0&&c.erp_vehicle?' <span class="muted">vs '+esc(c.erp_vehicle)+'</span>':'')+'</td>'+
+        '<td class="num">'+num(c.reg_meters||c.reg_qty||0)+(c.diffs.indexOf("qty")>=0?' <span class="muted">vs '+num(c.erp_meters||c.erp_qty||0)+'</span>':'')+'</td><td>'+fl+'</td></tr>';
+    });
+    var roRows=sect("In the register, not in the ERP", ro, "mid", function(c){
+      return '<tr>'+dirtag(c.direction)+'<td>'+esc(c.reg_no||"")+(c.gp_no?' · GP '+esc(c.gp_no):'')+(c.erp_no?' · ERP '+esc(c.erp_no):'')+'</td><td class="muted">'+dshort(c.entry_date||"")+'</td>'+
+        '<td>'+esc(c.party||"—")+'</td><td>'+esc(c.vehicle||"—")+'</td><td class="num">'+num(c.reg_meters||c.reg_qty||0)+'</td></tr>';
+    });
+    var eoRows=sect("In the ERP, not in the register", eo, "mid", function(c){
+      return '<tr>'+dirtag(c.direction)+'<td>GP '+esc(c.gp_no||"")+'</td><td class="muted">'+dshort(c.gp_date||"")+'</td>'+
+        '<td>'+esc(c.erp_party||"—")+'</td><td>'+esc(c.erp_vehicle||"—")+'</td><td class="num">'+num(c.erp_meters||c.erp_qty||0)+'</td></tr>';
+    });
+    $("#gate-registercheck").innerHTML='<div class="card" style="margin-bottom:16px">'+head+ban+mmRows+roRows+eoRows+'</div>';
+  }).catch(()=>{ $("#gate-registercheck").innerHTML=""; });
 }
 /* 0.24 Gate: the photo-vs-ERP check (only shows when the Gate module is on and has checks) */
 var GATE_DIFF={party:"party differs",vehicle:"vehicle differs",line_count:"line count differs",qty:"quantity differs"};

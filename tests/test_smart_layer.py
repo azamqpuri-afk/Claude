@@ -1445,7 +1445,56 @@ def test_v0256_weft_stock_stale_contract():
     assert weft_check._resolver(con, since="2026-11-30")("L4", "2026-12-10") == "88"
 
 
-def test_v0256_long_stop_push():
+def _gr_row(**kw):
+    # a sheet row keyed by the NORMALISED column headers (as _rows_from_sheet would produce)
+    h = {"date": "DATE", "register_no": "REGISTER #", "gp_no": "GATE PASS #", "party": "PARTY",
+         "vehicle": "VEHICLE NUMBER", "meters": "METERS", "pieces": "PIECES", "qty": "QUANTITY", "erp_no": "ERP #"}
+    return {h[k]: v for k, v in kw.items()}
+
+
+def test_v0256_gate_register_vs_erp():
+    # 0.25.6 item 12: the gate-app register (a Google Sheet) cross-checked against the ERP gate passes. Rows group into
+    # entries by (tab -> direction, Register #, Date); match by ERP # / Gate-Pass # / party+date; three lists come out
+    # (register-only, ERP-only, mismatch) with a staleness banner. Read-only both sides; written only to our table.
+    from pathlib import Path
+    from smart_layer import gate_register
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, "
+                    "vehicle, item, qty, uom) VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+        ("1", "500", "", "2026-12-20", "Inward",  "Yarn GRN",       "ACME TEXTILES", "ABC-123", "yarn",   150, "m"),
+        ("3", "501", "", "2026-12-20", "Inward",  "Yarn GRN",       "DELTA SPINNING","XYZ-9",   "yarn",   130, "m"),
+        ("2", "900", "", "2026-12-20", "Outward", "Fabric dispatch","GAMMA EXPORTS", "LMN-1",   "fabric", 300, "m"),
+        ("4", "901", "", "2026-12-24", "Outward", "Fabric dispatch","ZETA TRADERS",  "PQR-2",   "fabric", 100, "m")])
+    con.commit()
+    sheets = {
+        "Inward Log": [
+            _gr_row(date="2026-12-20", register_no="R1", gp_no="500", party="Acme Textiles", vehicle="ABC 123", meters=100),
+            _gr_row(date="2026-12-20", register_no="R1", gp_no="500", party="Acme Textiles", vehicle="ABC 123", meters=50),   # same entry, 2nd line
+            _gr_row(date="2026-12-20", register_no="R3", gp_no="501", party="Delta Spinning", vehicle="XYZ-9", meters=100)],  # ERP has 130 -> mismatch
+        "Outward Log": [
+            _gr_row(date="2026-12-20", register_no="R2", party="Beta Mills", vehicle="JKL-7", meters=200)]}                  # no ERP -> register_only
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x"}}
+    cfg = config.Config(data, Path("."))
+    assert gate_register.enabled(cfg)
+    d = gate_register.assemble(con, cfg, sheets, as_of="2026-12-22")
+    assert d["ok"] == 1                                               # R1 (150 m) matches pass 500 exactly
+    assert [c["reg_no"] for c in d["register_only"]] == ["R2"]        # R2 has no ERP pass
+    assert [c["gatepass_id"] for c in d["erp_only"]] == ["2"]         # pass 900 has no register entry (24/12 pass is later)
+    assert len(d["mismatches"]) == 1 and d["mismatches"][0]["reg_no"] == "R3" and "qty" in d["mismatches"][0]["diffs"]
+    assert d["banner"] is None                                        # register is current (newest 20/12, as-of 22/12)
+    # persist + read back + the morning count line
+    res = gate_register.refresh(con, cfg, as_of="2026-12-22", sheets=sheets)
+    assert res["ok"] and res["register_only"] == 1 and res["erp_only"] == 1 and res["mismatches"] == 1
+    v = gate_register.view(con, cfg)
+    assert v["counts"]["ok"] == 1 and len(v["mismatches"]) == 1 and len(v["register_only"]) == 1
+    line = gate_register.count_line(con, cfg)
+    assert line and "not in ERP" in line and "mismatched" in line
+    # STALENESS: when the newest register entry is older than stale_days, show a banner and do NOT flag ERP passes
+    # dated after the register's last entry (the gate app simply stopped logging).
+    d2 = gate_register.assemble(con, cfg, sheets, as_of="2026-12-26")
+    assert d2["banner"] and "not updated" in d2["banner"]
+    ids = [c["gatepass_id"] for c in d2["erp_only"]]
+    assert "2" in ids and "4" not in ids                             # pass 2 (20/12) listed; pass 4 (24/12, after 20/12) suppressed
     # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress
     # only as the loom's LATEST open episode on a FRESH scoreboard copy; every other NULL-restart row counts as 0 s.
     # Completed episodes use stop->restart; >summary_over looms collapse to one push; a daily cap bounds it.

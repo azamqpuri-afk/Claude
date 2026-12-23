@@ -119,6 +119,24 @@ DEFAULTS = {
         "match_days": 2,                          # match a photo set to an ERP gate pass within this many days
         "poll_seconds": 300, "daily_read_limit": 0,
         "users": [], "token": ""},                # gate review login (role = production) / device token
+    "gate_register": {                            # 0.25.6 item 12: the gate-app register (a Google Sheet) vs the ERP gate passes
+        "enabled": False,                         # OFF until a mill sets the sheet id
+        "sheet_id": "",                           # the "Factory Entry Log" Google Sheet id (read-only)
+        "credentials_file": "",                   # Drive service-account JSON (Viewer); blank = share the gate/folding one
+        "inward_tab": "Inward Log",               # the tab (worksheet) name for inward (goods IN) entries
+        "outward_tab": "Outward Log",             # ... and for outward (goods OUT) entries
+        "columns": {                              # canonical field -> the sheet's column header text (matched case/space-insensitive)
+            "timestamp": "Timestamp", "date": "Date", "register_no": "Register #", "gp_no": "Gate Pass #",
+            "party": "Party", "vehicle": "Vehicle Number", "detail": "Detail", "meters": "Meters",
+            "pieces": "Pieces", "qty": "Quantity", "time": "Time", "erp_no": "ERP #"},
+        "lookback_days": 14,                      # compare entries / ERP passes within this many days of the as-of date
+        "gp_match_days": 3,                        # match by Gate-Pass # + direction within this many days (gp_no repeats by year)
+        "party_match_days": 1,                    # match by party (+ vehicle tie-break) within this many days
+        "party_fuzzy": 0.8,                        # party names match at or above this similarity (0..1)
+        "qty_tol_pct": 2.0,                        # a matched pair's qty / meters is "off" beyond this %
+        "stale_days": 3,                           # register not updated for this many days -> show ONE banner, stop flagging
+        "erp_types": [],                           # ERP gate-pass type substrings that physically cross the gate; empty = all
+        "poll_seconds": 900},                      # how often the live tick re-reads the sheet
     "cost": {"heads": {},                         # map a ledger account_group/head -> a cost bucket (store/payroll/power/sizing/other)
              "closed_requires": ["store", "payroll"]},   # a month is "closed" (month-end entries posted) when these buckets are all > 0
     "monitor": {                                  # loom-monitor (scoreboard) efficiency
