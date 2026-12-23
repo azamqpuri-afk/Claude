@@ -1733,6 +1733,37 @@ def test_v0256_loading_many_to_many():
     assert "T9|QB" in sug and "T9|QA" not in sug                     # suggested the QB line only, not the whole doc
 
 
+def test_v0256_spotlight_search():
+    # 0.25.6 item 7: the search index + query parsing (number / date / text / combined), grouping and role filtering.
+    from pathlib import Path
+    from smart_layer import search
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, gp_date, direction, type, party_name, qty, uom) "
+                "VALUES ('G1','626','2026-12-18','in','Yarn IGP','HAROON TEXTILES',500,'kg')")
+    con.execute("INSERT INTO fabric_dispatches (doc_no, trans_id, dispatch_date, quality, party_code, direction, meters, thaan) "
+                "VALUES ('10','T1','2026-12-18','76X66 PC','HAROON TEXTILES','out',300,3)")
+    con.execute("INSERT INTO loading_vouchers (serial, v_date, party_code, party_name, quality, state) "
+                "VALUES ('2026-0001','2026-12-18','H1','HAROON TEXTILES','76X66 PC','saved')")
+    con.execute("INSERT INTO parties (party_code, party_name, party_type) VALUES ('H1','HAROON TEXTILES','customer')")
+    con.execute("INSERT INTO contracts (contract_no, party_name, quality, ordered_meters) VALUES ('74','HAROON TEXTILES','76X66 PC',15000)")
+    con.commit()
+    assert search.reindex(con, cfg) >= 5
+
+    def kinds(q, role="full"):
+        return {g["kind"] for g in search.query(con, cfg, q, role)["groups"]}
+
+    assert "gatepass" in kinds("626")                                # a number matches the GP no
+    g = search.query(con, cfg, "18/12")                              # a date matches everything that day
+    assert g["total"] >= 3 and {"gatepass", "dispatch", "loading"} <= {x["kind"] for x in g["groups"]}
+    assert {"party", "contract", "gatepass"} <= kinds("haroon")      # text matches party / contract / doc party
+    gc = search.query(con, cfg, "haroon 18/12")                      # combined: party AND date
+    assert gc["total"] >= 3 and all(r["date"] == "2026-12-18" for grp in gc["groups"] for r in grp["rows"] if r["date"])
+    # role filtering: a 'loading' login sees only loading; 'floor' sees nothing
+    assert kinds("haroon", role="loading") == {"loading"}
+    assert search.query(con, cfg, "haroon", role="floor")["groups"] == []
+
+
 def test_v0256_folding_mark_duplicate():
     # 0.25.6 item 16: the owner can mark a form a duplicate (voided); it is then excluded from the rolls but kept for
     # audit, and the edit is logged in the history.

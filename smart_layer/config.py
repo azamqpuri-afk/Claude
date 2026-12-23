@@ -316,6 +316,7 @@ DEFAULTS = {
                                           # (contract 70/77 is specced on code 18 '54/1 CTN' but the mill issues code 6 '52/1 CTN')
         "receipt_types": ["party_receipt", "from_sizer"],      # yarn_movements adding to the pool (besides the opening)
         "out_types": ["party_return", "sale", "to_sizer"]},    # yarn_movements removing from the pool
+    "search": {"enabled": True},          # 0.25.6 item 7: Spotlight search across documents + entities (read-only)
     "loading": {                          # 0.25.6 item 14: the digital loading voucher (packing slip). Stored in OUR
                                           # store only; reconciled read-only against the ERP fabric outward passes.
         "enabled": True,

@@ -1205,6 +1205,14 @@ class App:
         finally:
             con.close()
 
+    def search(self, text, role):
+        from .. import search
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return search.query(con, self.cfg, text, role)
+        finally:
+            con.close()
+
     # 0.25.6 item 14: the digital loading voucher (packing slip)
     def _loading_con(self):
         return store.open_store(self.cfg.path(self.cfg["store"]["path"]))
@@ -2231,6 +2239,11 @@ def handler(app):
                 ident = app.session_identity(self._cookie("sl_session")) or {}
                 return self._emit(200, {"user": ident.get("user"), "role": role}, "application/json; charset=utf-8", {})
             path, _, query = self.path.partition("?")
+            if path == "/api/search":                                   # 0.25.6 item 7: Spotlight search (role-limited inside)
+                if role == "floor":
+                    return self._emit(403, {"error": "no search"}, "application/json; charset=utf-8", {})
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                return self._emit(200, app.search(prm.get("q", ""), role), "application/json; charset=utf-8", {})
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
             if role == "production" and path not in self._PRODUCTION_PATHS and not self._loading_may_get(path):

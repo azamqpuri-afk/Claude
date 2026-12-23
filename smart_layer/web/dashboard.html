@@ -524,6 +524,11 @@
     <button class="hbtn" id="pwBtn" style="display:none" title="Change your password">🔒 Change password</button>
     <button class="hbtn" id="signoutBtn" style="display:none" title="Sign out">⎋ Sign out</button>
   </header>
+  <div id="spot-wrap" style="position:relative;max-width:980px;margin:8px auto 0;padding:0 12px">
+    <input id="spot-q" placeholder="🔎 Search a date, GP/IGP number, party, quality…  ( / )" autocomplete="off"
+           style="width:100%;box-sizing:border-box;padding:9px 12px;border-radius:10px;border:1px solid var(--line,#cdd3da);background:var(--field,#fff);color:inherit;font-size:15px">
+    <div id="spot-res" style="display:none;position:absolute;left:12px;right:12px;top:46px;z-index:900;background:var(--panel,#fff);border:1px solid var(--line,#e3e6ea);border-radius:12px;box-shadow:0 10px 40px rgba(0,0,0,.25);max-height:70vh;overflow:auto;padding:6px"></div>
+  </div>
   <div class="schemeMenu" id="styleMenu"><h4>Look &amp; feel</h4></div>
   <div class="banner" id="licBanner"></div>
 
@@ -4060,6 +4065,59 @@ function bindVoucher(){
 
 var curTab="overview";
 var loaded={};
+/* ---------- 0.25.6 item 7: Spotlight search ---------- */
+var SPOT={t:null, seq:0};
+var SPOT_ICON={gatepass:"🚪",dispatch:"📦",approval:"✅",loading:"📦",folding:"🧵",party:"🏷",contract:"📄",loom:"🧰",beam:"🪵",count:"🧶",employee:"👤"};
+function spotHide(){ var r=$("#spot-res"); if(r){ r.style.display="none"; r.innerHTML=""; } }
+function spotRun(){
+  var q=$("#spot-q").value.trim();
+  if(q.length<2){ spotHide(); return; }
+  var my=++SPOT.seq;
+  fetch("api/search?q="+encodeURIComponent(q)).then(function(r){return r.ok?r.json():{groups:[]};}).then(function(j){
+    if(my!==SPOT.seq) return;                                   // a newer keystroke already fired
+    var res=$("#spot-res");
+    if(!j.groups||!j.groups.length){ res.innerHTML='<div class="muted" style="padding:10px">No matches.</div>'; res.style.display=""; return; }
+    res.innerHTML=j.groups.map(function(g){
+      return '<div style="padding:6px 8px 2px;font-size:11px;font-weight:600;color:var(--muted,#667);text-transform:uppercase;letter-spacing:.04em">'+esc(g.label)+'</div>'+
+        g.rows.map(function(r){
+          var sub=[r.date?dshort(r.date):"", r.party, r.fig].filter(Boolean).map(esc).join(" · ");
+          return '<div class="spot-row" tabindex="0" style="padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;gap:8px;align-items:baseline" '+
+            'data-kind="'+esc(r.kind)+'" data-gotab="'+esc(r.tab||"")+'" data-arg="'+esc(r.arg||"")+'" data-key="'+esc(r.key||"")+'">'+
+            '<span>'+(SPOT_ICON[r.kind]||"•")+'</span><span style="flex:1"><b>'+esc(r.title)+'</b>'+(sub?'<div class="muted" style="font-size:12px">'+sub+'</div>':'')+'</span></div>';
+        }).join("")+
+        (g.more?'<div class="muted" style="padding:2px 10px 8px;font-size:12px">+ '+g.more+' more — refine the search</div>':'');
+    }).join("");
+    res.style.display="";
+    res.querySelectorAll(".spot-row").forEach(function(el){
+      var go=function(){ spotOpen({kind:el.dataset.kind, tab:el.dataset.gotab, arg:el.dataset.arg, key:el.dataset.key}); };
+      el.onclick=go; el.onkeydown=function(e){ if(e.key==="Enter") go(); };
+      el.onmouseenter=function(){ el.style.background="var(--field,#eef1f4)"; };
+      el.onmouseleave=function(){ el.style.background=""; };
+    });
+  }).catch(function(){});
+}
+function spotOpen(r){
+  spotHide(); $("#spot-q").value="";
+  if(r.kind==="folding" && r.arg){ var pr=r.arg.split("|"); fedOpen(pr[0], pr[1]); return; }
+  if(r.kind==="loading" && r.arg){ setTab("loading"); setTimeout(function(){ lvEdit(r.arg); }, 200); return; }
+  setTab(r.tab||"overview");
+  var term=r.key||r.arg||"";
+  if(r.tab==="gate"){ var g=$("#gate-q"); if(g){ g.value=term; try{ applyFilter(); }catch(e){} } }
+  else { findTerm=term; setTimeout(function(){ try{ applyFilter(); }catch(e){} }, 350); }
+}
+(function spotInit(){
+  var q=$("#spot-q"); if(!q) return;
+  q.addEventListener("input", function(){ clearTimeout(SPOT.t); SPOT.t=setTimeout(spotRun, 250); });
+  q.addEventListener("keydown", function(e){
+    if(e.key==="Escape"){ spotHide(); q.blur(); }
+    if(e.key==="Enter"){ var first=$("#spot-res") && $("#spot-res").querySelector(".spot-row"); if(first) first.click(); }
+  });
+  document.addEventListener("keydown", function(e){
+    var tag=(e.target && e.target.tagName)||""; var typing=/^(INPUT|TEXTAREA|SELECT)$/.test(tag);
+    if(((e.key==="k"||e.key==="K") && (e.metaKey||e.ctrlKey)) || (e.key==="/" && !typing)){ e.preventDefault(); q.focus(); q.select(); }
+  });
+  document.addEventListener("click", function(e){ if(!e.target.closest("#spot-wrap")) spotHide(); });
+})();
 /* ---------- 0.25.6 item 14: Loading voucher (packing slip) ---------- */
 var LV = {role:"full", me:"", weighed:[], qbyp:{}, editId:null, carry:null, rows:12};
 function lvCell(i, w){

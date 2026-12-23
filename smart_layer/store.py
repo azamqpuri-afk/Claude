@@ -261,6 +261,12 @@ def create(con):
     con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_links "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, voucher_id INTEGER, ogp_doc_no TEXT, linked_by TEXT, linked_at TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_loadvlink_v ON loading_voucher_links (voucher_id)")
+    # 0.25.6 item 7: Spotlight search index (documents + entities), rebuilt at sync. Read-only; the link opens the
+    # record's own screen. text is the lowercased haystack (no, party, quality, item, ...) for contains/prefix match.
+    con.execute("CREATE TABLE IF NOT EXISTS search_index "
+                "(kind TEXT, skey TEXT, doc_date TEXT, party TEXT, title TEXT, fig TEXT, tab TEXT, arg TEXT, text TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_search_text ON search_index (text)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_search_date ON search_index (doc_date)")
     con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_history "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, voucher_id INTEGER, at TEXT, who TEXT, role TEXT, action TEXT, detail TEXT)")
     # 0.24 Stock count: the accountant's physical fabric + yarn count vouchers, compared with the ERP's system stock.

@@ -138,7 +138,18 @@ def cmd_sync(cfg, args):
         _folding_tick(cfg)
         _gate_tick(cfg)
         _gate_register_tick(cfg)
+    _search_reindex(cfg)
     return rc
+
+
+def _search_reindex(cfg):
+    """0.25.6 item 7: rebuild the Spotlight search index after a sync. Silent no-op on any error - never breaks sync."""
+    try:
+        from . import search
+        if search.enabled(cfg):
+            search.reindex(_store(cfg), cfg)
+    except Exception as e:
+        print(f"Search reindex skipped: {str(e)[:120]}")
 
 
 def _folding_tick(cfg):
