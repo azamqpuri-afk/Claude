@@ -72,16 +72,20 @@ def match_entries(con, cfg, as_of=None):
     g = cfg["gate_app"]
     as_of = as_of if isinstance(as_of, date) else (date.fromisoformat(str(as_of)[:10]) if as_of else date.today())
     match_days = int(g.get("match_days", 3) or 3)
-    cutover = str(g.get("cutover_date") or "")[:10]
-    lo = cutover or (as_of - timedelta(days=120)).isoformat()                 # scan a wide-but-bounded ERP window
+    entries = con.execute("SELECT id, kind, register_no, e_date FROM gate_entries "
+                          "WHERE kind IN ('inward','outward') AND state IN ('saved','locked')").fetchall()
+    # the ERP scan window must cover the ENTRIES themselves (the cut-over only governs gap list (b), not matching), so
+    # an imported entry dated well before the cut-over still links. Earliest entry date - match_days, bounded ~400 days.
+    edates = [str(e[3])[:10] for e in entries if e[3]]
+    earliest = min(edates) if edates else as_of.isoformat()
+    floor = (as_of - timedelta(days=400)).isoformat()
+    lo = max(floor, (date.fromisoformat(earliest[:10]) - timedelta(days=match_days)).isoformat())
     hi = (as_of + timedelta(days=match_days)).isoformat()
     _passes, _by_gp, _by_ge = _erp_passes(con, cfg, lo, hi)
     by_ge = {}                                                # (canonical ge number, direction) -> [passes]
     for p in _passes:
         for num in _ge_numbers(p.get("ge_no")):               # the ERP ge_no can be a RANGE ("2381-82") -> 2381, 2382
             by_ge.setdefault((num, p["direction"]), []).append(p)
-    entries = con.execute("SELECT id, kind, register_no, e_date FROM gate_entries "
-                          "WHERE kind IN ('inward','outward') AND state IN ('saved','locked')").fetchall()
     linked = waiting = 0
     with con:
         con.execute("DELETE FROM gate_erp_links")                            # rebuilt from scratch each run

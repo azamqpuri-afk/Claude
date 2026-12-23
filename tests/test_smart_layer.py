@@ -2013,6 +2013,7 @@ def test_v0256_gate_app_erp_match():
     gp("TO_SIZING-9", "", "out", "RAFI", "MLJ-8947", "2026-12-20", "TO_SIZING")   # no ge_no -> data-quality list, not (b)
     gp("GPIN-22", "2381-82", "in", "QADRI", "V9", "2026-12-20", "IGP fabric")   # ge_no is a RANGE -> 2381, 2382
     gp("IGP-ONE", "1", "in", "ONE CO", "V1", "2026-12-20")                 # ge_no "1" -> bad GE, not a register number
+    gp("SRN-1", "5190", "in", "OLD CO", "V0", "2026-09-01")               # an ERP pass from well before the cut-over
     con.commit()
 
     r = gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-12-20", "register_no": "5288-89",
@@ -2026,11 +2027,15 @@ def test_v0256_gate_app_erp_match():
     # a candidate LIST ("2381 153") must link to the ERP RANGE ge_no "2381-82" (2381 matches)
     r3 = gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-12-20", "register_no": "2381 153",
                                         "submit": True}, who="tahir", role="reports")
+    # an entry dated well BEFORE the cut-over (01-11) must still link — the match window covers the entries, not cutover
+    r4 = gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-09-01", "register_no": "5190",
+                                        "submit": True}, who="tahir", role="reports")
     con.commit()
 
     assert gate_match._expand("5288-89") == {"5288", "5289"} and gate_match._expand("100, 102") == {"100", "102"}
     res = gate_match.match_entries(con, cfg, _date(2026, 12, 23))
-    assert res["linked"] == 2 and res["waiting"] == 1
+    assert res["linked"] == 3 and res["waiting"] == 1
+    assert {l["gatepass_id"] for l in gate_match.links_for_entry(con, r4["id"])} == {"SRN-1"}   # pre-cutover entry links
     links = gate_match.links_for_entry(con, r["id"])
     ids = {l["gatepass_id"] for l in links}
     assert ids == {"IGP-5288", "IGP-5289"}                                 # range matched both IN passes, not the OUT one
