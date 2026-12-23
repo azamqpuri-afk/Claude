@@ -1384,6 +1384,48 @@ class App:
         finally:
             con.close()
 
+    def gate_app_typed_list(self, kind, day=None, start=None, end=None):
+        from .. import gate_records
+        con = self._loading_con()
+        try:
+            out = {"records": gate_records.list_typed(con, self.cfg, kind, day, start, end)}
+            if kind == "meter_solar":
+                out["fields"] = gate_records.meter_fields(self.cfg)
+            if kind == "yarn_stock":
+                out["yarn_types"] = gate_records.yarn_types_seen(con, self.cfg)
+            return out
+        finally:
+            con.close()
+
+    def gate_app_typed_carry(self, kind, ref=""):
+        from .. import gate_records
+        con = self._loading_con()
+        try:
+            return {"fields": gate_records.carry_forward(con, self.cfg, kind, ref or None)}
+        finally:
+            con.close()
+
+    def gate_app_typed_save(self, kind, data, who, role):
+        from .. import gate_records
+        con = self._loading_con()
+        try:
+            return gate_records.save_typed(con, self.cfg, kind, data, who, role)
+        finally:
+            con.close()
+
+    def gate_app_typed_upload(self, kind, rid, b64, mime="image/jpeg", ext="jpg", caption=""):
+        from .. import gate_records
+        import base64 as _b64
+        try:
+            data = _b64.b64decode((b64 or "").split(",")[-1])
+        except Exception:
+            return {"ok": False, "error": "bad image data"}
+        con = self._loading_con()
+        try:
+            return gate_records.upload_record_photo(con, self.cfg, kind, int(rid), data, mime=mime, ext=ext, caption=caption)
+        finally:
+            con.close()
+
     def gate_app_att_pack(self, start="", end=""):
         """Build the half-month attendance pack for a period (owner). Defaults to the half-month that just ended."""
         from .. import gate_pack
@@ -2429,6 +2471,10 @@ def handler(app):
                     return self._emit(200, app.gate_app_photos(prm.get("no", ""), prm.get("dir", ""), prm.get("id", ""), bool(prm.get("all"))), "application/json; charset=utf-8", {})
                 if path == "/api/gate-app/attendance":                    # Stage B: attendance register-page photos
                     return self._emit(200, app.gate_app_att_list(prm.get("day"), prm.get("start"), prm.get("end")), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/typed":                         # Stage C: yarn_stock / meter_solar / guest
+                    return self._emit(200, app.gate_app_typed_list(prm.get("kind", ""), prm.get("day"), prm.get("start"), prm.get("end")), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/typed-carry":                   # the carry-forward pre-fill
+                    return self._emit(200, app.gate_app_typed_carry(prm.get("kind", ""), prm.get("ref", "")), "application/json; charset=utf-8", {})
                 return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
@@ -2618,7 +2664,7 @@ def handler(app):
             _GATEAPP_WRITE = ("/api/gate-app/save", "/api/gate-app/state", "/api/gate-app/photo",   # 0.25.6 item 20
                               "/api/gate-app/photo-remove", "/api/gate-app/read",
                               "/api/gate-app/attendance", "/api/gate-app/attendance-photo",
-                              "/api/gate-app/attendance-pack")
+                              "/api/gate-app/attendance-pack", "/api/gate-app/typed", "/api/gate-app/typed-photo")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
@@ -2651,6 +2697,11 @@ def handler(app):
                                                                    str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
                 if self.path == "/api/gate-app/attendance-pack":         # Stage B2: build the half-month pack (owner)
                     return self._send(200, app.gate_app_att_pack(str(body.get("start", "")), str(body.get("end", ""))))
+                if self.path == "/api/gate-app/typed":                   # Stage C: save a yarn_stock / meter_solar / guest
+                    return self._send(200, app.gate_app_typed_save(str(body.get("kind", "")), body, who, role))
+                if self.path == "/api/gate-app/typed-photo":             # Stage C: an optional photo on a typed record
+                    return self._send(200, app.gate_app_typed_upload(str(body.get("kind", "")), body.get("id"), body.get("data", ""),
+                                                                     str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
                 return self._send(200, app.gate_app_remove_photo(body.get("photo_id")))
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})

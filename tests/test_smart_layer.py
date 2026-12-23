@@ -2096,6 +2096,45 @@ def test_v0256_attendance_photos():
     assert "Attendance photo missing" in gate_records.missing_line(con, cfg, _date(2026, 12, 23))
 
 
+def test_v0256_typed_records():
+    # item 20 Stage C: typed records — yarn stock (carry-forward, one per date+type), meter/solar (one per date),
+    # guests (a log). Optional photo. All stored in OUR store; read-only on the ERP.
+    from pathlib import Path
+    from smart_layer import gate_records as gr
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+
+    # yarn stock: one row per (date, yarn type); a re-save updates, never duplicates
+    a = gr.save_typed(con, cfg, "yarn_stock", {"date": "2026-12-20", "yarn_type": "30/1 CVC",
+                       "fields": {"fresh_bags": "10", "fresh_cones": "5", "rewind_bags": "2", "rewind_cones": "0"}})
+    assert a["ok"]
+    assert gr.save_typed(con, cfg, "yarn_stock", {"date": "2026-12-20", "yarn_type": "30/1 CVC",
+                          "fields": {"fresh_bags": "11"}})["id"] == a["id"]
+    assert not gr.save_typed(con, cfg, "yarn_stock", {"date": "2026-12-20", "fields": {}})["ok"]   # yarn type required
+    # carry-forward pre-fills the next day's entry for the same type
+    cf = gr.carry_forward(con, cfg, "yarn_stock", ref="30/1 CVC", before="2026-12-21")
+    assert cf["fresh_bags"] == "11" and cf["rewind_bags"] == "2"
+    assert gr.yarn_types_seen(con, cfg) == ["30/1 CVC"]
+
+    # meter/solar: one per date; guests: a log (many per day)
+    m1 = gr.save_typed(con, cfg, "meter_solar", {"date": "2026-12-20", "fields": {"WAPDA meter": "12345"}})
+    assert gr.save_typed(con, cfg, "meter_solar", {"date": "2026-12-20", "fields": {"WAPDA meter": "12360"}})["id"] == m1["id"]
+    g1 = gr.save_typed(con, cfg, "guest", {"date": "2026-12-20", "fields": {"name": "Mr A", "car_no": "LES 1"}})
+    g2 = gr.save_typed(con, cfg, "guest", {"date": "2026-12-20", "fields": {"name": "Mr B"}})
+    assert g1["id"] != g2["id"] and len(gr.list_typed(con, cfg, "guest", day="2026-12-20")) == 2
+    assert not gr.carry_forward(con, cfg, "guest")           # a log never carries forward
+
+    # an optional photo on a typed record (injected drive)
+    class FakeDrive:
+        def __init__(self): self.tree = {"root": []}; self.n = 0
+        def children(self, p, folders_only=False): return list(self.tree.get(p, []))
+        def create_folder(self, p, name):
+            self.n += 1; fid = "F%d" % self.n; self.tree.setdefault(p, []).append({"id": fid, "name": name}); self.tree.setdefault(fid, []); return fid
+        def upload(self, p, name, data, mime="image/jpeg"): self.n += 1; return "G%d" % self.n
+    up = gr.upload_record_photo(con, cfg, "yarn_stock", a["id"], b"img", drive=FakeDrive())
+    assert up["ok"] and gr.list_typed(con, cfg, "yarn_stock", day="2026-12-20")[0]["photo_count"] == 1
+
+
 def test_v0256_attendance_pack(monkeypatch):
     # item 20 Stage B2: the half-month pack — period maths, a built PDF saved privately, the completeness list, and
     # the once-per-period scheduled build.

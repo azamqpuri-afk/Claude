@@ -16,9 +16,21 @@ from . import gate_app
 
 ATT_KIND = "attendance"
 
+# Stage C typed records. yarn_stock is one row per (date, yarn type) with a carry-forward pre-fill; meter_solar is one
+# row per date; guest is a log (one row per visit). Fields live in body_json so a mill can shape meter/solar via config.
+YARN_FIELDS = ("fresh_bags", "fresh_cones", "rewind_bags", "rewind_cones")
+GUEST_FIELDS = ("name", "guest_of", "car_no", "time_in", "time_out")
+TYPED_KINDS = ("yarn_stock", "meter_solar", "guest")
+CARRY = {"yarn_stock": True, "meter_solar": True, "guest": False}         # which kinds pre-fill from the last entry
+KEYED = {"yarn_stock": "yarn_type", "meter_solar": None, "guest": None}   # the per-date uniqueness key (None = a log)
+
 
 def _now():
     return datetime.now().isoformat(sep=" ", timespec="seconds")
+
+
+def meter_fields(cfg):
+    return list(cfg["gate_app"].get("meter_solar_fields") or ["WAPDA meter", "Solar meter", "Generator meter"])
 
 
 def pages(cfg):
@@ -53,6 +65,133 @@ def save_attendance(con, cfg, data, who="", role="reports"):
                               (ATT_KIND, d, page, "", "{}", "saved", str(who or "")[:60], str(role or "")[:20],
                                _now(), _now())).lastrowid
     return {"ok": True, "id": rid, "date": d, "page": page}
+
+
+def _loads(s):
+    import json
+    try:
+        return json.loads(s) if s else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def save_typed(con, cfg, kind, data, who="", role="reports"):
+    """Create or update a typed record (yarn_stock / meter_solar / guest). yarn_stock upserts per (date, yarn_type);
+    meter_solar upserts per date; guest always inserts a new log row. Fields are stored in body_json. Returns
+    {ok, id, date}."""
+    import json
+    if not gate_app.enabled(cfg):
+        return {"ok": False, "error": "gate app is off"}
+    if kind not in TYPED_KINDS:
+        return {"ok": False, "error": "bad kind"}
+    d = str(data.get("date") or date.today().isoformat())[:10]
+    key_field = KEYED.get(kind)
+    ref = str(data.get(key_field) or "").strip() if key_field else ""
+    if key_field and not ref:
+        return {"ok": False, "error": f"{key_field.replace('_', ' ')} is required"}
+    fields = {k: v for k, v in (data.get("fields") or {}).items()}
+    if key_field:
+        fields[key_field] = ref
+    rid = data.get("id")
+    row = None
+    if rid:
+        row = con.execute("SELECT id FROM gate_records WHERE id=? AND kind=?", (rid, kind)).fetchone()
+        if not row:
+            return {"ok": False, "error": "record not found"}
+        rid = row[0]
+    elif KEYED.get(kind) is not None:                            # yarn_stock: one per (date, yarn type)
+        row = con.execute("SELECT id FROM gate_records WHERE kind=? AND r_date=? AND ref=?", (kind, d, ref)).fetchone()
+        rid = row[0] if row else None
+    elif kind == "meter_solar":                                  # one per date
+        row = con.execute("SELECT id FROM gate_records WHERE kind=? AND r_date=?", (kind, d)).fetchone()
+        rid = row[0] if row else None
+    with con:
+        if rid:
+            merged = _loads(con.execute("SELECT body_json FROM gate_records WHERE id=?", (rid,)).fetchone()[0])
+            merged.update(fields)                               # keep fields the form didn't resend (e.g. rewind counts)
+            con.execute("UPDATE gate_records SET ref=?, body_json=?, updated_at=? WHERE id=?",
+                        (ref, json.dumps(merged), _now(), rid))
+        else:
+            rid = con.execute("INSERT INTO gate_records (kind, r_date, page, ref, body_json, state, made_by, made_role, "
+                              "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                              (kind, d, "", ref, json.dumps(fields), "saved", str(who or "")[:60],
+                               str(role or "")[:20], _now(), _now())).lastrowid
+    return {"ok": True, "id": rid, "date": d, "ref": ref}
+
+
+def list_typed(con, cfg, kind, day=None, start=None, end=None, limit=400):
+    where, args = ["kind=?"], [kind]
+    if day:
+        where.append("r_date=?")
+        args.append(str(day)[:10])
+    if start:
+        where.append("r_date>=?")
+        args.append(str(start)[:10])
+    if end:
+        where.append("r_date<=?")
+        args.append(str(end)[:10])
+    rows = con.execute(f"SELECT id, r_date, ref, body_json, made_by FROM gate_records WHERE {' AND '.join(where)} "
+                       f"ORDER BY r_date DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
+    out = []
+    for rid, d, ref, body, who in rows:
+        ph = gate_app.photos_of(con, kind, rid)
+        out.append({"id": rid, "date": d, "ref": ref, "fields": _loads(body), "made_by": who,
+                    "photos": ph, "photo_count": len(ph)})
+    return out
+
+
+def carry_forward(con, cfg, kind, ref=None, before=None):
+    """The fields of the most recent PRIOR record of this kind (and ref, for yarn_stock), to pre-fill the next entry."""
+    if not CARRY.get(kind):
+        return {}
+    where, args = ["kind=?"], [kind]
+    if KEYED.get(kind) is not None and ref:
+        where.append("ref=?")
+        args.append(str(ref).strip())
+    if before:
+        where.append("r_date<?")
+        args.append(str(before)[:10])
+    row = con.execute(f"SELECT body_json FROM gate_records WHERE {' AND '.join(where)} ORDER BY r_date DESC, id DESC LIMIT 1",
+                      args).fetchone()
+    return _loads(row[0]) if row else {}
+
+
+def yarn_types_seen(con, cfg):
+    """The yarn types entered before (for the dropdown), newest first."""
+    return [r[0] for r in con.execute("SELECT ref, MAX(r_date) FROM gate_records WHERE kind='yarn_stock' AND ref<>'' "
+                                      "GROUP BY ref ORDER BY MAX(r_date) DESC") if r[0]]
+
+
+def _typed_root(drive, cfg, kind):
+    names = {"yarn_stock": "Yarn Stock Photos", "meter_solar": "Meter Solar Photos", "guest": "Guest Photos"}
+    name = names.get(kind, "Gate Record Photos")
+    from .approvals.drive import _norm
+    cands = [f for f in drive.children("root", folders_only=True) if _norm(f.get("name")) == _norm(name)]
+    return cands[0]["id"] if cands else drive.create_folder("root", name)
+
+
+def upload_record_photo(con, cfg, kind, rid, data, mime="image/jpeg", ext="jpg", caption="", drive=None):
+    """One optional photo for a typed record, private in the owner's Drive under '<Kind> Photos/<dd-mm-yyyy>'."""
+    if not gate_app.enabled(cfg):
+        return {"ok": False, "error": "gate app is off"}
+    rec = con.execute("SELECT r_date FROM gate_records WHERE id=? AND kind=?", (rid, kind)).fetchone()
+    if not rec:
+        return {"ok": False, "error": "record not found"}
+    if drive is None:
+        drive, reason = gate_app._drive(cfg)
+        if reason:
+            return {"ok": False, "error": reason}
+    try:
+        from .approvals.drive import ensure_child_folder
+        folder = ensure_child_folder(drive, _typed_root(drive, cfg, kind), gate_app._dmy_folder(rec[0]))
+        existing = gate_app.photos_of(con, kind, rid)
+        name = gate_app._photo_filename(existing, "photo", ext)
+        fid = drive.upload(folder, name, data, mime=mime)
+    except Exception as e:
+        return {"ok": False, "error": f"Drive upload failed: {str(e)[:150]}"}
+    link = f"https://drive.google.com/file/d/{fid}/view"
+    res = gate_app.add_photo(con, cfg, kind, rid, "photo", drive_id=fid, drive_link=link, filename=name, caption=caption)
+    return {**res, "drive_link": link, "filename": name}
 
 
 def _attendance_root(drive, cfg):

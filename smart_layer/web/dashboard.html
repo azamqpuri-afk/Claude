@@ -940,9 +940,12 @@
 
   <!-- GATE ENTRY (item 20: inward/outward/store, upload-first) -->
   <section class="pane" data-pane="gateapp" hidden>
-    <div class="seg" id="ga-mode" style="display:flex;gap:6px;margin-bottom:12px">
+    <div class="seg" id="ga-mode" style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap">
       <button class="btn primary ga-modebtn" data-m="gate">🚪 Gate pass</button>
       <button class="btn ghost ga-modebtn" data-m="att">🕑 Attendance</button>
+      <button class="btn ghost ga-modebtn" data-m="yarn_stock">🧵 Yarn stock</button>
+      <button class="btn ghost ga-modebtn" data-m="meter_solar">⚡ Meter / Solar</button>
+      <button class="btn ghost ga-modebtn" data-m="guest">👥 Guests</button>
     </div>
     <div class="card ga-gpmode" style="margin-bottom:14px">
       <div class="hd">
@@ -1018,6 +1021,24 @@
       <p class="muted" style="margin:2px 0 8px">Built automatically on the 1st and the 16th. Build the just-ended period now:</p>
       <button class="btn" id="att-pack-btn">📄 Build pack</button>
       <span id="att-pack-msg" class="muted" style="margin-left:8px"></span>
+    </div>
+
+    <!-- TYPED RECORDS (Stage C: yarn stock / meter+solar / guests) -->
+    <div class="card ga-typedmode" style="display:none;margin-bottom:14px">
+      <div class="hd"><h3 id="ty-title">Record</h3><span class="muted" id="ty-sub"></span></div>
+      <div class="tools" style="flex-wrap:wrap;gap:8px;align-items:flex-end" id="ty-form"></div>
+      <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="ty-save">Save</button>
+        <button class="btn ghost" id="ty-shoot">📷 Photo (optional)</button>
+        <button class="btn ghost" id="ty-new">New</button>
+        <span id="ty-msg" class="muted"></span>
+        <input type="file" id="ty-file" accept="image/*" capture="environment" style="display:none">
+      </div>
+      <div id="ty-photos" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"></div>
+    </div>
+    <div class="card ga-typedmode" style="display:none">
+      <div class="hd"><h3>Recent</h3><span class="muted" id="ty-list-sub"></span></div>
+      <div id="ty-list" class="tscroll"></div>
     </div>
   </section>
 
@@ -4382,14 +4403,115 @@ async function initGateApp(){
   document.querySelectorAll(".ga-modebtn").forEach(function(b){ b.onclick=function(){ gaSetMode(b.dataset.m); }; });
   $("#att-file").onchange=attOnFile;
   $("#att-shoot").onclick=function(){ $("#att-file").click(); };
+  $("#ty-save").onclick=tySave;
+  $("#ty-new").onclick=function(){ TY.id=null; tyForm(); };
+  $("#ty-shoot").onclick=function(){ $("#ty-file").click(); };
+  $("#ty-file").onchange=tyOnFile;
   gaLoadList();
 }
 var ATT={date:"", page:"", id:null};
+var TYPED_KINDS=["yarn_stock","meter_solar","guest"];
 function gaSetMode(m){
   document.querySelectorAll(".ga-modebtn").forEach(function(b){ b.classList.toggle("primary", b.dataset.m===m); b.classList.toggle("ghost", b.dataset.m!==m); });
   document.querySelectorAll(".ga-gpmode").forEach(function(el){ el.style.display = m==="gate"?"":"none"; });
   document.querySelectorAll(".ga-attmode").forEach(function(el){ el.style.display = m==="att"?"":"none"; });
+  document.querySelectorAll(".ga-typedmode").forEach(function(el){ el.style.display = TYPED_KINDS.indexOf(m)>=0?"":"none"; });
   if(m==="att") attInit();
+  if(TYPED_KINDS.indexOf(m)>=0) tyInit(m);
+}
+/* ---------- Stage C: typed records (yarn stock / meter+solar / guests) ---------- */
+var TY={kind:null, id:null, fields:[], meta:{}};
+var TY_SPEC={
+  yarn_stock:{title:"🧵 Physical yarn / weft stock", sub:"count the bags & cones — carries forward from the last entry",
+    key:{k:"yarn_type", l:"Yarn type"}, fields:[{k:"fresh_bags",l:"Fresh bags"},{k:"fresh_cones",l:"Fresh cones"},{k:"rewind_bags",l:"Rewind bags"},{k:"rewind_cones",l:"Rewind cones"}], num:true, log:false},
+  meter_solar:{title:"⚡ Meter / Solar reading", sub:"daily readings", key:null, fields:[], num:true, log:false},
+  guest:{title:"👥 Guest log", sub:"visitors in and out", key:null,
+    fields:[{k:"name",l:"Name"},{k:"guest_of",l:"Guest of"},{k:"car_no",l:"Car no"},{k:"time_in",l:"Time in"},{k:"time_out",l:"Time out"}], num:false, log:true}};
+function tyInit(kind){
+  TY.kind=kind; TY.id=null; TY.meta={};
+  var sp=TY_SPEC[kind];
+  $("#ty-title").textContent=sp.title; $("#ty-sub").textContent=sp.sub;
+  fetch("api/gate-app/typed?kind="+kind).then(function(r){return r.ok?r.json():{records:[]};}).then(function(j){
+    TY.meta=j;
+    if(kind==="meter_solar") sp.fields=(j.fields||[]).map(function(f){ return {k:f, l:f}; });
+    tyForm(); tyRenderList(j.records||[]);
+  }).catch(function(){ tyForm(); });
+}
+function tyField(f, val){
+  return '<label class="fld"><span>'+esc(f.l)+'</span> <input id="tyf-'+esc(f.k)+'"'+(TY_SPEC[TY.kind].num?' inputmode="decimal"':'')+' value="'+esc(val==null?"":val)+'" style="width:110px"></label>';
+}
+function tyForm(){
+  var sp=TY_SPEC[TY.kind], h='<label class="fld"><span>Date</span> <input type="date" id="tyf-date"></label>';
+  if(sp.key){
+    var opts=(TY.meta.yarn_types||[]).map(function(x){return '<option value="'+esc(x)+'">';}).join("");
+    h+='<label class="fld"><span>'+esc(sp.key.l)+'</span> <input id="tyf-key" list="ty-keylist" style="min-width:150px"><datalist id="ty-keylist">'+opts+'</datalist></label>';
+  }
+  h+=sp.fields.map(function(f){ return tyField(f, ""); }).join("");
+  $("#ty-form").innerHTML=h;
+  $("#tyf-date").value=new Date().toISOString().slice(0,10);
+  $("#ty-photos").innerHTML=""; $("#ty-msg").textContent="";
+  if(sp.key){ var ke=$("#tyf-key"); if(ke) ke.onchange=tyCarry; }         // pre-fill when the yarn type is chosen
+  else tyCarry();
+}
+function tyCarry(){
+  var sp=TY_SPEC[TY.kind]; if(sp.log) return;
+  var ref=sp.key?($("#tyf-key").value||""):"";
+  if(sp.key && !ref) return;
+  fetch("api/gate-app/typed-carry?kind="+TY.kind+"&ref="+encodeURIComponent(ref)).then(function(r){return r.ok?r.json():{fields:{}};}).then(function(j){
+    var f=j.fields||{}; sp.fields.forEach(function(fd){ var el=$("#tyf-"+fd.k); if(el && !el.value && f[fd.k]!=null) el.value=f[fd.k]; });
+    if(Object.keys(f).length) $("#ty-msg").textContent="pre-filled from the last entry — adjust and save";
+  }).catch(function(){});
+}
+function tyCollect(){
+  var sp=TY_SPEC[TY.kind], fields={};
+  sp.fields.forEach(function(f){ var el=$("#tyf-"+f.k); if(el) fields[f.k]=el.value; });
+  var body={kind:TY.kind, id:TY.id, date:$("#tyf-date").value, fields:fields};
+  if(sp.key) body[sp.key.k]=$("#tyf-key").value;
+  return body;
+}
+async function tySave(){
+  var sp=TY_SPEC[TY.kind];
+  if(sp.key && !$("#tyf-key").value.trim()){ $("#ty-msg").textContent="Enter the "+sp.key.l.toLowerCase()+"."; return; }
+  var r=await (await fetch("api/gate-app/typed",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(tyCollect())})).json();
+  if(!r.ok){ $("#ty-msg").textContent=r.error||"Could not save."; return; }
+  TY.id=r.id; $("#ty-msg").textContent="Saved ✓"; tyReloadList();
+}
+function tyReloadList(){ fetch("api/gate-app/typed?kind="+TY.kind).then(function(r){return r.ok?r.json():{records:[]};}).then(function(j){ tyRenderList(j.records||[]); }).catch(function(){}); }
+async function tyEnsure(){
+  if(TY.id) return TY.id;
+  var sp=TY_SPEC[TY.kind];
+  if(sp.key && !$("#tyf-key").value.trim()){ $("#ty-msg").textContent="Enter the "+sp.key.l.toLowerCase()+" first."; return null; }
+  var r=await (await fetch("api/gate-app/typed",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(tyCollect())})).json();
+  if(r.ok){ TY.id=r.id; } else $("#ty-msg").textContent=r.error||"Could not save.";
+  return TY.id;
+}
+async function tyOnFile(ev){
+  var f=ev.target.files && ev.target.files[0]; ev.target.value=""; if(!f) return;
+  var id=await tyEnsure(); if(!id) return;
+  $("#ty-msg").textContent="Uploading…";
+  var rd=new FileReader();
+  rd.onload=async function(){
+    var ext=(f.name.split(".").pop()||"jpg").toLowerCase();
+    var r=await (await fetch("api/gate-app/typed-photo",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({kind:TY.kind, id:id, mime:f.type||"image/jpeg", ext:ext, data:rd.result})})).json();
+    if(r.ok){ $("#ty-msg").textContent="Photo added ✓"; $("#ty-photos").insertAdjacentHTML("beforeend",'<a href="'+esc(r.drive_link||"#")+'" target="_blank" class="tag ok" style="font-size:11px">photo</a>'); }
+    else $("#ty-msg").textContent=r.error||"Upload failed (is the owner's Drive connected?).";
+  };
+  rd.readAsDataURL(f);
+}
+function tyRenderList(recs){
+  var sp=TY_SPEC[TY.kind];
+  if(!recs.length){ $("#ty-list").innerHTML='<p class="muted" style="padding:6px">No entries yet.</p>'; return; }
+  var cols=['<th>Date</th>'].concat(sp.key?['<th>'+esc(sp.key.l)+'</th>']:[]).concat(sp.fields.map(function(f){return '<th>'+esc(f.l)+'</th>';})).concat(['<th>📷</th>']);
+  $("#ty-list").innerHTML='<table class="edtbl"><thead><tr>'+cols.join("")+'</tr></thead><tbody>'+
+    recs.map(function(e){
+      var tds='<td class="muted">'+dshort(e.date)+'</td>';
+      if(sp.key) tds+='<td>'+esc(e.ref||"")+'</td>';
+      tds+=sp.fields.map(function(f){ return '<td>'+esc((e.fields||{})[f.k]==null?"":(e.fields||{})[f.k])+'</td>'; }).join("");
+      tds+='<td>'+(e.photos&&e.photos.length?'<span class="gcam tag ok" data-i="'+gcamStash(e.photos)+'" style="cursor:pointer;font-size:11px">📷</span>':'')+'</td>';
+      return '<tr>'+tds+'</tr>';
+    }).join("")+'</tbody></table>';
+  $("#ty-list").querySelectorAll(".gcam").forEach(function(c){ c.onclick=function(){ gatePhotoBox(GCAM[+c.dataset.i]||[]); }; });
 }
 function attInit(){
   if(!$("#att-date").value) $("#att-date").value=new Date().toISOString().slice(0,10);
