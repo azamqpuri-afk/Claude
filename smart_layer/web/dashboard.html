@@ -951,15 +951,18 @@
         </div>
         <button class="btn ghost" id="ga-lang" title="اردو / English" style="margin-left:8px">اردو</button>
       </div>
+      <p class="muted ga-io" id="ga-hint" style="margin:2px 0 8px">Just the register number and the photos — the office keys the rest into the ERP. <b>Photograph every vehicle the goods go on.</b></p>
       <div class="tools" style="flex-wrap:wrap;gap:8px">
         <label class="fld"><span class="ga-l" data-k="date">Date</span> <input type="date" id="ga-date"></label>
-        <label class="fld"><span class="ga-l" data-k="register">Register #</span> <input id="ga-reg" style="width:90px"></label>
-        <label class="fld"><span class="ga-l" data-k="gp">Gate Pass #</span> <input id="ga-gp" style="width:90px"></label>
-        <label class="fld"><span class="ga-l" data-k="party">Party</span> <input id="ga-party" list="ga-parties" style="min-width:160px"><datalist id="ga-parties"></datalist></label>
-        <label class="fld"><span class="ga-l" data-k="vehicle">Vehicle #</span> <input id="ga-vehicle" style="width:130px"></label>
-        <label class="fld"><span class="ga-l" data-k="time">Time</span> <input id="ga-time" placeholder="3:40 PM" style="width:90px"></label>
-        <label class="fld"><span class="ga-l" data-k="recv">Received by</span> <input id="ga-recv" style="width:120px"></label>
+        <label class="fld ga-io"><span class="ga-l" data-k="register">Register #</span> <input id="ga-reg" inputmode="numeric" style="width:100px"></label>
         <label class="fld ga-store" style="display:none"><span class="ga-l" data-k="slip">Slip #</span> <input id="ga-slip" style="width:90px"></label>
+        <label class="fld ga-store" style="display:none"><span class="ga-l" data-k="dispo">Disposition</span> <input id="ga-dispo" style="min-width:160px"></label>
+        <!-- office fields: kept for the data model / store, not typed by the gate (owner: the ERP holds these) -->
+        <label class="fld ga-office" style="display:none"><span class="ga-l" data-k="gp">Gate Pass #</span> <input id="ga-gp" style="width:90px"></label>
+        <label class="fld ga-office" style="display:none"><span class="ga-l" data-k="party">Party</span> <input id="ga-party" list="ga-parties" style="min-width:160px"><datalist id="ga-parties"></datalist></label>
+        <label class="fld ga-office" style="display:none"><span class="ga-l" data-k="vehicle">Vehicle #</span> <input id="ga-vehicle" style="width:130px"></label>
+        <label class="fld ga-office" style="display:none"><span class="ga-l" data-k="time">Time</span> <input id="ga-time" style="width:90px"></label>
+        <label class="fld ga-office" style="display:none"><span class="ga-l" data-k="recv">Received by</span> <input id="ga-recv" style="width:120px"></label>
       </div>
       <div style="margin:10px 0">
         <div class="hd" style="margin-bottom:6px"><b class="ga-l" data-k="photos">Photos</b>
@@ -968,8 +971,8 @@
         <div id="ga-photos" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"></div>
         <input type="file" id="ga-file" accept="image/*,video/*" capture="environment" style="display:none">
       </div>
-      <div id="ga-lines"></div>
-      <button class="btn ghost" id="ga-addline" style="font-size:12px;margin-top:6px">+ <span class="ga-l" data-k="addline">Add line</span></button>
+      <div id="ga-lines" class="ga-office" style="display:none"></div>
+      <button class="btn ghost ga-office" id="ga-addline" style="display:none;font-size:12px;margin-top:6px">+ <span class="ga-l" data-k="addline">Add line</span></button>
       <label class="fld" style="display:block;margin-top:8px"><span class="ga-l" data-k="caption">Caption</span> <input id="ga-caption" style="width:100%;box-sizing:border-box"></label>
       <div class="tools" style="margin-top:10px;gap:8px">
         <button class="btn" id="ga-submit"><span class="ga-l" data-k="submit">Save &amp; submit</span></button>
@@ -4175,10 +4178,10 @@ var GA = {dir:"inward", id:null, role:"full", me:"", lang:"en"};
 var GA_L = {
   en:{date:"Date",register:"Register #",gp:"Gate Pass #",party:"Party",vehicle:"Vehicle #",time:"Time",recv:"Received by",
       slip:"Slip #",photos:"Photos",addline:"Add line",caption:"Caption",submit:"Save & submit",savedraft:"Save draft",
-      new:"New entry",recent:"Recent entries",title:"🚪 Gate entry"},
+      new:"New entry",recent:"Recent entries",title:"🚪 Gate entry",dispo:"Disposition"},
   ur:{date:"تاریخ",register:"رجسٹر نمبر",gp:"گیٹ پاس نمبر",party:"پارٹی",vehicle:"گاڑی نمبر",time:"وقت",recv:"وصول کنندہ",
       slip:"سلپ نمبر",photos:"تصاویر",addline:"لائن شامل کریں",caption:"کیپشن",submit:"محفوظ و جمع",savedraft:"ڈرافٹ محفوظ",
-      new:"نیا اندراج",recent:"حالیہ اندراجات",title:"🚪 گیٹ اندراج"}};
+      new:"نیا اندراج",recent:"حالیہ اندراجات",title:"🚪 گیٹ اندراج",dispo:"ترتیب"}};
 var GA_ROLES = ["slip","vehicle","driverId","item","other"], GA_STORE_ROLES = ["oldItem","slip","newItem"];
 function gaApplyLang(){
   var L=GA_L[GA.lang]||GA_L.en;
@@ -4203,7 +4206,11 @@ function gaCollect(){
   }).filter(function(l){ return l.detail||l.meters||l.pieces||l.quantity; });
   return {id:GA.id, kind:GA.dir, date:$("#ga-date").value, register_no:$("#ga-reg").value, gp_no:$("#ga-gp").value,
           party:$("#ga-party").value, vehicle:$("#ga-vehicle").value, e_time:$("#ga-time").value, received_by:$("#ga-recv").value,
-          slip_no:$("#ga-slip").value, caption:$("#ga-caption").value, lines:lines};
+          slip_no:$("#ga-slip").value, disposition:$("#ga-dispo").value, caption:$("#ga-caption").value, lines:lines};
+}
+function gaRequire(){                                          // the only required typed field: register # (in/out) / slip # (store)
+  if(GA.dir==="store") return $("#ga-slip").value.trim() ? "" : "Enter the slip number.";
+  return $("#ga-reg").value.trim() ? "" : "Enter the register number.";
 }
 async function gaSaveDraft(){                                 // ensure a draft exists (upload-first) and return its id
   if(GA.id) { await gaSave(false); return GA.id; }
@@ -4212,13 +4219,14 @@ async function gaSaveDraft(){                                 // ensure a draft 
   return GA.id;
 }
 async function gaSave(submit){
+  if(submit){ var need=gaRequire(); if(need){ $("#ga-msg").textContent=need; return; } }
   var body=gaCollect(); body.submit=!!submit;
   var r=await (await fetch("api/gate-app/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})).json();
   if(!r.ok){ $("#ga-msg").textContent=r.error||"Could not save."; return; }
   GA.id=r.id; $("#ga-msg").textContent=(submit?"Saved ✓":"Draft saved")+" (#"+r.id+")"; gaLoadList();
   if(submit) gaNew();
 }
-function gaNew(){ GA.id=null; ["ga-reg","ga-gp","ga-party","ga-vehicle","ga-time","ga-recv","ga-slip","ga-caption"].forEach(function(i){ var el=$("#"+i); if(el) el.value=""; });
+function gaNew(){ GA.id=null; ["ga-reg","ga-gp","ga-party","ga-vehicle","ga-time","ga-recv","ga-slip","ga-dispo","ga-caption"].forEach(function(i){ var el=$("#"+i); if(el) el.value=""; });
   $("#ga-date").value=new Date().toISOString().slice(0,10); $("#ga-lines").innerHTML=gaLineRow(); gaWireLines(); gaRenderPhotos([]); $("#ga-msg").textContent=""; }
 function gaWireLines(){ $("#ga-lines").querySelectorAll(".ga-ldel").forEach(function(b){ b.onclick=function(){ b.closest(".ga-line").remove(); }; }); }
 function gaRenderPhotos(photos){
@@ -4267,7 +4275,7 @@ async function gaEdit(id){
   $("#ga-party").value=e.party||""; $("#ga-vehicle").value=e.vehicle||""; $("#ga-time").value=e.e_time||"";
   $("#ga-recv").value=e.received_by||""; $("#ga-slip").value=e.slip_no||""; $("#ga-caption").value=e.caption||"";
   $("#ga-lines").innerHTML=(e.lines&&e.lines.length?e.lines.map(gaLineRow).join(""):gaLineRow()); gaWireLines();
-  gaRenderPhotos(e.photos||[]); $("#ga-msg").textContent="Editing #"+e.id; window.scrollTo(0,0);
+  $("#ga-dispo").value=e.disposition||""; gaRenderPhotos(e.photos||[]); $("#ga-msg").textContent="Editing #"+e.id; window.scrollTo(0,0);
 }
 async function gaLock(id){ if(!confirm("Lock this entry?")) return; await fetch("api/gate-app/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,state:"locked"})}); gaLoadList(); }
 async function gaCancel(id){ var r=prompt("Cancel — reason?"); if(r===null) return; await fetch("api/gate-app/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,state:"cancelled",reason:r})}); gaLoadList(); }
@@ -4275,6 +4283,7 @@ function gaSetDir(dir, keep){
   GA.dir=dir;
   document.querySelectorAll(".ga-dirbtn").forEach(function(b){ b.classList.toggle("primary", b.dataset.k===dir); });
   document.querySelectorAll(".ga-store").forEach(function(el){ el.style.display = dir==="store"?"":"none"; });
+  document.querySelectorAll(".ga-io").forEach(function(el){ el.style.display = dir==="store"?"none":""; });
   if(!keep) gaNew(); gaRenderPhotos([]);
 }
 async function initGateApp(){

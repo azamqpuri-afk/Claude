@@ -325,7 +325,9 @@ DEFAULTS = {
         "pdf_root": "Daily Summary Reports",  # the Drive folder the daily-summary PDFs are saved into
         "photo_roles": ["slip", "vehicle", "driverId", "item", "other"],   # inward/outward photo roles
         "store_photo_roles": ["oldItem", "slip", "newItem"],               # store-replacement photo roles
-        "read_slips": True,               # queue a SLIP photo for the Gemini reader to pre-fill the draft
+        "read_slips": False,              # OFF (owner: in/out is photos-only, matched to the ERP by register #); the
+                                          # Gemini slip-read engine is kept dormant and can be switched on per mill
+        "read_queue_limit": 20,           # at most this many waiting slip photos read per sync tick (when read_slips on)
         "attendance_groups": {},          # designation -> group (general / production); mill-specific, else defaults
         "duty_hours_12": ["SG", "SECURITY GUARD", "GUARD", "CHOWKIDAR"],    # designations on the 12h-with-2h-rest rule
         "general_report_time": "08:00", "general_end_time": "16:00", "general_rest_hours": 1.0},

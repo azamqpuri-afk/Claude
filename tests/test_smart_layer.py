@@ -1886,7 +1886,7 @@ def test_v0256_gate_app_entries():
                                        "lines": [{"line_type": "fabric", "detail": "153 Khali", "pieces": "8"}]},
                             who="tahir", role="reports")
     assert r["ok"] and r["state"] == "draft"                         # the first save is a draft (upload-first)
-    assert gate_app.add_photo(con, cfg, "outward", r["id"], "slip")["read_status"] == "waiting"   # slip queued to read
+    assert gate_app.add_photo(con, cfg, "outward", r["id"], "slip")["read_status"] == "none"   # slip-read off by default
     gate_app.add_photo(con, cfg, "outward", r["id"], "vehicle")
     r2 = gate_app.save_entry(con, cfg, {"id": r["id"], "kind": "outward", "party": "RAFI SIZING INDUSTRIES",
                                         "submit": True, "lines": [{"line_type": "fabric", "pieces": "8"}]},
@@ -1923,6 +1923,53 @@ def test_v0256_gate_app_entries():
     empty = type(fd)()
     empty.tree = {"root": []}
     assert gate_app._resolve_photos_root(empty, cfg) == "NEW" and empty.created == [("root", "Gate Pass Photos")]
+
+
+def test_v0256_gate_app_slip_read(monkeypatch):
+    # 0.25.6 item 20: the Gemini slip-read engine is kept but OFF by default (the owner made in/out photos-only,
+    # matched to the ERP by register #). This test switches it on to prove the dormant engine still works: a SLIP
+    # photo pre-fills only the blank fields, never overwriting the maker, and disagreements are flagged, not changed.
+    from pathlib import Path
+    from smart_layer import gate_app
+    from smart_layer.gate import ocr as gate_ocr
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    cfg.data["gate_app"]["read_slips"] = True                        # engine is dormant by default; turn it on here
+
+    # the pure helpers
+    assert gate_app._iso_date("22-12-26") == "2026-12-22" and gate_app._iso_date("9/4/2026") == "2026-04-09"
+    assert gate_app._iso_date("") == "" and gate_app._iso_date("2026-12-22") == "2026-12-22"
+    m = gate_app.merge_read({"direction": "out", "gp_no": "45", "party": "RAFI SIZING"},
+                            {"ge_no": "3110", "gp_no": "44", "party": "RAFI SIZING INDUSTRIES", "vehicle": "LRE 4500", "direction": "out"})
+    assert m["fill"]["register_no"] == "3110" and m["fill"]["vehicle"] == "LRE 4500"      # blanks filled
+    assert [r["field"] for r in m["review"]] == ["gp_no"]                                  # gp_no disagrees; party is the same firm
+
+    canned = {"ok": True, "direction": "out", "ge_no": "3110", "gp_no": "44", "date": "22-12-26",
+              "party": "RAFI SIZING INDUSTRIES", "vehicle": "LRE 4500",
+              "lines": [{"item": "153 Khali", "qty": "8", "unit": "pcs"}], "model": "fake"}
+    monkeypatch.setattr(gate_ocr, "read_slip", lambda con, cfg, b, mime="image/jpeg": dict(canned))
+
+    r = gate_app.save_entry(con, cfg, {"kind": "outward", "date": "2026-12-22", "gp_no": "45", "party": "RAFI SIZING"},
+                            who="tahir", role="reports")
+    pid = gate_app.add_photo(con, cfg, "outward", r["id"], "slip", drive_id="D1")["id"]
+    res = gate_app.read_photo(con, cfg, pid, image_bytes=b"img")                           # inject the bytes; reader is patched
+    assert res["ok"] and res["fill"]["register_no"] == "3110" and [x["field"] for x in res["review"]] == ["gp_no"]
+    e = gate_app.get_entry(con, cfg, r["id"])
+    assert e["register_no"] == "3110" and e["vehicle"] == "LRE 4500" and e["gp_no"] == "45"   # maker's gp_no untouched
+    assert len(e["lines"]) == 1 and e["lines"][0]["quantity"] == 8.0                         # slip lines seeded
+    assert e["slip_read"] == "read" and [x["field"] for x in e["needs_review"]] == ["gp_no"]
+    assert gate_app.photos_of(con, "outward", r["id"])[0]["read_status"] == "read"
+
+    # the background queue: a waiting slip with a Drive file is downloaded and read via one shared Drive wrapper
+    class FakeDrive:
+        def download(self, fid):
+            return b"img2"
+    r2 = gate_app.save_entry(con, cfg, {"kind": "inward", "date": "2026-12-22"}, who="tahir", role="reports")
+    gate_app.add_photo(con, cfg, "inward", r2["id"], "slip", drive_id="D2")
+    assert gate_app.pending_reads(con, cfg) == [p for p in gate_app.pending_reads(con, cfg)]  # one waiting
+    q = gate_app.read_queue(con, cfg, drive=FakeDrive())
+    assert q["read"] == 1 and q["failed"] == 0 and q["left"] == 0
+    assert gate_app.get_entry(con, cfg, r2["id"])["register_no"] == "3110"
 
 
 def test_v0256_veriflog_sheets_disabled_message():

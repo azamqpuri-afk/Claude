@@ -1353,6 +1353,17 @@ class App:
         finally:
             con.close()
 
+    def gate_app_read(self, pid, eid=None):
+        """Read one slip photo now (Stage 2c) and return the updated entry so the form refills."""
+        from .. import gate_app
+        con = self._loading_con()
+        try:
+            res = gate_app.read_photo(con, self.cfg, int(pid))
+            res["entry"] = gate_app.get_entry(con, self.cfg, int(eid or res.get("entry_id") or 0))
+            return res
+        finally:
+            con.close()
+
     def save_gate_action(self, check_id, action, who="", role="", detail=""):
         from .. import gate
         if action not in ("accept", "dispute", "rematch"):
@@ -2510,7 +2521,7 @@ def handler(app):
             _LOAD_WRITE = ("/api/loading/save", "/api/loading/state", "/api/loading/link")   # 0.25.6 item 14
             _LOAD_MAKER = ("/api/loading/save",)                              # save is open to the entry roles
             _GATEAPP_WRITE = ("/api/gate-app/save", "/api/gate-app/state", "/api/gate-app/photo",   # 0.25.6 item 20
-                              "/api/gate-app/photo-remove")
+                              "/api/gate-app/photo-remove", "/api/gate-app/read")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
             if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
@@ -2534,6 +2545,8 @@ def handler(app):
                 if self.path == "/api/gate-app/photo":
                     return self._send(200, app.gate_app_upload(str(body.get("entry_kind", "")), body.get("id"), str(body.get("role", "other")),
                                                                body.get("data", ""), str(body.get("mime", "image/jpeg")), str(body.get("ext", "jpg")), str(body.get("caption", ""))))
+                if self.path == "/api/gate-app/read":
+                    return self._send(200, app.gate_app_read(body.get("photo_id"), body.get("id")))
                 return self._send(200, app.gate_app_remove_photo(body.get("photo_id")))
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})

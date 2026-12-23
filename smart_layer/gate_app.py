@@ -96,7 +96,7 @@ def save_entry(con, cfg, data, who="", role="reports"):
     direction = _DIR.get(kind, "")
     fields = {k: (str(data.get(k) or "").strip()) for k in _SCALAR}
     if not fields["e_date"]:
-        fields["e_date"] = date.today().isoformat()
+        fields["e_date"] = str(data.get("date") or "").strip() or date.today().isoformat()   # UI sends 'date'
     fields["e_date"] = fields["e_date"][:10]
     lines = data.get("lines") or []
     want_state = "saved" if data.get("submit") else None
@@ -158,6 +158,155 @@ def remove_photo(con, pid):
     with con:
         con.execute("DELETE FROM gate_app_photos WHERE id=?", (pid,))   # Stage 2 also trashes the Drive file
     return {"ok": True}
+
+
+# ---- Slip-read queue (Stage 2c): a SLIP photo -> Gemini -> pre-fill the draft -----------------------
+# A slip photo is read in the background (or on demand). What it reads fills only the BLANK fields of the
+# entry — the maker's own typing is never overwritten — and anything the slip disagrees with is flagged for
+# review, never changed. Read-only on the ERP. The reader (smart_layer.gate.ocr) and its Gemini config live
+# in [gate]; this only queues, merges and flags.
+
+_READ_MAP = (("ge_no", "register_no"), ("gp_no", "gp_no"), ("party", "party"), ("vehicle", "vehicle"))
+
+
+def _iso_date(s):
+    """OCR gives the slip date as DD-MM-YY(YY) (sometimes with / or .); return ISO YYYY-MM-DD, or ''."""
+    s = str(s or "").strip()
+    if not s:
+        return ""
+    import re
+    m = re.match(r"^\s*(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\s*$", s)
+    if not m:
+        return s[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", s) else ""
+    dd, mm, yy = (int(x) for x in m.groups())
+    if yy < 100:
+        yy += 2000
+    try:
+        return date(yy, mm, dd).isoformat()
+    except ValueError:
+        return ""
+
+
+def _nkey(v):
+    return "".join(ch for ch in str(v or "").upper() if ch.isalnum())
+
+
+def _same_party(a, b):
+    na, nb = _nkey(a), _nkey(b)
+    if not na or not nb:
+        return True
+    if na in nb or nb in na:
+        return True
+    import difflib
+    return difflib.SequenceMatcher(None, na, nb).ratio() >= 0.7
+
+
+def merge_read(entry, read):
+    """Pure: given the current entry (dict) and an OCR read (dict), return {fill, review}. `fill` is the blank
+    entry fields the slip can pre-fill; `review` flags fields the maker already filled that the slip disagrees with."""
+    fill, review = {}, []
+    pairs = [(rk, ek, str(read.get(rk) or "").strip()) for rk, ek in _READ_MAP]
+    pairs.append(("date", "e_date", _iso_date(read.get("date"))))
+    for rk, ek, rv in pairs:
+        if not rv:
+            continue
+        cur = str(entry.get(ek) or "").strip()
+        if not cur:
+            fill[ek] = rv
+        elif ek == "party":
+            if not _same_party(cur, rv):
+                review.append({"field": ek, "slip": rv, "entry": cur})
+        elif _nkey(cur) != _nkey(rv):
+            review.append({"field": ek, "slip": rv, "entry": cur})
+    d = str(read.get("direction") or "").strip().lower()
+    if d in ("in", "out") and entry.get("direction") and d != entry.get("direction"):
+        review.append({"field": "direction", "slip": d, "entry": entry.get("direction")})
+    rlines = read.get("lines") if isinstance(read.get("lines"), list) else []
+    if rlines:
+        fill["_lines"] = [{"detail": str(l.get("item") or ""), "qty": str(l.get("qty") or ""),
+                           "unit": str(l.get("unit") or "")} for l in rlines if isinstance(l, dict)]
+    return {"fill": fill, "review": review}
+
+
+def read_photo(con, cfg, pid, image_bytes=None, drive=None, reader=None):
+    """Read one slip photo now: OCR it, store the result on the photo, and pre-fill the entry's blank fields
+    (never overwriting the maker; disagreements are flagged, not changed). `image_bytes`/`drive`/`reader` may be
+    injected for a test. Returns {ok, fill, review, model} or {ok: False, error}."""
+    if not enabled(cfg):
+        return {"ok": False, "error": "gate app is off"}
+    row = con.execute("SELECT entry_kind, entry_id, role, drive_id FROM gate_app_photos WHERE id=?", (pid,)).fetchone()
+    if not row:
+        return {"ok": False, "error": "photo not found"}
+    entry_kind, eid, role_name, drive_id = row
+    if role_name != "slip":
+        return {"ok": False, "error": "only slip photos are read"}
+    if image_bytes is None:
+        if not drive_id:
+            return {"ok": False, "error": "photo has no Drive file yet"}
+        if drive is None:
+            drive, reason = _drive(cfg)
+            if reason:
+                return {"ok": False, "error": reason}
+        try:
+            image_bytes = drive.download(drive_id)
+        except Exception as e:
+            return {"ok": False, "error": f"Drive download failed: {str(e)[:150]}"}
+    if reader is None:
+        from .gate.ocr import read_slip as reader
+    res = reader(con, cfg, image_bytes)
+    if not isinstance(res, dict) or not res.get("ok"):
+        err = (res or {}).get("error", "read failed") if isinstance(res, dict) else "read failed"
+        with con:
+            con.execute("UPDATE gate_app_photos SET read_status='failed', read_json=? WHERE id=?",
+                        (json.dumps({"error": err}), pid))
+        return {"ok": False, "error": err}
+    entry = get_entry(con, cfg, eid)
+    locked = (not entry) or entry.get("state") in ("locked", "cancelled")
+    m = merge_read(entry or {}, res) if not locked else {"fill": {}, "review": []}
+    fill = dict(m["fill"])
+    suggest_lines = fill.pop("_lines", None)
+    scalar_fill = {k: v for k, v in fill.items() if k in _SCALAR}
+    with con:
+        if scalar_fill and not locked:
+            sets = ", ".join(f"{k}=?" for k in scalar_fill) + ", updated_at=?"
+            con.execute(f"UPDATE gate_entries SET {sets} WHERE id=?", (*scalar_fill.values(), _now(), eid))
+        if suggest_lines and not locked and not (entry or {}).get("lines"):
+            con.executemany("INSERT INTO gate_entry_lines (entry_id, seq, line_type, detail, meters, pieces, quantity, bags, cones) "
+                            "VALUES (?,?,'fabric',?,0,0,?,0,0)",
+                            [(eid, i + 1, l["detail"], _f(l["qty"])) for i, l in enumerate(suggest_lines)])
+        con.execute("UPDATE gate_app_photos SET read_status='read', read_json=? WHERE id=?",
+                    (json.dumps({"fields": {k: res.get(k) for k in ("direction", "ge_no", "gp_no", "date", "party", "vehicle", "lines")},
+                                 "filled": sorted(scalar_fill) + (["lines"] if suggest_lines and not (entry or {}).get("lines") else []),
+                                 "review": m["review"], "model": res.get("model")}), pid))
+        _history(con, entry_kind, eid, "slip-reader", "system", "slip-read",
+                 new=("filled " + ", ".join(sorted(scalar_fill))) if scalar_fill else ("review: " + ", ".join(r["field"] for r in m["review"]) if m["review"] else "no change"))
+    return {"ok": True, "id": pid, "entry_id": eid, "fill": scalar_fill,
+            "suggested_lines": suggest_lines or [], "review": m["review"], "model": res.get("model")}
+
+
+def pending_reads(con, cfg, limit=50):
+    return [pid for (pid,) in con.execute("SELECT id FROM gate_app_photos WHERE role='slip' AND read_status='waiting' "
+                                          "ORDER BY id LIMIT ?", (limit,))]
+
+
+def read_queue(con, cfg, limit=20, drive=None):
+    """Process waiting slip photos (FIFO). Shares one Drive wrapper. Stops early if Drive/auth is unavailable.
+    Returns {read, failed, left}."""
+    if not enabled(cfg):
+        return {"read": 0, "failed": 0, "left": 0}
+    ids = pending_reads(con, cfg, limit)
+    if ids and drive is None and any(con.execute("SELECT drive_id FROM gate_app_photos WHERE id=?", (i,)).fetchone()[0] for i in ids):
+        drive, reason = _drive(cfg)
+        if reason:
+            return {"read": 0, "failed": 0, "left": len(ids), "error": reason}
+    read = failed = 0
+    for pid in ids:
+        r = read_photo(con, cfg, pid, drive=drive)
+        if r.get("ok"):
+            read += 1
+        else:
+            failed += 1
+    return {"read": read, "failed": failed, "left": len(pending_reads(con, cfg, limit))}
 
 
 # ---- Drive upload (owner OAuth) - gate photos are PRIVATE, never shared ---------------------------
@@ -269,7 +418,19 @@ def get_entry(con, cfg, eid):
                     con.execute("SELECT at, who, role, field, old_value, new_value, action FROM gate_entry_history "
                                 "WHERE entry_kind=? AND entry_id=? ORDER BY id", (d["kind"], eid))]
     d["photo_counts"] = _photo_counts(d["photos"])
+    d["needs_review"] = [{**r, "photo_id": p["id"]} for p in d["photos"]
+                         for r in ((p.get("read") or {}).get("review") or [])]
+    d["slip_read"] = _slip_read_state(d["photos"])
     return d
+
+
+def _slip_read_state(photos):
+    """A one-word slip-read state for the UI: read / waiting / failed / none (over all slip photos)."""
+    states = [p.get("read_status") for p in photos if p.get("role") == "slip"]
+    for s in ("waiting", "failed", "read"):
+        if s in states:
+            return s
+    return "none"
 
 
 def _photo_counts(photos):
@@ -299,6 +460,9 @@ def list_entries(con, cfg, who="", role="full", kind=None, direction=None, day=N
     for r in rows:
         d = dict(zip(ENTRY_COLS, r))
         d["lines"] = _lines_of(con, d["id"])
-        d["photo_counts"] = _photo_counts(photos_of(con, d["kind"], d["id"]))
+        ph = photos_of(con, d["kind"], d["id"])
+        d["photo_counts"] = _photo_counts(ph)
+        d["slip_read"] = _slip_read_state(ph)
+        d["review_count"] = sum(len((p.get("read") or {}).get("review") or []) for p in ph)
         out.append(d)
     return out

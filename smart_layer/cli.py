@@ -138,8 +138,30 @@ def cmd_sync(cfg, args):
         _folding_tick(cfg)
         _gate_tick(cfg)
         _gate_register_tick(cfg)
+        _gate_app_read_tick(cfg)
     _search_reindex(cfg)
     return rc
+
+
+def _gate_app_read_tick(cfg):
+    """0.25.6 item 20 (stage 2c): read the gate screens' waiting SLIP photos with Gemini and pre-fill their drafts.
+    Own lock; silent no-op when off or nothing is waiting; never breaks the sync."""
+    try:
+        from . import gate_app
+        if not gate_app.enabled(cfg):
+            return
+        data_dir = cfg.path(cfg["store"]["path"]).parent
+        with store.sync_lock(data_dir, name="gate_app.lock") as got:   # own lock: never holds the ERP sync lock
+            if not got:
+                return
+            con = _store(cfg)
+            if not gate_app.pending_reads(con, cfg, 1):
+                return
+            res = gate_app.read_queue(con, cfg, int(cfg["gate_app"].get("read_queue_limit", 20) or 20))
+            if res.get("read") or res.get("failed"):
+                print(f"Gate app: read {res.get('read', 0)} slip(s), {res.get('failed', 0)} failed, {res.get('left', 0)} left.")
+    except Exception as e:
+        print(f"Gate-app slip read skipped: {str(e)[:120]}")
 
 
 def _search_reindex(cfg):
