@@ -1874,6 +1874,32 @@ def test_v0256_folding_mark_duplicate():
     assert any(h["field"] == "voided" and h["kind"] == "duplicate" for h in hist)   # kept in the audit history
 
 
+def test_v0256_gate_app_entries():
+    # 0.25.6 item 20 (stage 1): the inward/outward gate entry — upload-first draft → submit, photo roles with the slip
+    # queued for reading, edit rights (maker until locked; owner anything), and the edit history.
+    from pathlib import Path
+    from smart_layer import gate_app
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    r = gate_app.save_entry(con, cfg, {"kind": "outward", "date": "2026-12-22", "register_no": "3110", "gp_no": "44",
+                                       "party": "RAFI SIZING", "vehicle": "LRE 4500",
+                                       "lines": [{"line_type": "fabric", "detail": "153 Khali", "pieces": "8"}]},
+                            who="tahir", role="reports")
+    assert r["ok"] and r["state"] == "draft"                         # the first save is a draft (upload-first)
+    assert gate_app.add_photo(con, cfg, "outward", r["id"], "slip")["read_status"] == "waiting"   # slip queued to read
+    gate_app.add_photo(con, cfg, "outward", r["id"], "vehicle")
+    r2 = gate_app.save_entry(con, cfg, {"id": r["id"], "kind": "outward", "party": "RAFI SIZING INDUSTRIES",
+                                        "submit": True, "lines": [{"line_type": "fabric", "pieces": "8"}]},
+                             who="tahir", role="reports")
+    assert r2["state"] == "saved"
+    e = gate_app.get_entry(con, cfg, r["id"])
+    assert e["photo_counts"] == {"slip": 1, "vehicle": 1} and [h["action"] for h in e["history"]] == ["create", "submit"]
+    assert not gate_app.save_entry(con, cfg, {"id": r["id"], "kind": "outward", "lines": []}, who="x", role="reports")["ok"]  # not the maker
+    assert gate_app.set_entry_state(con, cfg, r["id"], "locked", who="owner", role="full")["ok"]
+    assert not gate_app.save_entry(con, cfg, {"id": r["id"], "kind": "outward", "lines": []}, who="tahir", role="reports")["ok"]  # locked
+    assert not gate_app.set_entry_state(con, cfg, r["id"], "cancelled", who="tahir", role="reports")["ok"]  # owner-only
+
+
 def test_v0256_veriflog_sheets_disabled_message():
     # item 5 helper: a 403 SERVICE_DISABLED from the Sheets API becomes a clear, actionable message with the enable
     # link; any other error keeps its raw text.

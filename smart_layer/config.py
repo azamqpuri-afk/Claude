@@ -318,6 +318,17 @@ DEFAULTS = {
                                           # (contract 70/77 is specced on code 18 '54/1 CTN' but the mill issues code 6 '52/1 CTN')
         "receipt_types": ["party_receipt", "from_sizer"],      # yarn_movements adding to the pool (besides the opening)
         "out_types": ["party_return", "sale", "to_sizer"]},    # yarn_movements removing from the pool
+    "gate_app": {                         # 0.25.6 item 20: the gate screens inside Smart Layer (replaces the Apps Script app)
+        "enabled": True,
+        "lang": "ur",                     # default UI language: 'ur' (Urdu) or 'en'; a per-device toggle overrides it
+        "photos_root": "Gate Pass Photos",   # the Drive folder (under the owner's Drive) new gate photos are saved into
+        "pdf_root": "Daily Summary Reports",  # the Drive folder the daily-summary PDFs are saved into
+        "photo_roles": ["slip", "vehicle", "driverId", "item", "other"],   # inward/outward photo roles
+        "store_photo_roles": ["oldItem", "slip", "newItem"],               # store-replacement photo roles
+        "read_slips": True,               # queue a SLIP photo for the Gemini reader to pre-fill the draft
+        "attendance_groups": {},          # designation -> group (general / production); mill-specific, else defaults
+        "duty_hours_12": ["SG", "SECURITY GUARD", "GUARD", "CHOWKIDAR"],    # designations on the 12h-with-2h-rest rule
+        "general_report_time": "08:00", "general_end_time": "16:00", "general_rest_hours": 1.0},
     "search": {"enabled": True},          # 0.25.6 item 7: Spotlight search across documents + entities (read-only)
     "loading": {                          # 0.25.6 item 14: the digital loading voucher (packing slip). Stored in OUR
                                           # store only; reconciled read-only against the ERP fabric outward passes.

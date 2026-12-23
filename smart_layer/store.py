@@ -272,6 +272,31 @@ def create(con):
     con.execute("CREATE INDEX IF NOT EXISTS ix_search_date ON search_index (doc_date)")
     con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_history "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, voucher_id INTEGER, at TEXT, who TEXT, role TEXT, action TEXT, detail TEXT)")
+    # 0.25.6 item 20: the gate screens inside Smart Layer. Entered by the gate login, stored HERE (with photos on the
+    # owner's Drive); the ERP is never written. gate_entries = inward/outward + store; one history table for every edit.
+    con.execute("CREATE TABLE IF NOT EXISTS gate_entries "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, direction TEXT, e_date TEXT, register_no TEXT, "
+                " gp_no TEXT, erp_no TEXT, party_code TEXT, party TEXT, vehicle TEXT, e_time TEXT, received_by TEXT, "
+                " caption TEXT, slip_no TEXT, disposition TEXT, notes TEXT, drive_folder TEXT, state TEXT DEFAULT 'draft', "
+                " made_by TEXT, made_role TEXT, created_at TEXT, updated_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_entries_k ON gate_entries (kind, e_date, direction)")
+    con.execute("CREATE TABLE IF NOT EXISTS gate_entry_lines "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id INTEGER, seq INTEGER, line_type TEXT, detail TEXT, "
+                " meters REAL, pieces REAL, quantity REAL, bags REAL, cones REAL)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_entry_lines_e ON gate_entry_lines (entry_id)")
+    con.execute("CREATE TABLE IF NOT EXISTS gate_app_photos "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, entry_kind TEXT, entry_id INTEGER, role TEXT, drive_id TEXT, "
+                " drive_link TEXT, filename TEXT, caption TEXT, read_status TEXT, read_json TEXT, created_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_app_photos_e ON gate_app_photos (entry_kind, entry_id)")
+    con.execute("CREATE TABLE IF NOT EXISTS gate_entry_history "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, entry_kind TEXT, entry_id INTEGER, at TEXT, who TEXT, role TEXT, "
+                " field TEXT, old_value TEXT, new_value TEXT, action TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_entry_history_e ON gate_entry_history (entry_kind, entry_id)")
+    # the other gate screens (attendance / guest / meter / yarn-stock / beam-stock) - one row per record, body in JSON
+    con.execute("CREATE TABLE IF NOT EXISTS gate_records "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, r_date TEXT, page TEXT, ref TEXT, body_json TEXT, "
+                " state TEXT DEFAULT 'saved', made_by TEXT, made_role TEXT, created_at TEXT, updated_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_gate_records_k ON gate_records (kind, r_date, page)")
     # 0.24 Stock count: the accountant's physical fabric + yarn count vouchers, compared with the ERP's system stock.
     # Draft -> submitted -> approved/rejected. The body (fabric-by-quality grades + yarn-by-count lines, each with the
     # system figure captured at the count date and the typed physical figure) is a JSON blob. Never written to the ERP.
