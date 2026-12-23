@@ -1954,6 +1954,14 @@ def test_v0256_sizer_empty_beam_batches():
     # HAJI: 1 sent, 3 empties back (older beams) -> held clamps to 0, returned_older note, no alert.
     mv("2026-12-01", "240", "empty_to_sizer", "HAJI", 1)
     mv("2026-12-02", "240", "empty_from_sizer", "HAJI", 3)
+    # CREDIT: an early excess return (5 back after only 3 sent) must CARRY FORWARD and close the later batch, not be
+    # discarded (the bug the owner caught live). C1 3 sent, C2 4 sent, set CX 5 back between them -> net 2, C2 out 2.
+    mv("2026-02-01", "C1", "empty_to_sizer", "CREDIT", 3)
+    mv("2026-03-01", "C2", "empty_to_sizer", "CREDIT", 4)
+    mv("2026-02-10", "CX", "sized_received", "CREDIT", 5, "CX")
+    # TIMED: a receipt that carries a time on the as_of day must still be counted (date-prefix compare, not string).
+    mv("2026-12-20", "T1", "empty_to_sizer", "TIMED", 2)
+    mv("2026-12-22 15:00:00", "TR", "sized_received", "TIMED", 2, "TSET")
     con.commit()
 
     h = beams.empty_beam_holdings(con, cfg, _date(2026, 12, 23))
@@ -1962,6 +1970,11 @@ def test_v0256_sizer_empty_beam_batches():
     assert h["OVERDUECO"]["held"] == 3 and [a["kind"] for a in h["OVERDUECO"]["alerts"]] == ["overdue"]
     assert h["SAMEDAY"]["held"] == 0 and not h["SAMEDAY"]["alerts"]                  # same-day send+receipt squares off
     assert h["HAJI"]["held"] == 0 and h["HAJI"]["returned_older"] and not h["HAJI"]["alerts"]   # negative clamps to 0
+    assert h["CREDIT"]["held"] == 2                                                  # early excess carried forward
+    c2 = [b for b in h["CREDIT"]["open_batches"] if b["doc"] == "C2"]
+    assert len(c2) == 1 and c2[0]["out"] == 2 and not any(b["doc"] == "C1" for b in h["CREDIT"]["open_batches"])
+    # the same-day-with-time receipt is counted (held 0), proving it is not excluded on its own day
+    assert beams.empty_beam_holdings(con, cfg, _date(2026, 12, 22))["TIMED"]["held"] == 0
     line = beams.empty_beam_morning_line(con, cfg, _date(2026, 12, 23))
     assert "MANZOOR 2 (since 03/07/2025)" in line and "OVERDUECO 3" in line and "RAFI" not in line
     rep = beams.empty_beam_batch_report(con, cfg, _date(2026, 12, 23))

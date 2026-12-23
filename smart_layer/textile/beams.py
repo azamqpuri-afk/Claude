@@ -288,10 +288,12 @@ def sizer_ledger(con, cfg, as_of=None):
 
 # ---- item 21: empty-beam BATCH ledger (count-based FIFO per sizer) ---------------------------------
 # A sizer is sent empty beams in batches (one empty_to_sizer gate pass = one batch, by count). They come back as
-# sized sets (sized_received) or as empty returns (empty_from_sizer). Beam NUMBERS swap, so we never match by number;
-# receipts consume the OLDEST open batch first (FIFO, same-day sends before receipts). A batch left part-unconsumed
-# after a set came back (and nothing more within batch_short_days), or not fully back after batch_overdue_days, is
-# flagged. Net held = what is still out, never below zero (a sizer returning older beams shows 0 held + an info note).
+# sized sets (sized_received) or as empty returns (empty_from_sizer). Beam NUMBERS swap, so we never match by number.
+# Returns close the OLDEST open batch first (oldest beams come back first), so the newest `net` beams are what is still
+# out; `held` is therefore always max(0, opening + sent - back). Returning MORE than was sent in the window (older
+# beams, sent before holdings_since) is a credit that still closes batches - never discarded - and shows 0 held + an
+# info note. A still-out batch is flagged once the sizer has been quiet for batch_short_days (nothing came back
+# lately): 'short' when sets have been coming back from this sizer, else 'overdue' once older than batch_overdue_days.
 
 def empty_beam_holdings(con, cfg, as_of=None):
     """Per sizer: the open empty-beam batches, the net count still held (>=0), the last movement, and any
@@ -302,11 +304,13 @@ def empty_beam_holdings(con, cfg, as_of=None):
     since = str(t.get("holdings_since") or "2025-01-01")[:10]
     opening = {str(k): int(v) for k, v in (t.get("opening_held") or {}).items()}
     short_days, overdue_days = int(t.get("batch_short_days", 7)), int(t.get("batch_overdue_days", 10))
+    # compare on the DATE part only, so a same-day receipt that carries a time is not excluded by a date-only as_of.
     rows = con.execute(
-        "SELECT move_date, COALESCE(doc_no,''), move_type, COALESCE(party_name,''), COALESCE(set_no,''), "
+        "SELECT substr(move_date,1,10) d, COALESCE(doc_no,''), move_type, COALESCE(party_name,''), COALESCE(set_no,''), "
         "COUNT(*), GROUP_CONCAT(COALESCE(beam_no,'')) FROM beam_movements "
-        "WHERE move_type IN ('empty_to_sizer','empty_from_sizer','sized_received') AND move_date >= ? AND move_date <= ? "
-        "GROUP BY move_date, doc_no, move_type, party_name, set_no ORDER BY move_date, move_type DESC",
+        "WHERE move_type IN ('empty_to_sizer','empty_from_sizer','sized_received') "
+        "AND substr(move_date,1,10) >= ? AND substr(move_date,1,10) <= ? "
+        "GROUP BY d, doc_no, move_type, party_name, set_no ORDER BY d, (move_type='empty_to_sizer') DESC",
         (since, as_of.isoformat())).fetchall()
     sends, recvs = defaultdict(list), defaultdict(list)                       # sizer -> events
     for d, doc, mt, sizer, set_no, n, beams in rows:
@@ -327,14 +331,13 @@ def empty_beam_holdings(con, cfg, as_of=None):
         batches += sends.get(sizer, [])
         total_sent = sum(b["sent"] for b in batches)
         total_back = sum(r["n"] for r in recvs.get(sizer, []))
-        overflow = 0
-        for r in sorted(recvs.get(sizer, []), key=lambda r: r["date"]):       # FIFO: oldest open batch first
+        # Returns close the oldest open batch first (credit carries - a return never sits idle, even if it exceeds what
+        # was sent to date). Processing receipts oldest-first keeps the set attribution sensible for the card text.
+        for r in sorted(recvs.get(sizer, []), key=lambda r: r["date"]):
             remaining = r["n"]
             for b in batches:
                 if remaining <= 0:
                     break
-                if b["date"] > r["date"]:                                  # a batch sent AFTER this receipt can't supply it
-                    continue
                 take = min(b["out"], remaining)
                 if take <= 0:
                     continue
@@ -346,16 +349,20 @@ def empty_beam_holdings(con, cfg, as_of=None):
                 else:
                     b["empties_back"] += take
                 remaining -= take
-            overflow += remaining                                             # returns beyond what we sent from `since`
-        held = sum(b["out"] for b in batches)
+        held = sum(b["out"] for b in batches)                                 # == max(0, opening + sent - back)
+        overflow = max(0, total_back - total_sent)                            # returned more than sent in the window
+        last_set = max([r["date"] for r in recvs.get(sizer, []) if r["kind"] == "sized"], default=None)
+        last_back = max([r["date"] for r in recvs.get(sizer, [])], default=None)
+        quiet = last_back is None or (as_of - date.fromisoformat(last_back)).days >= short_days
         alerts = []
-        for b in batches:
-            if b["out"] <= 0:
+        for b in batches:                                                     # still-out batches, oldest first
+            if b["out"] <= 0 or not quiet:                                    # a recent return = in progress, don't flag
                 continue
             age = (as_of - date.fromisoformat(b["date"])).days
-            if b["consumed"] > 0 and b["last_back"] and (as_of - date.fromisoformat(b["last_back"])).days >= short_days:
-                alerts.append({"kind": "short", "batch": b})
-            elif b["consumed"] == 0 and age >= overdue_days:
+            if last_set is not None:                                          # sets come back from this sizer -> 'short'
+                if age >= short_days:
+                    alerts.append({"kind": "short", "batch": b})
+            elif age >= overdue_days:                                         # nothing ever came back -> 'overdue'
                 alerts.append({"kind": "overdue", "batch": b})
         last_move = max([b["date"] for b in batches] + [r["date"] for r in recvs.get(sizer, [])] + [since])
         out[sizer] = {"sizer": sizer, "held": held, "sent": total_sent, "back": total_back,
