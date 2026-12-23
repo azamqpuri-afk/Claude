@@ -316,6 +316,15 @@ DEFAULTS = {
                                           # (contract 70/77 is specced on code 18 '54/1 CTN' but the mill issues code 6 '52/1 CTN')
         "receipt_types": ["party_receipt", "from_sizer"],      # yarn_movements adding to the pool (besides the opening)
         "out_types": ["party_return", "sale", "to_sizer"]},    # yarn_movements removing from the pool
+    "loading": {                          # 0.25.6 item 14: the digital loading voucher (packing slip). Stored in OUR
+                                          # store only; reconciled read-only against the ERP fabric outward passes.
+        "enabled": True,
+        "weighed_qualities": [],          # qualities that carry a weight column, e.g. [ "76x66 31x34 PC 118\"" ]
+        "metres_tol_pct": 0.5,            # a link-group's metres must tally within this % of the ERP OGP metres
+        "weight_tol_pct": 5.0,            # a thaan's kg/m beyond this % of the quality's running average is flagged
+        "link_days": 2,                   # auto-suggest an OGP link within this many days of the voucher (same party+quality)
+        "no_ogp_hours": 24,               # "no ERP OGP yet" once a voucher is this many hours old with nothing linked
+        "duplicate_days": 3},             # warn on an identical thaan list for the same party within this many days
     "yarn_limits": {                      # 0.25.6 item 13: yarn-issue limits per contract (ALERT ONLY, never blocking)
         "enabled": True,                  # reads only canonical tables; degrades gracefully when weights are missing
         "waste_pct": 5.0,                 # allowed kg = CONT_QTY(m) x weight(lb/m) x 0.4536 x (1 + waste)

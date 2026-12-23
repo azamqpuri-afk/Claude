@@ -535,6 +535,7 @@
     <button data-tab="purchasing" id="tab-purchasing" style="display:none">Purchasing</button>
     <button data-tab="yf">Yarn &amp; Fabric</button>
     <button data-tab="gate">Gate Passes</button>
+    <button data-tab="loading" id="tab-loading" style="display:none">Loading</button>
     <button data-tab="approvals" id="tab-approvals" style="display:none">Approvals <span id="appr-badge" style="display:none;background:#b42318;color:#fff;border-radius:999px;padding:0 7px;font-size:11px;margin-left:2px"></span></button>
     <button data-tab="edits" id="tab-edits" style="display:none">Edits</button>
     <button data-tab="closing" id="tab-closing">Closing</button>
@@ -894,6 +895,40 @@
     </div>
     <div id="gate-out"></div>
     <div class="rep-sum" id="gate-msg"></div>
+  </section>
+
+  <!-- LOADING VOUCHER (packing slip, 0.25.6 item 14) -->
+  <section class="pane" data-pane="loading" hidden>
+    <div class="card" style="margin-bottom:14px">
+      <div class="hd"><h3>📦 Loading voucher</h3><span class="muted" id="lv-serial"></span></div>
+      <div class="tools" style="flex-wrap:wrap;gap:8px">
+        <label class="fld">Date <input type="date" id="lv-date"></label>
+        <label class="fld">Party <input id="lv-party" list="lv-parties" placeholder="party" autocomplete="off" style="min-width:180px"></label>
+        <datalist id="lv-parties"></datalist>
+        <label class="fld">Quality <input id="lv-quality" list="lv-qualities" placeholder="quality" autocomplete="off" style="min-width:160px"></label>
+        <datalist id="lv-qualities"></datalist>
+        <label class="fld">Lot <input id="lv-lot" style="width:90px"></label>
+        <label class="fld">Vehicle <input id="lv-vehicle" style="width:120px"></label>
+        <label class="fld"><input type="checkbox" id="lv-weigh"> Weigh</label>
+      </div>
+      <div class="grid g4" id="lv-tiles" style="margin:10px 0"></div>
+      <div id="lv-grid" class="tscroll" style="max-height:46vh;overflow:auto"></div>
+      <div class="tools" style="margin-top:10px;gap:8px">
+        <button class="btn" id="lv-save">Save</button>
+        <button class="btn ghost" id="lv-newlot">New lot</button>
+        <button class="btn ghost" id="lv-clear">Clear</button>
+        <span id="lv-msg" class="muted"></span>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:14px">
+      <div class="hd"><h3>Recent vouchers</h3><span class="spacer" style="flex:1"></span>
+        <input id="lv-search" placeholder="search party / quality / serial" style="min-width:160px"></div>
+      <div id="lv-list" class="tscroll"></div>
+    </div>
+    <div class="card" id="lv-recon-card" style="display:none">
+      <div class="hd"><h3>ERP gate-pass tally</h3><span class="muted">vouchers vs the ERP fabric outward passes</span></div>
+      <div id="lv-recon"></div>
+    </div>
   </section>
 
   <!-- EDITS (ERP edit history, item 31) -->
@@ -3977,6 +4012,155 @@ function bindVoucher(){
 
 var curTab="overview";
 var loaded={};
+/* ---------- 0.25.6 item 14: Loading voucher (packing slip) ---------- */
+var LV = {role:"full", me:"", weighed:[], qbyp:{}, editId:null, carry:null, rows:12};
+function lvCell(i, w){
+  return '<div class="lv-rowline" style="display:flex;gap:6px;align-items:center;margin-bottom:4px">'+
+    '<span class="muted" style="width:26px;text-align:right">'+(i+1)+'</span>'+
+    '<input class="lv-m" data-i="'+i+'" inputmode="decimal" placeholder="metres" style="width:90px">'+
+    (w?'<input class="lv-w" data-i="'+i+'" inputmode="decimal" placeholder="kg" style="width:70px">':'')+'</div>';
+}
+function lvRenderGrid(){
+  var w = $("#lv-weigh").checked;
+  var cur = lvCollect();                                   // keep typed values across a re-render
+  var html="";
+  for(var i=0;i<LV.rows;i++) html+=lvCell(i,w);
+  $("#lv-grid").innerHTML = html;
+  cur.forEach(function(ln,i){
+    var m=$("#lv-grid").querySelector('.lv-m[data-i="'+i+'"]'); if(m&&ln.metres) m.value=ln.metres;
+    var k=$("#lv-grid").querySelector('.lv-w[data-i="'+i+'"]'); if(k&&ln.weight_kg!=null) k.value=ln.weight_kg;
+  });
+  $("#lv-grid").querySelectorAll("input").forEach(function(inp){
+    inp.addEventListener("input", lvTiles);
+    inp.addEventListener("keydown", function(e){ if(e.key==="Enter"){ e.preventDefault(); lvNext(inp); }});
+  });
+  lvTiles();
+}
+function lvNext(inp){
+  var inputs=[].slice.call($("#lv-grid").querySelectorAll("input")), k=inputs.indexOf(inp);
+  if(k>=inputs.length-1){ LV.rows++; lvRenderGrid(); inputs=[].slice.call($("#lv-grid").querySelectorAll("input")); }
+  var nx=inputs[k+1]; if(nx) nx.focus();
+}
+function lvCollect(){
+  var out=[], ms=$("#lv-grid").querySelectorAll(".lv-m");
+  ms.forEach(function(m){
+    var i=m.dataset.i, kg=$("#lv-grid").querySelector('.lv-w[data-i="'+i+'"]');
+    var mv=parseFloat(m.value), kv=kg?parseFloat(kg.value):NaN;
+    if(!isNaN(mv)&&mv>0) out.push({metres:mv, weight_kg:(!isNaN(kv)?kv:null)});
+  });
+  return out;
+}
+function lvTiles(){
+  var ls=lvCollect(), th=ls.length, m=ls.reduce((a,x)=>a+x.metres,0), kg=ls.reduce((a,x)=>a+(x.weight_kg||0),0);
+  $("#lv-tiles").innerHTML = tile("Thaans", num(th), "")+tile("Metres", num(Math.round(m)), "")+
+    tile("Kg", kg?num(Math.round(kg)):"—", "")+tile("Avg m/thaan", th?num(Math.round(m/th)):"—","");
+}
+async function initLoading(){
+  if(STATIC_DATA){ $("#lv-msg").textContent="Open from the mill server to enter loadings."; return; }
+  try{
+    var p=await (await fetch("api/loading/parties")).json();
+    $("#lv-parties").innerHTML=(p.parties||[]).map(x=>'<option value="'+esc(x.name)+'" data-code="'+esc(x.code)+'">').join("");
+    LV.qbyp=p.qualities_by_party||{}; LV.allq=p.qualities||[];
+    LV._parties=p.parties||[];
+  }catch(e){}
+  $("#lv-date").value=new Date().toISOString().slice(0,10);
+  lvRenderGrid();
+  $("#lv-weigh").onchange=lvRenderGrid;
+  $("#lv-party").oninput=lvQualList;
+  $("#lv-save").onclick=lvSave;
+  $("#lv-newlot").onclick=function(){ LV.carry={date:$("#lv-date").value, party:$("#lv-party").value, quality:$("#lv-quality").value}; lvClear(true); };
+  $("#lv-clear").onclick=function(){ lvClear(false); };
+  $("#lv-search").oninput=function(){ lvLoadList(this.value); };
+  if(LV.role==="full"){ $("#lv-recon-card").style.display=""; lvRecon(); }
+  lvLoadList("");
+}
+function lvQualList(){
+  var opt=[].slice.call($("#lv-parties").children).find(o=>o.value===$("#lv-party").value);
+  var code=opt?opt.dataset.code:null;
+  var qs=(code&&LV.qbyp[code])?LV.qbyp[code]:LV.allq||[];
+  $("#lv-qualities").innerHTML=qs.map(q=>'<option value="'+esc(q)+'">').join("");
+}
+function lvClear(keep){
+  if(!keep){ $("#lv-party").value=""; $("#lv-quality").value=""; }
+  $("#lv-lot").value=""; LV.editId=null; LV.rows=12; lvRenderGrid(); $("#lv-serial").textContent="";
+  $("#lv-msg").textContent=keep?"New lot — party/quality/date kept.":"";
+}
+function lvPartyCode(){
+  var opt=[].slice.call($("#lv-parties").children).find(o=>o.value===$("#lv-party").value);
+  return opt?opt.dataset.code:($("#lv-party").value||"");
+}
+async function lvSave(confirmDup){
+  var lines=lvCollect();
+  if(!lines.length){ $("#lv-msg").textContent="Enter at least one thaan."; return; }
+  var body={id:LV.editId, date:$("#lv-date").value, party_code:lvPartyCode(), party_name:$("#lv-party").value,
+    quality:$("#lv-quality").value, lot_no:$("#lv-lot").value, vehicle_no:$("#lv-vehicle").value,
+    weigh:$("#lv-weigh").checked, lines:lines, confirm_duplicate:confirmDup===true};
+  var r=await (await fetch("api/loading/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})).json();
+  if(r.duplicate){
+    if(confirm("This looks like voucher #"+r.duplicate.serial+" again — save anyway?")) return lvSave(true);
+    $("#lv-msg").textContent="Not saved (duplicate)."; return;
+  }
+  if(!r.ok){ $("#lv-msg").textContent=r.error||"Could not save."; return; }
+  LV.editId=r.id; $("#lv-serial").textContent="Saved "+r.serial;
+  $("#lv-msg").innerHTML='Saved ✓ <a href="api/loading/pdf?id='+r.id+'" target="_blank">⤓ Packing slip PDF</a>';
+  lvLoadList($("#lv-search").value); if(LV.role==="full") lvRecon();
+}
+async function lvLoadList(q){
+  var j; try{ j=await (await fetch("api/loading")).json(); }catch(e){ return; }
+  LV.role=j.role||LV.role; LV.me=j.me||""; LV.weighed=j.weighed||[];
+  var vs=(j.vouchers||[]).filter(function(v){
+    if(!q) return true; q=q.toLowerCase();
+    return (v.party_name||"").toLowerCase().indexOf(q)>=0||(v.quality||"").toLowerCase().indexOf(q)>=0||(v.serial||"").toLowerCase().indexOf(q)>=0;
+  });
+  if(!vs.length){ $("#lv-list").innerHTML='<p class="muted" style="padding:6px">No vouchers yet.</p>'; return; }
+  $("#lv-list").innerHTML='<table class="edtbl"><thead><tr><th>Serial</th><th>Date</th><th>Party</th><th>Quality</th><th>Lot</th><th class="num">Thaan</th><th class="num">Metres</th><th>State</th><th></th></tr></thead><tbody>'+
+    vs.map(function(v){
+      var st={draft:'<span class="tag mid">draft</span>',saved:'<span class="tag ok">saved</span>',locked:'<span class="tag low">locked</span>',cancelled:'<span class="tag" style="opacity:.6">cancelled</span>'}[v.state]||v.state;
+      var own=(v.made_by===LV.me)||LV.role==="full";
+      return '<tr><td>'+esc(v.serial)+'</td><td class="muted">'+dshort(v.v_date)+'</td><td>'+esc(v.party_name||v.party_code)+'</td><td>'+esc(v.quality||"")+'</td><td>'+esc(v.lot_no||"")+'</td>'+
+        '<td class="num">'+num(v.totals.thaan)+'</td><td class="num">'+num(v.totals.metres)+'</td><td>'+st+'</td>'+
+        '<td><a href="api/loading/pdf?id='+v.id+'" target="_blank">PDF</a>'+(own&&v.state!=="cancelled"&&v.state!=="locked"?' · <a href="#" onclick="lvEdit('+v.id+');return false">edit</a>':'')+
+        (LV.role==="full"&&v.state!=="cancelled"?' · <a href="#" onclick="lvLock('+v.id+');return false">lock</a> · <a href="#" onclick="lvCancel('+v.id+');return false">cancel</a>':'')+'</td></tr>';
+    }).join("")+'</tbody></table>';
+}
+async function lvEdit(id){
+  var v=await (await fetch("api/loading/get?id="+id)).json(); if(!v||v.error) return;
+  setTab("loading");
+  LV.editId=v.id; $("#lv-date").value=v.v_date; $("#lv-party").value=v.party_name||v.party_code; lvQualList();
+  $("#lv-quality").value=v.quality||""; $("#lv-lot").value=v.lot_no||""; $("#lv-vehicle").value=v.vehicle_no||"";
+  $("#lv-weigh").checked=!!v.weigh; LV.rows=Math.max(12, v.lines.length+2); lvRenderGrid();
+  v.lines.forEach(function(ln,i){
+    var m=$("#lv-grid").querySelector('.lv-m[data-i="'+i+'"]'); if(m) m.value=ln.metres;
+    var k=$("#lv-grid").querySelector('.lv-w[data-i="'+i+'"]'); if(k&&ln.weight_kg!=null) k.value=ln.weight_kg;
+  });
+  lvTiles(); $("#lv-serial").textContent="Editing "+v.serial; window.scrollTo(0,0);
+}
+async function lvLock(id){ if(!confirm("Lock this voucher? No more edits after.")) return;
+  await fetch("api/loading/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,state:"locked"})}); lvLoadList($("#lv-search").value); }
+async function lvCancel(id){ var r=prompt("Cancel this voucher — reason?"); if(r===null) return;
+  await fetch("api/loading/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,state:"cancelled",reason:r})}); lvLoadList($("#lv-search").value); if(LV.role==="full") lvRecon(); }
+async function lvRecon(){
+  var j; try{ j=await (await fetch("api/loading/reconcile")).json(); }catch(e){ return; }
+  var groups=(j.groups||[]), unl=(j.unlinked||[]);
+  function badge(s){ return s==="tallied"?'<span class="tag ok">tallied</span>':'<span class="tag low">check</span>'; }
+  var gh=groups.map(function(g){
+    var fl=(g.diffs||[]).map(d=>'<span class="tag low" style="font-size:10px">'+esc(d)+'</span>').join(" ");
+    return '<tr><td>'+g.vouchers.map(v=>esc(v.serial)).join(", ")+'</td><td>'+g.ogps.map(o=>esc(o.doc_no)).join(", ")+'</td>'+
+      '<td class="num">'+g.thaan_v+' / '+g.thaan_erp+'</td><td class="num">'+num(g.metres_v)+' / '+num(g.metres_erp)+(g.metres_diff?' <span class="muted">('+(g.metres_diff>0?"+":"")+num(g.metres_diff)+')</span>':'')+'</td>'+
+      '<td>'+badge(g.status)+' '+fl+'</td></tr>';
+  }).join("");
+  var uh=unl.map(function(u){
+    var sug=(u.suggested||[]).map(function(d){ return '<a href="#" onclick="lvLink('+u.id+',\''+esc(d)+'\');return false">link '+esc(d)+'</a>'; }).join(" · ");
+    return '<tr><td>'+esc(u.serial)+'</td><td>'+esc(u.party_name||u.party_code)+'</td><td>'+esc(u.quality||"")+'</td><td class="num">'+u.thaan+'</td><td class="num">'+num(u.metres)+'</td><td>'+(sug||('<span class="muted">'+esc(u.status)+'</span>'))+'</td></tr>';
+  }).join("");
+  $("#lv-recon").innerHTML=
+    (groups.length?'<div class="muted" style="margin:4px 0">Link groups (vouchers ↔ ERP gate passes)</div><div class="tscroll"><table class="edtbl"><thead><tr><th>Vouchers</th><th>ERP OGP</th><th class="num">Thaan v/erp</th><th class="num">Metres v/erp</th><th>Status</th></tr></thead><tbody>'+gh+'</tbody></table></div>':'')+
+    (unl.length?'<div class="muted" style="margin:10px 0 4px">Unlinked vouchers</div><div class="tscroll"><table class="edtbl"><thead><tr><th>Serial</th><th>Party</th><th>Quality</th><th class="num">Thaan</th><th class="num">Metres</th><th>Suggested link</th></tr></thead><tbody>'+uh+'</tbody></table></div>':'')||
+    '<p class="muted" style="padding:6px">Nothing to reconcile yet.</p>';
+}
+async function lvLink(id, doc){
+  await fetch("api/loading/link",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,doc_no:doc})}); lvRecon();
+}
 function setTab(name){
   if(name==="scoreboard"){ setTab("weaving"); if(window.wvSetView) wvSetView("scb"); return; }   // item AR: the old Scoreboard tab now lives inside Weaving
   curTab=name;
@@ -3991,6 +4175,7 @@ function setTab(name){
     if(name==="yf") loadYF();
     if(name==="payroll"){ initPay(); loadPay(); }
     if(name==="gate") initGate();
+    if(name==="loading") initLoading();
     if(name==="approvals") initApprovals();
     if(name==="weaving") wvInit();                 // item AR: wire the ERP|Scoreboard|Compare toggle on first open
     if(name==="purchasing") initPur();
@@ -4686,7 +4871,8 @@ function apprAction(path, r, extra){
     w = w || {};
     var who = document.getElementById('whoami'), out = document.getElementById('signoutBtn');
     var label = {full:'Owner', accountant:'Accounts', reports:'Production reports', production:'Production',
-                 floor:'Floor'}[w.role] || w.role || '';
+                 floor:'Floor', loading:'Loading'}[w.role] || w.role || '';
+    LV.role = w.role || 'full';
     if (w.user && who){ who.textContent = '👤 ' + w.user + (label ? (' · ' + label) : ''); who.style.display = ''; }
     if (out){ out.style.display = ''; out.onclick = function(){ location.href = '/logout'; }; }
     var pw = document.getElementById('pwBtn');               // 0.25.6 item 18: password logins can change their own password
@@ -4695,15 +4881,28 @@ function apprAction(path, r, extra){
     }
     APPR.role = w.role || 'full';
     var apprTab = document.getElementById('tab-approvals');
+    var loadTab = document.getElementById('tab-loading');
+    if (w.role === 'loading' || w.role === 'production'){
+      // a loading login (or the folding kiosk reaching /#loading) sees ONLY the loading-voucher screen here
+      ACCOUNTANT_SHELL = true;
+      document.body.setAttribute('data-role', w.role);
+      document.querySelectorAll('#tabs button').forEach(function(b){ b.style.display = (b.dataset.tab === 'loading') ? '' : 'none'; });
+      if (loadTab) loadTab.style.display = '';
+      try { licenceInfo(); } catch(e){}
+      setTab('loading');
+      return;
+    }
+    if (w.role === 'full' && loadTab) loadTab.style.display = '';      // the owner sees the Loading tab
+    if (w.role === 'accountant' && loadTab) loadTab.style.display = '';  // the accountant can also enter loadings
     if (w.role === 'accountant' || w.role === 'reports'){
       // a sender login sees ONLY its send sections; hide owner tabs, land on Approvals, and do NOT run the owner
       // dashboard load (its GETs are 403 for a sender) so no error banners show. The accountant also keeps Closing
       // (stock count); the report sender ('reports') gets Approvals alone.
       ACCOUNTANT_SHELL = true;
       document.body.setAttribute('data-role', w.role);
-      var extra = (w.role === 'accountant') ? 'closing' : '';
+      var extra = (w.role === 'accountant') ? ['closing', 'loading'] : [];
       document.querySelectorAll('#tabs button').forEach(function(b){
-        b.style.display = (b.dataset.tab === 'approvals' || (extra && b.dataset.tab === extra)) ? '' : 'none';
+        b.style.display = (b.dataset.tab === 'approvals' || extra.indexOf(b.dataset.tab) >= 0) ? '' : 'none';
       });
       if (apprTab) apprTab.style.display = '';
       try { licenceInfo(); } catch(e){}

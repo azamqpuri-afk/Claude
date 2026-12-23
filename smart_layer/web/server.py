@@ -1200,6 +1200,80 @@ class App:
         finally:
             con.close()
 
+    # 0.25.6 item 14: the digital loading voucher (packing slip)
+    def _loading_con(self):
+        return store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+
+    def loading_list(self, who, role, party=None, quality=None, day=None):
+        from .. import loading
+        con = self._loading_con()
+        try:
+            return {"vouchers": loading.list_vouchers(con, self.cfg, who, role, party, quality, day),
+                    "weighed": self.cfg["loading"].get("weighed_qualities") or [], "role": role, "me": who}
+        finally:
+            con.close()
+
+    def loading_get(self, vid):
+        from .. import loading
+        con = self._loading_con()
+        try:
+            return loading.get(con, self.cfg, int(vid)) or {"error": "not found"}
+        finally:
+            con.close()
+
+    def loading_reconcile(self, day=None):
+        from .. import loading
+        con = self._loading_con()
+        try:
+            return loading.reconcile(con, self.cfg, day)
+        finally:
+            con.close()
+
+    def loading_parties(self):
+        con = self._loading_con()
+        try:
+            parties = [{"code": c, "name": n} for c, n in con.execute(
+                "SELECT party_code, COALESCE(party_name, party_code) FROM parties ORDER BY 2")]
+            qbyp = {}
+            for pc, q in con.execute("SELECT DISTINCT party_code, quality FROM contracts WHERE quality IS NOT NULL"):
+                qbyp.setdefault(str(pc), []).append(q)
+            allq = sorted({q for (q,) in con.execute("SELECT DISTINCT quality FROM contracts WHERE quality IS NOT NULL")})
+            return {"parties": parties, "qualities_by_party": qbyp, "qualities": allq}
+        finally:
+            con.close()
+
+    def loading_save(self, data, who, role):
+        from .. import loading
+        con = self._loading_con()
+        try:
+            return loading.save(con, self.cfg, data, who, role)
+        finally:
+            con.close()
+
+    def loading_state(self, vid, state, who, role, reason=""):
+        from .. import loading
+        con = self._loading_con()
+        try:
+            return loading.set_state(con, self.cfg, int(vid), state, who, role, reason)
+        finally:
+            con.close()
+
+    def loading_link(self, vid, doc_no, who, role, remove=False):
+        from .. import loading
+        con = self._loading_con()
+        try:
+            return loading.link(con, int(vid), doc_no, who, role, remove)
+        finally:
+            con.close()
+
+    def loading_pdf(self, vid):
+        from .. import loading
+        con = self._loading_con()
+        try:
+            return loading.pdf_slip(con, self.cfg, int(vid))
+        finally:
+            con.close()
+
     def save_gate_action(self, check_id, action, who="", role="", detail=""):
         from .. import gate
         if action not in ("accept", "dispute", "rematch"):
@@ -2047,6 +2121,14 @@ def handler(app):
         _REPORTS_GET_PREFIXES = ("/api/approvals/", "/api/ui/", "/static/")
         _REPORTS_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence")
 
+        # 0.25.6 item 14: the loading-voucher screen is reachable by 'loading', 'accountant', 'production' and 'full'.
+        _LOADING_GET_EXACT = ("/", "/loading", "/api/whoami", "/api/licence", "/api/loading", "/api/loading/get",
+                              "/api/loading/parties", "/api/loading/reconcile", "/api/loading/pdf")
+        _LOADING_GET_PREFIXES = ("/api/ui/", "/static/")
+
+        def _loading_may_get(self, path):
+            return path in self._LOADING_GET_EXACT or path.startswith(self._LOADING_GET_PREFIXES)
+
         def _accountant_may_get(self, path):
             return path in self._ACCT_GET_EXACT or path.startswith(self._ACCT_GET_PREFIXES)
 
@@ -2146,12 +2228,33 @@ def handler(app):
             path, _, query = self.path.partition("?")
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
-            if role == "production" and path not in self._PRODUCTION_PATHS:   # the folding kiosk reaches only its screen
+            if role == "production" and path not in self._PRODUCTION_PATHS and not self._loading_may_get(path):
                 return self._emit(403, {"error": "folding screen only"}, "application/json; charset=utf-8", {})
+            if role == "loading" and not self._loading_may_get(path):          # 0.25.6 item 14: loading screen only
+                return self._emit(403, {"error": "loading screen only"}, "application/json; charset=utf-8", {})
             if role == "reports" and not self._reports_may_get(path):         # 0.25.5: report sender = approvals sections
                 return self._emit(403, {"error": "not available for this login"}, "application/json; charset=utf-8", {})
-            if role == "accountant" and not self._accountant_may_get(path):   # 0.25.4: sender sees only its own sections
+            if role == "accountant" and not self._accountant_may_get(path) and not self._loading_may_get(path):
                 return self._emit(403, {"error": "not available for this login"}, "application/json; charset=utf-8", {})
+            if path.startswith("/api/loading"):                              # 0.25.6 item 14: loading voucher (role-gated above)
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                who = self._current_user() if app.logins else ""
+                if path == "/api/loading":
+                    return self._emit(200, app.loading_list(who, role, prm.get("party"), prm.get("quality"), prm.get("day")), "application/json; charset=utf-8", {})
+                if path == "/api/loading/get":
+                    return self._emit(200, app.loading_get(prm.get("id", 0)), "application/json; charset=utf-8", {})
+                if path == "/api/loading/parties":
+                    return self._emit(200, app.loading_parties(), "application/json; charset=utf-8", {})
+                if path == "/api/loading/reconcile":
+                    if role != "full":
+                        return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
+                    return self._emit(200, app.loading_reconcile(prm.get("day")), "application/json; charset=utf-8", {})
+                if path == "/api/loading/pdf":
+                    data = app.loading_pdf(prm.get("id", 0))
+                    if not data:
+                        return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
+                    return self._emit(200, data, "application/pdf", {"Content-Disposition": 'inline; filename="packing-slip.pdf"'})
+                return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if path == "/api/approvals/overview":                       # 0.25.4: the Approvals overview (role-limited)
                 return self._emit(200, app.approvals_overview(role), "application/json; charset=utf-8", {})
             if path == "/api/approvals/thread":                         # 0.25.4: a document's full comment thread
@@ -2306,14 +2409,31 @@ def handler(app):
             _APPR_SENDER = ("/api/approvals/send", "/api/approvals/comment")   # 0.25: sender (accountant/production) posts
             _APPR_OWNER = ("/api/approvals/approve", "/api/approvals/undo", "/api/approvals/withdraw",
                            "/api/approvals/sendback")                     # 0.25: owner-only actions
+            _LOAD_WRITE = ("/api/loading/save", "/api/loading/state", "/api/loading/link")   # 0.25.6 item 14
+            _LOAD_MAKER = ("/api/loading/save",)                              # save is open to the entry roles
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
-            if role == "production" and self.path != "/api/folding/action":   # the folding kiosk posts only its actions
+            if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
                 return self._send(403, {"error": "folding screen only"})
+            if role == "loading" and self.path not in _LOAD_MAKER:            # loading login: save its own vouchers only
+                return self._send(403, {"error": "loading screen only"})
             if role == "reports" and self.path not in _APPR_SENDER:            # 0.25.5: report sender posts only sends
                 return self._send(403, {"error": "approvals send only"})
-            if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER:
+            if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})
+            if self.path in _LOAD_WRITE:                                      # 0.25.6 item 14: loading voucher writes
+                if role not in ("full", "accountant", "production", "loading"):
+                    return self._send(403, {"error": "not allowed"})
+                if self.path in ("/api/loading/state", "/api/loading/link") and role != "full":
+                    return self._send(403, {"error": "owner only"})
+                n = min(int(self.headers.get("Content-Length", 0)), 200000)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                who = self._current_user() if app.logins else str(body.get("who", "")).strip()[:60]
+                if self.path == "/api/loading/save":
+                    return self._send(200, app.loading_save(body, who, role))
+                if self.path == "/api/loading/state":
+                    return self._send(200, app.loading_state(body.get("id"), str(body.get("state", "")), who, role, str(body.get("reason", ""))))
+                return self._send(200, app.loading_link(body.get("id"), str(body.get("doc_no", "")), who, role, bool(body.get("remove"))))
             if self.path in _APPR_SENDER + _APPR_OWNER:                   # 0.25 Approvals actions
                 from .. import licence
                 if not licence.status(app.cfg).allowed:

@@ -1656,6 +1656,73 @@ def test_v0256_yarn_limits():
     assert yarn_limits.count_line(con, cfg)                                       # morning count present (active only)
 
 
+def test_v0256_loading_voucher():
+    # 0.25.6 item 14: the digital loading voucher. Grid totals, no thaan cap, serial per year, the duplicate guard,
+    # role gating (lock/cancel/link are owner-only; save respects the maker), and the PDF slip.
+    from pathlib import Path
+    from smart_layer import loading
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    big = [{"metres": 100 + i} for i in range(150)]                  # NO cap on thaans
+    r = loading.save(con, cfg, {"date": "2026-12-10", "party_code": "P1", "party_name": "ACME", "quality": "Q1",
+                                "lines": big}, who="rauf", role="accountant")
+    assert r["ok"] and r["serial"] == "2026-0001"
+    v = loading.get(con, cfg, r["id"])
+    assert v["totals"]["thaan"] == 150 and v["totals"]["metres"] == round(sum(100 + i for i in range(150)), 1)
+    # duplicate guard: an identical list for the same party within the window warns (not saved) until confirmed
+    dup = loading.save(con, cfg, {"date": "2026-12-11", "party_code": "P1", "quality": "Q1", "lines": big}, who="rauf", role="accountant")
+    assert dup.get("duplicate", {}).get("serial") == "2026-0001" and not dup.get("ok")
+    ok2 = loading.save(con, cfg, {"date": "2026-12-11", "party_code": "P1", "quality": "Q1", "lines": big,
+                                  "confirm_duplicate": True}, who="rauf", role="accountant")
+    assert ok2["ok"] and ok2["serial"] == "2026-0002"
+    # role gating: lock/cancel/link are owner-only; a non-maker non-owner cannot edit
+    assert not loading.set_state(con, cfg, r["id"], "locked", who="x", role="accountant")["ok"]
+    assert loading.set_state(con, cfg, r["id"], "locked", who="owner", role="full")["ok"]
+    assert not loading.save(con, cfg, {"id": r["id"], "party_code": "P1", "lines": [{"metres": 5}]}, who="rauf", role="accountant")["ok"]  # locked
+    # the PDF slip renders
+    assert (loading.pdf_slip(con, cfg, r["id"]) or b"")[:4] == b"%PDF"
+
+
+def test_v0256_loading_many_to_many():
+    # 0.25.6 item 14: the many-to-many ERP tally. Several vouchers vs one OGP; one voucher vs two OGPs; a party
+    # mismatch inside a link group is flagged even when the metres tally.
+    from pathlib import Path
+    from smart_layer import loading
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    con.executemany("INSERT INTO fabric_dispatches (doc_no, dispatch_date, quality, party_code, direction, meters, thaan) VALUES (?,?,?,?,?,?,?)", [
+        ("G1", "2026-12-10", "Q1", "P1", "out", 300, 3),
+        ("G2", "2026-12-10", "Q1", "P1", "out", 200, 2),
+        ("G3", "2026-12-10", "Q1", "P2", "out", 250, 2)])            # a different party -> party mismatch
+    con.commit()
+
+    def mk(party, lines, lot):
+        return loading.save(con, cfg, {"date": "2026-12-10", "party_code": party, "quality": "Q1", "lot_no": lot,
+                                       "lines": lines}, who="rauf", role="accountant")["id"]
+    # (A) two vouchers -> one OGP G1 (3 thaans / 300 m total)
+    a1 = mk("P1", [{"metres": 100}, {"metres": 100}], "A1")
+    a2 = mk("P1", [{"metres": 100}], "A2")
+    loading.link(con, a1, "G1", role="full"); loading.link(con, a2, "G1", role="full")
+    # (B) one voucher -> two OGPs G2 + G3-sized... use a clean 1->2 with matching party P1 on two P1 OGPs
+    con.execute("INSERT INTO fabric_dispatches (doc_no, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('G4','2026-12-10','Q1','P1','out',150,1)")
+    con.commit()
+    b1 = mk("P1", [{"metres": 200}, {"metres": 150}, {"metres": 1}], "B1")   # 3 thaan / 351 m
+    # G2 (2/200) + G4 (1/150) = 3 thaan / 350 m -> within 0.5%? 1 m on 350 = 0.29% -> tallied
+    loading.link(con, b1, "G2", role="full"); loading.link(con, b1, "G4", role="full")
+    # (C) a party mismatch: a P2 voucher linked to a P1 OGP (metres equal)
+    c1 = mk("P2", [{"metres": 250}, {"metres": 1}], "C1")                    # 2 thaan / 251
+    con.execute("INSERT INTO fabric_dispatches (doc_no, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('G5','2026-12-10','Q1','P1','out',251,2)")
+    con.commit()
+    loading.link(con, c1, "G5", role="full")
+    d = loading.reconcile(con, cfg, as_of="2026-12-12")
+    gby = {}
+    for g in d["groups"]:
+        gby[tuple(sorted(o["doc_no"] for o in g["ogps"]))] = g
+    assert gby[("G1",)]["status"] == "tallied" and gby[("G1",)]["thaan_v"] == 3 and gby[("G1",)]["thaan_erp"] == 3
+    assert gby[("G2", "G4")]["status"] == "tallied" and gby[("G2", "G4")]["thaan_v"] == 3
+    assert "party" in gby[("G5",)]["diffs"]                          # party mismatch flagged though metres tally
+
+
 def test_v0256_veriflog_sheets_disabled_message():
     # item 5 helper: a 403 SERVICE_DISABLED from the Sheets API becomes a clear, actionable message with the enable
     # link; any other error keeps its raw text.

@@ -17,7 +17,8 @@ import os
 import re
 import tomllib
 
-ROLES = ("full", "accountant", "reports", "production", "floor")   # full = the owner (approve / withdraw / everything)
+ROLES = ("full", "accountant", "reports", "production", "floor", "loading")   # full = the owner (approve / withdraw / everything)
+# 'loading' = a gate/loading login that reaches ONLY the loading-voucher screen (0.25.6 item 14).
 # 'reports' = a sender login for the production/shrinkage reports (sends via the approvals portal). 'production' is the
 # folding KIOSK device role (view-only roll differences) and must NOT reach approvals - the two are kept separate.
 _ALGO = "pbkdf2_sha256"

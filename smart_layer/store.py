@@ -245,6 +245,22 @@ def create(con):
                 " erp_vehicle TEXT, reg_meters REAL, erp_meters REAL, reg_pieces REAL, reg_qty REAL, erp_qty REAL, "
                 " type TEXT, diffs_json TEXT, created_at TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_gate_reg_kind ON gate_register_checks (kind, entry_date)")
+    # 0.25.6 item 14: the digital loading voucher (packing slip). Entered on a phone, stored HERE only (never the ERP),
+    # and reconciled against the ERP fabric outward passes. state = draft|saved|locked|cancelled.
+    con.execute("CREATE TABLE IF NOT EXISTS loading_vouchers "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, serial TEXT, v_date TEXT, party_code TEXT, party_name TEXT, "
+                " quality TEXT, contract_no TEXT, lot_no TEXT, vehicle_no TEXT, remarks TEXT, weigh INTEGER DEFAULT 0, "
+                " state TEXT DEFAULT 'saved', made_by TEXT, made_role TEXT, cancel_reason TEXT, "
+                " created_at TEXT, updated_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_loadv_date ON loading_vouchers (v_date, party_code, quality)")
+    con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_lines "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, voucher_id INTEGER, seq INTEGER, metres REAL, weight_kg REAL, grade TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_loadvl_v ON loading_voucher_lines (voucher_id)")
+    con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_links "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, voucher_id INTEGER, ogp_doc_no TEXT, linked_by TEXT, linked_at TEXT)")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_loadvlink_v ON loading_voucher_links (voucher_id)")
+    con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_history "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, voucher_id INTEGER, at TEXT, who TEXT, role TEXT, action TEXT, detail TEXT)")
     # 0.24 Stock count: the accountant's physical fabric + yarn count vouchers, compared with the ERP's system stock.
     # Draft -> submitted -> approved/rejected. The body (fabric-by-quality grades + yarn-by-count lines, each with the
     # system figure captured at the count date and the typed physical figure) is a JSON blob. Never written to the ERP.
