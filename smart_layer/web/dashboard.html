@@ -4142,15 +4142,17 @@ async function lvCancel(id){ var r=prompt("Cancel this voucher — reason?"); if
 async function lvRecon(){
   var j; try{ j=await (await fetch("api/loading/reconcile")).json(); }catch(e){ return; }
   var groups=(j.groups||[]), unl=(j.unlinked||[]);
+  var omap={}; (j.ogps||[]).forEach(function(o){ omap[o.key]=o; });
+  function olabel(o){ return esc(o.doc_no)+(o.quality?' '+esc(o.quality):''); }
   function badge(s){ return s==="tallied"?'<span class="tag ok">tallied</span>':'<span class="tag low">check</span>'; }
   var gh=groups.map(function(g){
     var fl=(g.diffs||[]).map(d=>'<span class="tag low" style="font-size:10px">'+esc(d)+'</span>').join(" ");
-    return '<tr><td>'+g.vouchers.map(v=>esc(v.serial)).join(", ")+'</td><td>'+g.ogps.map(o=>esc(o.doc_no)).join(", ")+'</td>'+
+    return '<tr><td>'+g.vouchers.map(v=>esc(v.serial)).join(", ")+'</td><td>'+g.ogps.map(olabel).join(", ")+'</td>'+
       '<td class="num">'+g.thaan_v+' / '+g.thaan_erp+'</td><td class="num">'+num(g.metres_v)+' / '+num(g.metres_erp)+(g.metres_diff?' <span class="muted">('+(g.metres_diff>0?"+":"")+num(g.metres_diff)+')</span>':'')+'</td>'+
       '<td>'+badge(g.status)+' '+fl+'</td></tr>';
   }).join("");
   var uh=unl.map(function(u){
-    var sug=(u.suggested||[]).map(function(d){ return '<a href="#" onclick="lvLink('+u.id+',\''+esc(d)+'\');return false">link '+esc(d)+'</a>'; }).join(" · ");
+    var sug=(u.suggested||[]).map(function(d){ var o=omap[d]; return '<a href="#" onclick="lvLink('+u.id+',\''+esc(d)+'\');return false">link '+(o?olabel(o):esc(d))+'</a>'; }).join(" · ");
     return '<tr><td>'+esc(u.serial)+'</td><td>'+esc(u.party_name||u.party_code)+'</td><td>'+esc(u.quality||"")+'</td><td class="num">'+u.thaan+'</td><td class="num">'+num(u.metres)+'</td><td>'+(sug||('<span class="muted">'+esc(u.status)+'</span>'))+'</td></tr>';
   }).join("");
   $("#lv-recon").innerHTML=

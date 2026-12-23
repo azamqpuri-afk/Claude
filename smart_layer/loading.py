@@ -237,12 +237,17 @@ def _ogps(con, lo, hi):
     """ERP fabric OUTWARD passes grouped by gate-pass doc_no within [lo, hi]: party, quality, date, thaan, metres."""
     out = {}
     try:
-        for doc, dd, party, qual, thaan, meters in con.execute(
-                "SELECT doc_no, MAX(dispatch_date), MAX(party_code), MAX(quality), COALESCE(SUM(thaan),0), "
-                "COALESCE(SUM(meters),0) FROM fabric_dispatches WHERE direction='out' AND dispatch_date BETWEEN ? AND ? "
-                "GROUP BY doc_no", (lo, hi)):
-            out[str(doc)] = {"doc_no": str(doc), "date": str(dd)[:10] if dd else None, "party_code": party or "",
-                             "quality": qual or "", "thaan": int(_f(thaan)), "metres": round(_f(meters), 1)}
+        # one OGP can carry SEVERAL qualities, so reconcile at the LINE level - per (trans_id, quality). Key by
+        # trans_id (doc_no repeats every year); fall back to doc_no when the ERP has no trans_id.
+        for trans, doc, dd, party, qual, thaan, meters in con.execute(
+                "SELECT COALESCE(trans_id, doc_no), MAX(doc_no), MAX(dispatch_date), MAX(party_code), quality, "
+                "COALESCE(SUM(thaan),0), COALESCE(SUM(meters),0) FROM fabric_dispatches "
+                "WHERE direction='out' AND dispatch_date BETWEEN ? AND ? GROUP BY COALESCE(trans_id, doc_no), quality",
+                (lo, hi)):
+            key = f"{trans}|{_normq(qual)}"
+            out[key] = {"key": key, "trans_id": str(trans), "doc_no": str(doc), "date": str(dd)[:10] if dd else None,
+                        "party_code": party or "", "quality": qual or "", "thaan": int(_f(thaan)),
+                        "metres": round(_f(meters), 1)}
     except Exception:
         pass
     return out
@@ -292,7 +297,7 @@ def reconcile(con, cfg, as_of=None):
     for v in vs.values():
         if v["id"] in linked_v:
             continue
-        cand = [o["doc_no"] for o in ogps.values()
+        cand = [o["key"] for o in ogps.values()
                 if o["party_code"] == v["party_code"] and _samequal(o["quality"], v["quality"])
                 and _within(o["date"], v["v_date"], link_days)]
         if cand:
@@ -330,8 +335,13 @@ def _tally(vouchers, ogps, tol):
             "parties_v": sorted(vparties), "parties_erp": sorted(oparties)}
 
 
+def _normq(q):
+    import re
+    return " ".join(re.sub(r"[\"']", "", str(q or "")).upper().split())   # case / spaces / quotes insensitive
+
+
 def _samequal(a, b):
-    return " ".join(str(a or "").upper().split()) == " ".join(str(b or "").upper().split())
+    return _normq(a) == _normq(b)
 
 
 def _within(a, b, days):
@@ -396,7 +406,8 @@ def pdf_slip(con, cfg, vid):
     w, h = A4
     y = h - 18 * mm
     c.setFont("Helvetica-Bold", 15)
-    c.drawCentredString(w / 2, y, str(comp.get("name") or "Mill"))
+    slip_name = str((cfg["loading"].get("slip_name") or "").strip() or comp.get("name") or "Mill")
+    c.drawCentredString(w / 2, y, slip_name)
     y -= 6 * mm
     if comp.get("address"):
         c.setFont("Helvetica", 9)

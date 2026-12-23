@@ -1690,37 +1690,47 @@ def test_v0256_loading_many_to_many():
     from smart_layer import loading
     con = store.open_store(":memory:")
     cfg = config.Config({**config.DEFAULTS}, Path("."))
-    con.executemany("INSERT INTO fabric_dispatches (doc_no, dispatch_date, quality, party_code, direction, meters, thaan) VALUES (?,?,?,?,?,?,?)", [
-        ("G1", "2026-12-10", "Q1", "P1", "out", 300, 3),
-        ("G2", "2026-12-10", "Q1", "P1", "out", 200, 2),
-        ("G3", "2026-12-10", "Q1", "P2", "out", 250, 2)])            # a different party -> party mismatch
+    con.executemany("INSERT INTO fabric_dispatches (doc_no, trans_id, dispatch_date, quality, party_code, direction, meters, thaan) VALUES (?,?,?,?,?,?,?,?)", [
+        ("10", "G1", "2026-12-10", "Q1", "P1", "out", 300, 3),
+        ("11", "G2", "2026-12-10", "Q1", "P1", "out", 200, 2),
+        ("12", "G3", "2026-12-10", "Q1", "P2", "out", 250, 2)])      # a different party -> party mismatch
     con.commit()
+    kq = lambda t: t + "|Q1"                                         # OGP line key = trans_id | normalised quality
 
     def mk(party, lines, lot):
         return loading.save(con, cfg, {"date": "2026-12-10", "party_code": party, "quality": "Q1", "lot_no": lot,
                                        "lines": lines}, who="rauf", role="accountant")["id"]
-    # (A) two vouchers -> one OGP G1 (3 thaans / 300 m total)
+    # (A) two vouchers -> one OGP line G1 (3 thaans / 300 m total)
     a1 = mk("P1", [{"metres": 100}, {"metres": 100}], "A1")
     a2 = mk("P1", [{"metres": 100}], "A2")
-    loading.link(con, a1, "G1", role="full"); loading.link(con, a2, "G1", role="full")
-    # (B) one voucher -> two OGPs G2 + G3-sized... use a clean 1->2 with matching party P1 on two P1 OGPs
-    con.execute("INSERT INTO fabric_dispatches (doc_no, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('G4','2026-12-10','Q1','P1','out',150,1)")
+    loading.link(con, a1, kq("G1"), role="full"); loading.link(con, a2, kq("G1"), role="full")
+    # (B) one voucher -> two OGP lines G2 + G4 (matching party P1)
+    con.execute("INSERT INTO fabric_dispatches (doc_no, trans_id, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('13','G4','2026-12-10','Q1','P1','out',150,1)")
     con.commit()
     b1 = mk("P1", [{"metres": 200}, {"metres": 150}, {"metres": 1}], "B1")   # 3 thaan / 351 m
-    # G2 (2/200) + G4 (1/150) = 3 thaan / 350 m -> within 0.5%? 1 m on 350 = 0.29% -> tallied
-    loading.link(con, b1, "G2", role="full"); loading.link(con, b1, "G4", role="full")
-    # (C) a party mismatch: a P2 voucher linked to a P1 OGP (metres equal)
+    # G2 (2/200) + G4 (1/150) = 3 thaan / 350 m -> 1 m on 350 = 0.29% -> tallied
+    loading.link(con, b1, kq("G2"), role="full"); loading.link(con, b1, kq("G4"), role="full")
+    # (C) a party mismatch: a P2 voucher linked to a P1 OGP line (metres equal)
     c1 = mk("P2", [{"metres": 250}, {"metres": 1}], "C1")                    # 2 thaan / 251
-    con.execute("INSERT INTO fabric_dispatches (doc_no, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('G5','2026-12-10','Q1','P1','out',251,2)")
+    con.execute("INSERT INTO fabric_dispatches (doc_no, trans_id, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('14','G5','2026-12-10','Q1','P1','out',251,2)")
     con.commit()
-    loading.link(con, c1, "G5", role="full")
+    loading.link(con, c1, kq("G5"), role="full")
     d = loading.reconcile(con, cfg, as_of="2026-12-12")
     gby = {}
     for g in d["groups"]:
-        gby[tuple(sorted(o["doc_no"] for o in g["ogps"]))] = g
+        gby[tuple(sorted(o["trans_id"] for o in g["ogps"]))] = g
     assert gby[("G1",)]["status"] == "tallied" and gby[("G1",)]["thaan_v"] == 3 and gby[("G1",)]["thaan_erp"] == 3
     assert gby[("G2", "G4")]["status"] == "tallied" and gby[("G2", "G4")]["thaan_v"] == 3
     assert "party" in gby[("G5",)]["diffs"]                          # party mismatch flagged though metres tally
+    # the multi-quality OGP bug: one doc, two qualities, reconciled as separate lines
+    con.execute("INSERT INTO fabric_dispatches (doc_no, trans_id, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('99','T9','2026-12-10','QA','P1','out',689,6)")
+    con.execute("INSERT INTO fabric_dispatches (doc_no, trans_id, dispatch_date, quality, party_code, direction, meters, thaan) VALUES ('99','T9','2026-12-10','QB','P1','out',3489,24)")
+    con.commit()
+    m1 = loading.save(con, cfg, {"date": "2026-12-10", "party_code": "P1", "quality": "QB",
+                                 "lines": [{"metres": 3489 / 24}] * 24}, who="rauf", role="accountant")["id"]
+    d2 = loading.reconcile(con, cfg, as_of="2026-12-12")
+    sug = d2["suggestions"].get(m1) or []
+    assert "T9|QB" in sug and "T9|QA" not in sug                     # suggested the QB line only, not the whole doc
 
 
 def test_v0256_veriflog_sheets_disabled_message():

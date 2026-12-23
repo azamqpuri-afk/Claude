@@ -319,6 +319,7 @@ DEFAULTS = {
     "loading": {                          # 0.25.6 item 14: the digital loading voucher (packing slip). Stored in OUR
                                           # store only; reconciled read-only against the ERP fabric outward passes.
         "enabled": True,
+        "slip_name": "",                  # header on the packing slip (blank = the [company] name), e.g. "W.S WEAVING"
         "weighed_qualities": [],          # qualities that carry a weight column, e.g. [ "76x66 31x34 PC 118\"" ]
         "metres_tol_pct": 0.5,            # a link-group's metres must tally within this % of the ERP OGP metres
         "weight_tol_pct": 5.0,            # a thaan's kg/m beyond this % of the quality's running average is flagged
