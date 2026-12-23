@@ -2201,6 +2201,7 @@ def test_v0256_sheet_import(monkeypatch):
     # item 20 Stage D: the one-time sheet import — idempotent, marks source='sheet', handles dd/mm/yyyy dates.
     from pathlib import Path
     from io import BytesIO
+    from datetime import date as _date
     from openpyxl import Workbook
     from smart_layer import gate_migrate, gate_records, gate_app
     con = store.open_store(":memory:")
@@ -2210,8 +2211,12 @@ def test_v0256_sheet_import(monkeypatch):
     wb = Workbook()
     iw = wb.active; iw.title = "Inward Log"
     iw.append(["Date", "Register #", "Party", "Vehicle Number", "Detail", "Meters", "Pieces", "ERP #", "Photos"])
-    iw.append(["20/12/2026", "500", "ABC", "LES 1", "line A", 100, 5, "23", "http://drive/folderA"])
-    iw.append(["20/12/2026", "500", "ABC", "LES 1", "line B", 50, 2, "23", "http://drive/folderA"])   # same entry, 2nd line
+    iw.append(["20/12/2026", 5298.0, "ABC", "LES 1", "line A", 100, 5, "23", "http://drive/folderA"])   # numeric float
+    iw.append(["20/12/2026", 5298.0, "ABC", "LES 1", "line B", 50, 2, "23", "http://drive/folderA"])    # same entry, 2nd line
+    pq = wb.create_sheet("Pending Queue")
+    pq.append(["Type", "Status", "Data"])
+    pq.append(["Inward Log", "Draft", json.dumps({"direction": "inward", "date": "21/12/2026", "registerNo": 3110,
+                                                  "gatePassNo": 44, "entry": {"registerNo": 44, "gatePassNo": 3110}})])
     gl = wb.create_sheet("Guest Log")
     gl.append(["Date", "Guest Name", "Guest Of", "Car Number", "Time In", "Time Out"])
     gl.append(["20/12/2026", "Mr A", "Owner", "LES 9", "10:00", "11:00"])
@@ -2223,16 +2228,33 @@ def test_v0256_sheet_import(monkeypatch):
 
     r1 = gate_migrate.import_sheet(con, cfg)
     assert r1["ok"] and r1["imported"]["inward"] == 1 and r1["imported"]["guest"] == 1 and r1["imported"]["yarn_stock"] == 1
-    # the inward entry grouped its two lines and kept the folder photo; dd/mm/yyyy parsed to ISO
+    assert r1["imported"]["pending"] == 1
+    # the inward entry grouped its two lines, kept the folder photo, and the float register became a clean "5298"
     e = gate_app.list_entries(con, cfg, role="full", kind="inward", day="2026-12-20")
-    assert len(e) == 1 and len(e[0]["lines"]) == 2 and e[0]["register_no"] == "500"
+    assert len(e) == 1 and len(e[0]["lines"]) == 2 and e[0]["register_no"] == "5298"
     assert gate_app.photos_of(con, "inward", e[0]["id"])[0]["role"] == "folder"
-    # yarn type alias applied on import
+    # the draft imported as a SAVED entry whose register carries all candidate numbers (so the matcher can swap)
+    dr = gate_app.list_entries(con, cfg, role="full", kind="inward", day="2026-12-21")
+    assert len(dr) == 1 and dr[0]["state"] == "saved" and set(dr[0]["register_no"].split()) == {"3110", "44"}
     ys_rows = gate_records.list_typed(con, cfg, "yarn_stock", day="2026-12-20")
     assert ys_rows and ys_rows[0]["ref"] == "52 Ctn"        # no alias configured here -> kept as typed
-    # idempotent: a re-run imports nothing new
+    # idempotent final state: a re-run re-syncs from the sheet (same counts) and never duplicates
     r2 = gate_migrate.import_sheet(con, cfg)
-    assert r2["ok"] and r2["total"] == 0
+    assert r2["ok"] and r2["imported"]["inward"] == 1 and r2["imported"]["pending"] == 1
+    assert len(gate_app.list_entries(con, cfg, role="full", kind="inward", day="2026-12-20")) == 1   # no duplicate
+
+    # the normalised float register and the swapped-draft candidate both LINK to the ERP by ge_no
+    from smart_layer import gate_match
+    con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, item, qty, uom) "
+                "VALUES ('SRN-31','31','5298','2026-12-20','in','Store GRN','ABC','x',1,'kg')")
+    con.execute("INSERT INTO gate_passes (gatepass_id, gp_no, ge_no, gp_date, direction, type, party_name, item, qty, uom) "
+                "VALUES ('SRN-28','28','3110','2026-12-21','in','Store GRN','XY','x',1,'kg')")
+    con.commit()
+    gate_match.match_entries(con, cfg, _date(2026, 12, 23))
+    e20 = gate_app.list_entries(con, cfg, role="full", kind="inward", day="2026-12-20")[0]
+    e21 = gate_app.list_entries(con, cfg, role="full", kind="inward", day="2026-12-21")[0]
+    assert {l["gatepass_id"] for l in gate_match.links_for_entry(con, e20["id"])} == {"SRN-31"}   # 5298.0 -> 5298 linked
+    assert {l["gatepass_id"] for l in gate_match.links_for_entry(con, e21["id"])} == {"SRN-28"}   # swapped draft linked via 3110
 
 
 def test_v0256_attendance_pack(monkeypatch):

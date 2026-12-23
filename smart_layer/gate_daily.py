@@ -222,6 +222,8 @@ def build_daily(con, cfg, day, drive=None, save=True):
     pdf = _render(cfg, day, data, drive)
     name = f"Daily Summary - {gate_app._dmy_folder(day)}.pdf"
     out = {"ok": True, "name": name, "signature": day_signature(con, cfg, day)}
+    if not save:
+        out["pdf"] = pdf                                      # bytes for a preview / download (no Drive write)
     if save:
         try:
             from .approvals.drive import _norm

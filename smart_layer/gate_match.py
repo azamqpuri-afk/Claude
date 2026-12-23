@@ -25,13 +25,22 @@ def _now():
     return datetime.now().isoformat(sep=" ", timespec="seconds")
 
 
+def _canon(s):
+    """A gate/register number in canonical form for matching: digits only, a '.0' float tail dropped, leading zeros
+    removed ('5298.0' / '05298' -> '5298'). '' when there is no number."""
+    d = _digits(str(s or "").split(".")[0])
+    return str(int(d)) if d else ""
+
+
 def _expand(s):
-    """The register number(s) an entry carries, as a set of digit strings. Handles a list ("5288, 5290"), a range
-    ("5288-89" or "5288-5289" -> 5288, 5289; the short tail is padded from the start) and a plain number."""
+    """The register number(s) an entry carries, as a set of canonical number strings. Handles a list ("5288, 5290"),
+    a range ("5288-89" or "5288-5289" -> 5288, 5289; the short tail is padded from the start) and a plain number
+    (floats like '5298.0' and leading zeros are normalised)."""
     out = set()
     for tok in re.split(r"[,\s]+", str(s or "").strip()):
         if not tok:
             continue
+        tok = tok.split(".")[0]                              # drop a '.0' float tail from the xlsx export
         m = re.match(r"^(\d+)\s*[-/]\s*(\d+)$", tok)
         if m:
             a, b = m.group(1), m.group(2)
@@ -41,9 +50,9 @@ def _expand(s):
             if 0 <= hi - lo <= 200:                          # sane span only
                 out.update(str(n) for n in range(lo, hi + 1))
             else:
-                out.add(_digits(a))
-        elif _digits(tok):
-            out.add(_digits(tok))
+                out.add(_canon(a))
+        elif _canon(tok):
+            out.add(_canon(tok))
     return {x for x in out if x}
 
 
@@ -60,7 +69,11 @@ def match_entries(con, cfg, as_of=None):
     cutover = str(g.get("cutover_date") or "")[:10]
     lo = cutover or (as_of - timedelta(days=120)).isoformat()                 # scan a wide-but-bounded ERP window
     hi = (as_of + timedelta(days=match_days)).isoformat()
-    _passes, _by_gp, by_ge = _erp_passes(con, cfg, lo, hi)
+    _passes, _by_gp, _by_ge = _erp_passes(con, cfg, lo, hi)
+    by_ge = {}                                                # (canonical ge number, direction) -> [passes]
+    for p in _passes:
+        if p.get("ge_no"):
+            by_ge.setdefault((_canon(p["ge_no"]), p["direction"]), []).append(p)
     entries = con.execute("SELECT id, kind, register_no, e_date FROM gate_entries "
                           "WHERE kind IN ('inward','outward') AND state IN ('saved','locked')").fetchall()
     linked = waiting = 0
