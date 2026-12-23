@@ -156,14 +156,34 @@ def crossings(con, cfg, as_of=None):
 
 
 def count_line(con, cfg):
-    """A one-line yarn-limit summary for the morning push, or None when nothing is over / the module is off."""
+    """A one-line yarn-limit summary for the morning push (active contracts), split into over-limit / near / woven-over,
+    or None when nothing is flagged / the module is off."""
     if not enabled(cfg):
         return None
     try:
-        n = positions(con, cfg)["count"]
+        d = positions(con, cfg)
     except Exception:
         return None
-    return f"🧶 Yarn limits: {n} contract(s) at/over the issue limit." if n else None
+    warn = d["warn_pct"]
+    over = near = woven = 0
+    for r in d["rows"]:
+        if not r["active"]:
+            continue
+        pcts = [p for p in (r["warp_pct"], r["weft_pct"]) if p is not None]
+        if any(p >= 100 for p in pcts):
+            over += 1
+        elif any(p >= warn for p in pcts):
+            near += 1
+        if "woven > quantity" in r["flags"]:
+            woven += 1
+    parts = []
+    if over:
+        parts.append(f"{over} over limit")
+    if near:
+        parts.append(f"{near} near (≥{warn:.0f}%)")
+    if woven:
+        parts.append(f"{woven} woven > quantity")
+    return ("🧶 Yarn limits: " + ", ".join(parts) + ".") if parts else None
 
 
 def report(con, cfg, as_of=None):
