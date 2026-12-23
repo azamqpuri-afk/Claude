@@ -1616,6 +1616,39 @@ def test_v0256_gate_register_two_phase():
     assert [c["gatepass_id"] for c in d["erp_only"]] == ["52"]       # Waqas pass never paired (party+vehicle both differ)
 
 
+def test_v0256_gate_register_pending_drafts():
+    # 0.25.6: the gate app now queues new entries in a "Pending Queue" tab as JSON drafts. gate_register reads the
+    # Draft rows as entries (direction/date/register/gp/party/vehicle/items from the Data JSON), flags empty-OCR
+    # drafts "unread", skips a draft already written to the logs, and counts the drafts toward the newest date.
+    from pathlib import Path
+    from smart_layer import gate_register
+    djson = ('{"draft":true,"direction":"OUT","date":"2026-12-21","registerNo":"3110","gatePassNo":"44",'
+             '"entry":{"registerNo":"44","gatePassNo":"3110","party":"RAFI SIZING INDUSTRIES","vehicleNo":"LRE 4500",'
+             '"vehicleNos":["LRE 4500"],"time":"17:45","items":[{"detail":"153 Khali Sam","meters":"","pieces":"08",'
+             '"bags":"","cones":"","quantity":""}]},"photosUrl":"http://x/p"}')
+    empty = '{"direction":"IN","date":"2026-12-20","registerNo":"5000","entry":{},"photosUrl":"http://x/q"}'
+    sheets = {"Pending Queue": [
+        {"ID": "1", "TIMESTAMP": "2026-12-22 10:00", "TYPE": "Outward Log", "STATUS": "Draft", "DATA": djson},
+        {"ID": "2", "TIMESTAMP": "2026-12-22 10:01", "TYPE": "Inward Log", "STATUS": "Draft", "DATA": empty},
+        {"ID": "3", "TIMESTAMP": "2026-12-22 10:02", "TYPE": "Outward Log", "STATUS": "Approved", "DATA": "{}"}]}
+    data = {**config.DEFAULTS, "gate_register": {**config.DEFAULTS["gate_register"], "enabled": True, "sheet_id": "x"}}
+    cfg = config.Config(data, Path("."))
+    entries, newest = gate_register._entries(cfg, sheets)
+    by = {e["reg_no"]: e for e in entries}
+    assert set(by) == {"3110", "5000"}                              # the Approved row is not a draft entry
+    r = by["3110"]
+    assert r["direction"] == "out" and r["gp_no"] == "3110" and "RAFI" in r["party"] and r["vehicle"] == "LRE 4500"
+    assert r["pieces"] == 8.0 and r["draft"] is True and r["unread"] is False
+    assert by["5000"]["unread"] is True and by["5000"]["photos_url"] == "http://x/q"   # empty OCR -> unread, keep the link
+    assert newest == "2026-12-21"                                   # the drafts set the newest date (banner no longer stale)
+    # a draft already written to the logs is NOT also listed as a draft
+    sheets2 = dict(sheets)
+    sheets2["Outward Log"] = [_gr_row(date="2026-12-21", register_no="3110", party="RAFI", vehicle="LRE 4500")]
+    e2, _ = gate_register._entries(cfg, sheets2)
+    threes = [e for e in e2 if e["reg_no"] == "3110"]
+    assert len(threes) == 1 and not threes[0].get("draft")          # the log entry wins; the draft is skipped
+
+
 def test_v0256_yarn_limits():
     # 0.25.6 item 13: alert-only yarn-issue limits per contract. allowed = CONT_QTY x weight(lb/m) x 0.4536 x (1+waste),
     # per side; warp = to_sizer - from_sizer, weft = to_looms - from_looms; alerts at 90/100%, woven > quantity, and

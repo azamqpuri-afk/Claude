@@ -258,7 +258,10 @@ def fetch(cfg):
     except Exception as e:
         return {}, f"could not export the sheet: {str(e)[:150]}"
     sheets = {}
-    for tab in (g.get("inward_tab"), g.get("outward_tab")):
+    tabs = [g.get("inward_tab"), g.get("outward_tab")]
+    if g.get("include_drafts", True) and g.get("pending_tab"):
+        tabs.append(g.get("pending_tab"))                   # the gate app now queues new entries here as drafts
+    for tab in tabs:
         if tab and tab in wb.sheetnames:
             sheets[tab] = _rows_from_sheet(wb[tab])
     return sheets, (None if sheets else "no matching tabs in the sheet")
@@ -279,13 +282,17 @@ def _entries(cfg, sheets):
     g = cfg["gate_register"]
     col = _col(cfg)
     tab_dir = {_norm(g.get("inward_tab")): "in", _norm(g.get("outward_tab")): "out"}
+    pending_norm = _norm(g.get("pending_tab"))
 
     def val(row, field):
         return row.get(col.get(field, "__none__"))
 
     groups = {}
     newest = None
+    logkeys = set()
     for tab, rows in (sheets or {}).items():
+        if _norm(tab) == pending_norm:                      # the Pending Queue is JSON-per-row -> handled below
+            continue
         direction = tab_dir.get(_norm(tab), "")
         for row in rows:
             d = _to_date(val(row, "date"))
@@ -304,9 +311,55 @@ def _entries(cfg, sheets):
             for f in ("meters", "pieces", "qty"):
                 e[f] += _num(val(row, f))
             e["lines"] += 1
+            logkeys.add((direction, reg, d))
             if d and (newest is None or d > newest):
                 newest = d
-    return list(groups.values()), newest
+    entries = list(groups.values())
+    if g.get("include_drafts", True) and pending_norm:       # the Pending Queue drafts count as entries too
+        for tab, rows in (sheets or {}).items():
+            if _norm(tab) != pending_norm:
+                continue
+            for e, ed in _pending_entries(g, rows):
+                if (e["direction"], e["reg_no"], e["date"]) in logkeys:
+                    continue                                 # already written to the logs -> not a separate draft
+                entries.append(e)
+                if ed and (newest is None or ed > newest):
+                    newest = ed
+    return entries, newest
+
+
+def _pending_entries(g, rows):
+    """Parse the gate app's Pending Queue DRAFT rows (JSON in the Data column) into gate entries. Each: direction from
+    data.direction (fallback the Type tab), date, register no (data.registerNo / entry.registerNo), and the gp no /
+    party / vehicle(s) / items from data.entry. An EMPTY-OCR draft still counts (date + register + photos link) so it
+    doesn't wrongly trigger the ERP-only check; it is flagged 'unread' to open the photos."""
+    type_dir = {"INWARD LOG": "in", "OUTWARD LOG": "out"}
+    out = []
+    for row in rows:
+        if _norm(row.get("STATUS")) != "DRAFT":
+            continue
+        try:
+            d = json.loads(row.get("DATA")) if row.get("DATA") else {}
+        except (ValueError, TypeError):
+            d = {}
+        entry = d.get("entry") or {}
+        direction = str(d.get("direction") or "").strip().lower()
+        direction = "in" if direction.startswith("in") else ("out" if direction.startswith("out") else type_dir.get(_norm(row.get("TYPE")), ""))
+        ed = _to_date(d.get("date"))
+        reg = _cell(d.get("registerNo") or entry.get("registerNo"))
+        if not reg and not ed:
+            continue
+        vehs = entry.get("vehicleNos") or ([entry.get("vehicleNo")] if entry.get("vehicleNo") else [])
+        vehicle = ", ".join(v for v in (str(x).strip() for x in vehs) if v)
+        items = entry.get("items") or []
+        party = str(entry.get("party") or "").strip()
+        e = {"direction": direction, "reg_no": reg, "date": ed, "gp_no": _cell(entry.get("gatePassNo")), "erp_no": "",
+             "party": party, "vehicle": vehicle, "timestamp": _cell(row.get("TIMESTAMP")),
+             "meters": sum(_num(i.get("meters")) for i in items), "pieces": sum(_num(i.get("pieces")) for i in items),
+             "qty": sum(_num(i.get("quantity")) for i in items), "lines": len(items),
+             "draft": True, "unread": not (party or vehicle or items), "photos_url": str(d.get("photosUrl") or "")}
+        out.append((e, ed))
+    return out
 
 
 # ---- the ERP gate passes --------------------------------------------------------------------------
@@ -520,7 +573,8 @@ def _row(kind, e, p, diffs):
             "vehicle": e.get("vehicle", ""), "erp_vehicle": p.get("vehicle", ""),
             "reg_meters": round(e.get("meters", 0) or 0, 1), "erp_meters": round(p.get("meters", 0) or 0, 1),
             "reg_pieces": round(e.get("pieces", 0) or 0, 1), "reg_qty": round(e.get("qty", 0) or 0, 1),
-            "erp_qty": round(p.get("qty", 0) or 0, 1), "type": p.get("type", ""), "diffs": diffs}
+            "erp_qty": round(p.get("qty", 0) or 0, 1), "type": p.get("type", ""), "diffs": diffs,
+            "draft": bool(e.get("draft")), "unread": bool(e.get("unread")), "photos_url": e.get("photos_url", "")}
 
 
 def _check_id(kind, e, p):

@@ -125,6 +125,8 @@ DEFAULTS = {
         "credentials_file": "",                   # Drive service-account JSON (Viewer); blank = share the gate/folding one
         "inward_tab": "Inward Log",               # the tab (worksheet) name for inward (goods IN) entries
         "outward_tab": "Outward Log",             # ... and for outward (goods OUT) entries
+        "pending_tab": "Pending Queue",           # the gate app now writes new entries here as drafts (JSON in Data)
+        "include_drafts": True,                   # read the Pending Queue drafts (Status = Draft) as entries too
         "columns": {                              # canonical field -> the sheet's column header text (matched case/space-insensitive)
             "timestamp": "Timestamp", "date": "Date", "register_no": "Register #", "gp_no": "Gate Pass #",
             "party": "Party", "vehicle": "Vehicle Number", "detail": "Detail", "meters": "Meters",
