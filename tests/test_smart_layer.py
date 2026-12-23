@@ -1424,6 +1424,21 @@ def test_v0256_weft_stock_stale_contract():
     rows = weft_check._attributed(con, cfg)
     assert not any(cno == "67" and rd >= "2026-12-01" for cno, rd, kg in rows)
 
+    # the OPEN-ENDED beam run: beam_movements often never records a beam's removal, so an open run for a finished
+    # contract would otherwise pin it on the loom forever. ERP production must win: loom L3 has an open 67 beam run
+    # from 27/10 (no from_loom) but ERP shows a 70 roll in December -> December weaving is 70, not the stale 67 run.
+    con.execute("INSERT INTO beam_movements (loom_code, contract_no, move_type, move_date) VALUES ('L3','67','to_loom','2026-10-27')")
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, contract_no, meters) VALUES ('2026-12-06','L3','70',300)")
+    con.commit()
+    resolve = weft_check._resolver(con, since="2026-11-30")
+    assert resolve("L3", "2026-12-10") == "70"           # after the 70 roll (uncut tail): carry-forward 70, not the 67 run
+    assert resolve("L3", "2026-12-04") == "70"           # before the 70 roll: nearest ERP on/after covers it -> 70
+    # a beam run IS still used when ERP is silent: loom L4 has only an open 88 run (a brand-new beam, nothing cut yet).
+    con.execute("INSERT INTO beam_movements (loom_code, contract_no, move_type, move_date) VALUES ('L4','88','to_loom','2026-12-02')")
+    con.execute("INSERT INTO contracts (contract_no, width_in, weft_count, picks_per_inch, weft_yarn, quality) VALUES ('88', 46, 40, 40, 'Y52', 'plain')")
+    con.commit()
+    assert weft_check._resolver(con, since="2026-11-30")("L4", "2026-12-10") == "88"
+
 
 def test_v0256_long_stop_push():
     # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress

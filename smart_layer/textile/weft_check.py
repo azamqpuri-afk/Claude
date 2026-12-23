@@ -99,25 +99,42 @@ def _gap_days(a, b):
 
 
 def _resolver(con, since=None, max_gap_days=None):
-    """resolve(loom, date) -> the contract physically on the loom that date. The beam mounted that date (beam_movements
-    run) is authoritative; otherwise the loom's last ERP production contract is carried forward over gap days. The
-    carry-forward is GUARDED so a finished contract is not credited weft woven long after it left the loom: a carried
-    contract is 'stale' (returned as (STALE, contract)) when its last ERP production on the loom is before `since` (the
-    caller's window start), or more than `max_gap_days` before the reading. A beam run is never stale - the beam is the
-    physical truth."""
+    """resolve(loom, date) -> the contract physically on the loom that date. ERP production is the primary truth, in
+    this priority (beam_movements often never records a beam's removal, so an open run would otherwise pin a finished
+    contract on the loom forever):
+      (1) the ERP roll COVERING the date - the nearest ERP production on/after the date (the cloth woven that day is
+          cut at the next roll), so cut-to-cut windows fall out naturally;
+      (2) a beam run, but only when ERP has not contradicted it - an open run is treated as closed at the first ERP
+          production on that loom with a DIFFERENT contract after the run started;
+      (3) carry forward the last ERP contract on/before the date, GUARDED: it is 'stale' (returned as (STALE, contract),
+          never credited) when that last production is before `since` (the caller's window start) or more than
+          `max_gap_days` before the reading - the loom has physically moved on to uncut cloth not yet booked."""
     runs, carry = _beam_runs(con), _erp_carry(con)
     since = str(since)[:10] if since else None
 
     def resolve(loom, d):
         loom, d = str(loom), str(d)
-        best = None                                      # the latest-starting beam run that covers this date
+        rolls = carry.get(loom, [])                      # [(prod_date, contract), ...] ascending
+        for pd, c in rolls:                              # (1) nearest ERP roll on/after the date
+            if pd >= d:
+                return c
+        best = None                                      # (2) a beam run, closed by the first contradicting ERP roll
         for s, e, c in runs.get(loom, []):
-            if c and s <= d and (e is None or d <= e) and (best is None or s > best[0]):
+            if not c or s > d or (e is not None and d > e):
+                continue
+            eff_end = e
+            for pd, rc in rolls:                         # first ERP roll after the run start with a different contract
+                if pd > s and rc != c:
+                    eff_end = pd if eff_end is None else min(eff_end, pd)
+                    break
+            if eff_end is not None and d >= eff_end:     # ERP shows a different contract since - the run is superseded
+                continue
+            if best is None or s > best[0]:
                 best = (s, c)
         if best:
             return best[1]
-        last, last_pd = None, None                       # else carry forward the last ERP contract on/before the date
-        for pd, c in carry.get(loom, []):
+        last, last_pd = None, None                       # (3) carry forward the last ERP contract on/before the date
+        for pd, c in rolls:
             if pd <= d:
                 last, last_pd = c, pd
             else:
