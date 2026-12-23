@@ -1205,6 +1205,17 @@ class App:
         finally:
             con.close()
 
+    def today(self):
+        """0.25.6 item 8: the consolidated morning summary as a list for the dashboard 'Today' card."""
+        from .. import pushes
+        from datetime import date as _date, timedelta as _td
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            d = _date.today() - _td(days=1)
+            return {"date": d.isoformat(), "lines": pushes.morning_lines(self.cfg, con, d)}
+        finally:
+            con.close()
+
     def search(self, text, role):
         from .. import search
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
@@ -1735,6 +1746,8 @@ def get_response(app, path, query, check_licence=True):
         except ValueError:
             pass
         return 200, app.gate_register(day=day), "application/json", {}
+    if path == "/api/today":                                  # 0.25.6 item 8: the consolidated "Today" summary
+        return 200, app.today(), "application/json", {}
     if path == "/api/licence":
         st = licence.status(app.cfg)
         return 200, {"state": st.state, "message": st.message, "allowed": st.allowed,

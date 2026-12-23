@@ -1733,6 +1733,28 @@ def test_v0256_loading_many_to_many():
     assert "T9|QB" in sug and "T9|QA" not in sug                     # suggested the QB line only, not the whole doc
 
 
+def test_v0256_morning_summary_consolidated():
+    # 0.25.6 item 8: ONE morning summary, ordered by urgency, with empty sections dropped. Assembles from the per-
+    # module count lines; approvals come first.
+    from pathlib import Path
+    from datetime import date as _date
+    import smart_layer.pushes as P
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    d = _date(2026, 12, 20)
+    lines = P.morning_lines(cfg, con, d)
+    assert all(l["text"] for l in lines)                             # no empty line ever slips through
+    assert not any(l["tab"] == "approvals" for l in lines)           # nothing waiting -> no approvals line
+    assert not any(l["tab"] == "gate" for l in lines)                # gate register off by default -> dropped
+    con.execute("INSERT INTO approvals (doc_type, erp_no, state, urgent, finalised) VALUES ('Yarn IGP','9','pending',1,0)")
+    con.commit()
+    lines = P.morning_lines(cfg, con, d)
+    assert lines and lines[0]["tab"] == "approvals" and lines[0]["text"].startswith("✅ Approvals")
+    assert "urgent" in lines[0]["text"]
+    body = P.morning_summary(cfg, con, d)
+    assert body.startswith("✅ Approvals")                           # approvals head the consolidated push
+
+
 def test_v0256_spotlight_search():
     # 0.25.6 item 7: the search index + query parsing (number / date / text / combined), grouping and role filtering.
     from pathlib import Path

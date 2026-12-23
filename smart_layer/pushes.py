@@ -408,41 +408,90 @@ def _edits_by_user_line(con, d, cfg=None):
     return "ERP edits today: " + "; ".join(parts)
 
 
-def morning_summary(cfg, con, d=None):
-    """Push the morning line for date d (default yesterday): scoreboard vs ERP production, fabric out, fabric stock.
-    If the ERP day is not keyed, say so and show the last keyed day."""
-    d = d or (date.today() - timedelta(days=1))
+def _safe(fn):
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
+def _approvals_line(con):
+    rows = dict(con.execute("SELECT state, COUNT(*) FROM approvals WHERE COALESCE(finalised,0)=0 GROUP BY state").fetchall() or [])
+    waiting = (rows.get("pending", 0) or 0) + (rows.get("final", 0) or 0)
+    returned = (rows.get("sent_back", 0) or 0) + (rows.get("changed", 0) or 0)
+    urgent = con.execute("SELECT COUNT(*) FROM approvals WHERE COALESCE(urgent,0)=1 AND state IN ('pending','final')").fetchone()[0] or 0
+    bits = []
+    if waiting:
+        bits.append(f"{waiting} waiting")
+    if returned:
+        bits.append(f"{returned} returned")
+    if urgent:
+        bits.append(f"{urgent} urgent")
+    return ("✅ Approvals: " + ", ".join(bits) + ".") if bits else None
+
+
+def _audit_line(con, cfg, d):
+    from . import audit
+    a = audit.run(con, cfg, d)
+    n = sum(1 for f in a.findings if f.severity in ("ACTION", "CONFIRMED"))
+    return f"🔎 ERP audit: {n} need a look." if n else None
+
+
+def _overnight_stops_line(con, cfg, d):
+    mins = float(cfg["monitor"].get("long_stop_minutes", 120) or 120)
+    looms = set()
+    for loom, st, rt in con.execute("SELECT loom_code, stop_time, restart_time FROM loom_stops WHERE stop_date=? "
+                                    "AND stop_time IS NOT NULL AND restart_time IS NOT NULL", (d.isoformat(),)):
+        s, r = _stop_dt(st), _stop_dt(rt)
+        if s and r and (r - s).total_seconds() >= mins * 60:
+            looms.add(str(loom))
+    return f"⏸️ {len(looms)} loom(s) stopped over {int(mins // 60)}h overnight." if looms else None
+
+
+def _store_stock_line(con, cfg):
+    n = con.execute("SELECT COUNT(*) FROM stock_balances WHERE COALESCE(qty,0) <= 0").fetchone()[0] or 0
+    return f"🏬 Store: {n} item(s) at zero / negative stock." if n else None
+
+
+def _production_block(con, cfg, d):
     line = _production_line(con, d, cfg)
-    keyed = con.execute("SELECT MAX(prod_date) FROM loom_production").fetchone()[0]
     if not con.execute("SELECT 1 FROM loom_production WHERE prod_date = ? LIMIT 1", (d.isoformat(),)).fetchone():
+        keyed = con.execute("SELECT MAX(prod_date) FROM loom_production").fetchone()[0]
         line += f"\n(ERP not keyed for {dmy(d)}; last keyed day {keyed})"
     out_m = con.execute("""SELECT SUM(CASE direction WHEN 'out' THEN 1 ELSE -1 END * meters) FROM fabric_dispatches
                            WHERE dispatch_date = ?""", (d.isoformat(),)).fetchone()[0] or 0
     stock = con.execute("SELECT SUM(meters) FROM fabric_stock").fetchone()[0] or 0
-    body = f"{line}\nFabric out {out_m:,.0f} m · fabric in stock {stock:,.0f} m"
-    edits_line = _edits_by_user_line(con, d, cfg)          # item 31: one "edits by user" line when the history layer is on
-    if edits_line:
-        body += f"\n{edits_line}"
-    fold_line = _folding_line(con, cfg)                     # 0.24: one folding line (rolls / OK / need you)
-    if fold_line:
-        body += f"\n{fold_line}"
-    ws_line = _weft_stock_line(con, cfg, d)                 # 0.25.6 item 11: weekly weft live-stock gain/loss
-    if ws_line:
-        body += f"\n{ws_line}"
-    try:                                                    # 0.25.6 item 12: gate register vs ERP count
-        from . import gate_register
-        gr_line = gate_register.count_line(con, cfg)
-        if gr_line:
-            body += f"\n{gr_line}"
-    except Exception:
-        pass
-    try:                                                    # 0.25.6 item 13: yarn-issue limits count
-        from .textile import yarn_limits
-        yl_line = yarn_limits.count_line(con, cfg)
-        if yl_line:
-            body += f"\n{yl_line}"
-    except Exception:
-        pass
+    return f"{line}\nFabric out {out_m:,.0f} m · fabric in stock {stock:,.0f} m"
+
+
+def morning_lines(cfg, con, d):
+    """0.25.6 item 8: the morning summary as an ORDERED list of {text, tab}, most urgent first, with the empty
+    sections dropped. The push joins the texts; the dashboard 'Today' card shows the same list, each line linking to
+    its tab. Every source is guarded so one broken query never loses the whole summary."""
+    from .textile import yarn_limits
+    from . import gate_register, loading
+    items = [
+        (_safe(lambda: _approvals_line(con)), "approvals"),
+        (_safe(lambda: _folding_line(con, cfg)), "weaving"),
+        (_safe(lambda: _audit_line(con, cfg, d)), "overview"),
+        (_safe(lambda: yarn_limits.count_line(con, cfg)), "weaving"),
+        (_safe(lambda: _weft_stock_line(con, cfg, d)), "weaving"),
+        (_safe(lambda: gate_register.count_line(con, cfg)), "gate"),
+        (_safe(lambda: loading.count_line(con, cfg)), "loading"),
+        (_safe(lambda: _overnight_stops_line(con, cfg, d)), "weaving"),
+        (_safe(lambda: _production_block(con, cfg, d)), "weaving"),
+        (_safe(lambda: _store_stock_line(con, cfg)), "store"),
+        (_safe(lambda: _edits_by_user_line(con, d, cfg)), "edits"),
+    ]
+    return [{"text": t, "tab": tab} for t, tab in items if t]
+
+
+def morning_summary(cfg, con, d=None):
+    """Push ONE consolidated morning summary for date d (default yesterday), ordered by urgency; empty sections drop
+    out (item 8). The night-sensor push stays separate."""
+    d = d or (date.today() - timedelta(days=1))
+    lines = morning_lines(cfg, con, d)
+    body = "\n".join(l["text"] for l in lines) or "Nothing to report."
     outbox.queue(con, f"morning-{d.isoformat()}", f"Morning summary {dmy(d)}", body, tags="sunrise")
     outbox.flush(con, cfg)
     outbox.prune(con)                                      # keep the outbox from growing forever (daily)

@@ -589,6 +589,7 @@
       <button class="btn ghost" id="ov-att-btn" style="padding:2px 12px;display:none">Show</button>
     </div>
     <div class="strip" id="ov-attention" hidden></div>
+    <div class="card" id="today-card" style="display:none;margin:4px 0 14px"></div>
     <div class="asof" id="ov-sync" style="justify-content:flex-start;gap:10px"></div>
     <div class="since" id="ov-since" hidden></div>
     <div class="sec">Money</div>
@@ -4118,6 +4119,21 @@ function spotOpen(r){
   });
   document.addEventListener("click", function(e){ if(!e.target.closest("#spot-wrap")) spotHide(); });
 })();
+/* ---------- 0.25.6 item 8: the "Today" summary card ---------- */
+function loadToday(){
+  if(STATIC_DATA) return;
+  fetch("api/today").then(function(r){return r.ok?r.json():null;}).then(function(j){
+    var box=$("#today-card"); if(!box) return;
+    var lines=(j&&j.lines)||[];
+    if(!lines.length){ box.style.display="none"; return; }
+    box.style.display="";
+    box.innerHTML='<div class="hd"><h3>📋 Today</h3><span class="muted">'+(j.date?dshort(j.date):"")+'</span></div>'+
+      '<div>'+lines.map(function(l){
+        return '<div class="today-line" data-gotab="'+esc(l.tab||"")+'" style="padding:7px 4px;border-top:1px solid var(--line,#eee);cursor:pointer;white-space:pre-line">'+esc(l.text)+'</div>';
+      }).join("")+'</div>';
+    box.querySelectorAll(".today-line").forEach(function(el){ el.onclick=function(){ if(el.dataset.gotab) setTab(el.dataset.gotab); }; });
+  }).catch(function(){});
+}
 /* ---------- 0.25.6 item 14: Loading voucher (packing slip) ---------- */
 var LV = {role:"full", me:"", weighed:[], qbyp:{}, editId:null, carry:null, rows:12};
 function lvCell(i, w){
@@ -5017,7 +5033,7 @@ function apprAction(path, r, extra){
       setTab('approvals');                                    // a sender has no urgent-approve view; stays on its board
     } else {
       if (apprTab) apprTab.style.display = '';                 // the owner sees Approvals among the tabs
-      licenceInfo(); load();
+      licenceInfo(); load(); loadToday();
       if (!STATIC_DATA){ startAutoRefresh(); apprRefreshBadge(); }
       var want = apprDeepLink();                               // /urgent (home-screen link) or #urgent / #approvals
       if (want){ APPR._want = (want === 'urgent') ? 'urgent' : ''; setTab('approvals'); }
