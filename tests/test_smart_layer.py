@@ -1781,9 +1781,15 @@ def test_v0256_spotlight_search():
     assert {"party", "contract", "gatepass"} <= kinds("haroon")      # text matches party / contract / doc party
     gc = search.query(con, cfg, "haroon 18/12")                      # combined: party AND date
     assert gc["total"] >= 3 and all(r["date"] == "2026-12-18" for grp in gc["groups"] for r in grp["rows"] if r["date"])
-    # role filtering: a 'loading' login sees only loading; 'floor' sees nothing
-    assert kinds("haroon", role="loading") == {"loading"}
+    # role filtering: 'loading' sees loading + parties; accountant sees docs + parties; 'floor' sees nothing
+    assert kinds("haroon", role="loading") == {"loading", "party"}
+    assert {"gatepass", "dispatch", "party"} <= kinds("haroon", role="accountant") and "contract" not in kinds("haroon", role="accountant")
     assert search.query(con, cfg, "haroon", role="floor")["groups"] == []
+    # a printed number matches exactly and ranks first; an invalid "date" like 52/1 falls back to text
+    assert search.query(con, cfg, "626")["groups"][0]["kind"] == "gatepass"
+    con.execute("INSERT INTO yarn_stock (section, count, brand) VALUES ('weft','52/1 CTN','X')")
+    con.commit(); search.reindex(con, cfg)
+    assert "count" in {g["kind"] for g in search.query(con, cfg, "52/1")["groups"]}   # not swallowed as a date
 
 
 def test_v0256_folding_mark_duplicate():

@@ -595,7 +595,7 @@ def count_line(con, cfg):
     c = st.get("counts") or {}
     n = (c.get("register_only", 0) or 0) + (c.get("erp_only", 0) or 0) + (c.get("mismatches", 0) or 0)
     if st.get("banner"):
-        return f"🚪 Gate register: {st['banner']}"
+        return "🚪 " + str(st["banner"]).split(" — ")[0]    # the banner already reads "Gate register not updated since …"
     if not n:
         return None
     return (f"🚪 Gate register vs ERP: {c.get('register_only', 0)} not in ERP, {c.get('erp_only', 0)} not in register, "

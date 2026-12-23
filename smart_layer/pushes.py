@@ -173,41 +173,11 @@ def long_stops(cfg, con, now=None):
     except Exception:
         return 0
     now = now or datetime.now()
-    look = int(m.get("long_stop_lookback_days", 2) or 2)
-    fresh_s = float(m.get("long_stop_fresh_minutes", 40) or 40) * 60.0
-    merge_s = float(m.get("long_stop_merge_minutes", 2) or 2) * 60.0
     summary_over = int(m.get("long_stop_summary_over", 3) or 3)
     cap = int(m.get("long_stop_daily_cap", 10) or 10)
-    since = (now - timedelta(days=look)).date().isoformat()
-    byloom, latest = {}, None
-    for loom, st, rt in con.execute("""SELECT loom_code, stop_time, restart_time FROM loom_stops
-            WHERE stop_time IS NOT NULL AND COALESCE(stop_date, '') >= ? ORDER BY loom_code, stop_time""", (since,)):
-        sdt = _stop_dt(st)
-        if sdt is None:
-            continue
-        rdt = _stop_dt(rt)
-        latest = max(x for x in (latest, sdt, rdt) if x is not None)
-        byloom.setdefault(str(loom), []).append((sdt, rdt))
-    if latest is None:
+    cands = _stop_candidates(con, cfg, now, mins)
+    if cands is None:
         return 0
-    data_fresh = (now - latest).total_seconds() <= fresh_s          # trust an OPEN stop only on a fresh scoreboard copy
-    cands = []                                                      # (loom, start_dt, dur_min, open)
-    for loom, lst in byloom.items():
-        eps = []                                                    # merge rows within merge_s into one episode
-        for sdt, rdt in lst:
-            if eps and (sdt - eps[-1]["last"]).total_seconds() <= merge_s:
-                eps[-1]["last"], eps[-1]["end"] = sdt, rdt          # extend; the last row's restart is the episode end
-            else:
-                eps.append({"start": sdt, "last": sdt, "end": rdt})
-        for i, ep in enumerate(eps):
-            if ep["end"] is None:                                   # open: counts only as the latest episode on fresh data
-                if i != len(eps) - 1 or not data_fresh:
-                    continue
-                dur, is_open = (now - ep["start"]).total_seconds() / 60.0, True
-            else:
-                dur, is_open = (ep["end"] - ep["start"]).total_seconds() / 60.0, False
-            if dur >= mins:
-                cands.append((loom, ep["start"], dur, is_open))
     first_run = store.get_state(con, "long_stops_seeded", None) is None
     done = set(store.get_state(con, "long_stops_pushed", []) or [])
     key = lambda c: f"{c[0]}|{c[1].isoformat()[:19]}"              # noqa: E731
@@ -291,6 +261,47 @@ def yarn_limit_alerts(cfg, con):
     store.set_state(con, "yarn_limits_pushed", sorted(done | {f"{c['contract']}|{c['side']}" for c in cross})[-5000:])
     outbox.flush(con, cfg)
     return sent
+
+
+def _stop_candidates(con, cfg, now, mins):
+    """The long-stop episodes (loom, start_dt, dur_min, open) by the item-6 rules: merge rows within merge_minutes;
+    an OPEN stop counts only as the loom's LATEST episode and only on a fresh scoreboard copy (a NULL restart is 0 s).
+    Shared by long_stops (the push) and the morning overnight-stops count so the two never disagree. None = no data."""
+    m = cfg["monitor"]
+    look = int(m.get("long_stop_lookback_days", 2) or 2)
+    fresh_s = float(m.get("long_stop_fresh_minutes", 40) or 40) * 60.0
+    merge_s = float(m.get("long_stop_merge_minutes", 2) or 2) * 60.0
+    since = (now - timedelta(days=look)).date().isoformat()
+    byloom, latest = {}, None
+    for loom, st, rt in con.execute("""SELECT loom_code, stop_time, restart_time FROM loom_stops
+            WHERE stop_time IS NOT NULL AND COALESCE(stop_date, '') >= ? ORDER BY loom_code, stop_time""", (since,)):
+        sdt = _stop_dt(st)
+        if sdt is None:
+            continue
+        rdt = _stop_dt(rt)
+        latest = max(x for x in (latest, sdt, rdt) if x is not None)
+        byloom.setdefault(str(loom), []).append((sdt, rdt))
+    if latest is None:
+        return None
+    data_fresh = (now - latest).total_seconds() <= fresh_s          # trust an OPEN stop only on a fresh scoreboard copy
+    cands = []                                                      # (loom, start_dt, dur_min, open)
+    for loom, lst in byloom.items():
+        eps = []                                                    # merge rows within merge_s into one episode
+        for sdt, rdt in lst:
+            if eps and (sdt - eps[-1]["last"]).total_seconds() <= merge_s:
+                eps[-1]["last"], eps[-1]["end"] = sdt, rdt
+            else:
+                eps.append({"start": sdt, "last": sdt, "end": rdt})
+        for i, ep in enumerate(eps):
+            if ep["end"] is None:
+                if i != len(eps) - 1 or not data_fresh:
+                    continue
+                dur, is_open = (now - ep["start"]).total_seconds() / 60.0, True
+            else:
+                dur, is_open = (ep["end"] - ep["start"]).total_seconds() / 60.0, False
+            if dur >= mins:
+                cands.append((loom, ep["start"], dur, is_open))
+    return cands
 
 
 def _production_line(con, d, cfg=None):
@@ -439,13 +450,13 @@ def _audit_line(con, cfg, d):
 
 def _overnight_stops_line(con, cfg, d):
     mins = float(cfg["monitor"].get("long_stop_minutes", 120) or 120)
-    looms = set()
-    for loom, st, rt in con.execute("SELECT loom_code, stop_time, restart_time FROM loom_stops WHERE stop_date=? "
-                                    "AND stop_time IS NOT NULL AND restart_time IS NOT NULL", (d.isoformat(),)):
-        s, r = _stop_dt(st), _stop_dt(rt)
-        if s and r and (r - s).total_seconds() >= mins * 60:
-            looms.add(str(loom))
-    return f"⏸️ {len(looms)} loom(s) stopped over {int(mins // 60)}h overnight." if looms else None
+    if mins <= 0:
+        return None
+    cands = _stop_candidates(con, cfg, datetime.now(), mins)        # the SAME episode logic as the long-stop push
+    if not cands:
+        return None
+    looms = {str(c[0]) for c in cands}
+    return f"⏸️ {len(looms)} loom(s) stopped over {int(mins // 60)}h." if looms else None
 
 
 def _store_stock_line(con, cfg):
@@ -457,7 +468,7 @@ def _production_block(con, cfg, d):
     line = _production_line(con, d, cfg)
     if not con.execute("SELECT 1 FROM loom_production WHERE prod_date = ? LIMIT 1", (d.isoformat(),)).fetchone():
         keyed = con.execute("SELECT MAX(prod_date) FROM loom_production").fetchone()[0]
-        line += f"\n(ERP not keyed for {dmy(d)}; last keyed day {keyed})"
+        line += f"\n(ERP not keyed for {dmy(d)}; last keyed day {dmy(keyed) if keyed else '—'})"
     out_m = con.execute("""SELECT SUM(CASE direction WHEN 'out' THEN 1 ELSE -1 END * meters) FROM fabric_dispatches
                            WHERE dispatch_date = ?""", (d.isoformat(),)).fetchone()[0] or 0
     stock = con.execute("SELECT SUM(meters) FROM fabric_stock").fetchone()[0] or 0
@@ -499,17 +510,19 @@ def morning_summary(cfg, con, d=None):
 
 
 def _folding_line(con, cfg):
-    """0.24: the morning Folding line — rolls read, how many matched the ERP, how many need the owner. Nothing when
-    the module is off or no rolls have been read."""
+    """0.25.6 item 8: the morning Folding line from the item-17 VERDICT (production_status), not the old form-based
+    count: '📒 Folding: N rolls ✓, M need you · K awaiting a form'. Plus a read-health note. None when off / nothing."""
     try:
         from . import folding
         if not folding.enabled(cfg):
             return None
-        c = folding.engine.summary(con, cfg).get("counts", {})
+        c = folding.verify.production_status(con, cfg).get("counts", {})
         total = sum(c.values())
+        need = c.get("off", 0) + c.get("missing", 0)         # the owner-actionable rolls (bad ERP-vs-scoreboard / side)
+        ok = total - need
         h = folding.run.photo_health(con)
         health = ""
-        if h["deferred"] or h["failed"]:                 # surface read trouble so a dead model can't fail silently
+        if h["deferred"] or h["failed"]:                     # surface read trouble so a dead model can't fail silently
             bits = []
             if h["deferred"]:
                 bits.append(f"{h['deferred']} waiting to retry")
@@ -518,18 +531,18 @@ def _folding_line(con, cfg):
             health = " · ⚠️ " + ", ".join(bits)
             if h["last_error"]:
                 health += f" (last: {h['last_error'][:70]})"
-        chase = ""                                       # 0.25.6: ERP rolls still waiting for a folding form (>24h)
+        chase = ""                                           # ERP rolls still waiting for a folding form (>24h)
         try:
             n = len(folding.verify.missing_form_chase(con, cfg))
             if n:
-                chase = f" · ⏳ {n} roll(s) awaiting a form"
+                chase = f" · ⏳ {n} awaiting a form"
         except Exception:
             pass
         if not total and not health and not chase:
             return None
-        if not total:                                    # no rolls read yet — still raise a read alarm or the chase
+        if not total:
             return f"📒 Folding: no rolls read{health}{chase}"
-        return f"📒 Folding: {total} roll(s) · {c.get('accepted', 0)} OK · {c.get('problem', 0)} need you{health}{chase}"
+        return f"📒 Folding: {ok} rolls ✓, {need} need you{chase}{health}"
     except Exception:
         return None
 

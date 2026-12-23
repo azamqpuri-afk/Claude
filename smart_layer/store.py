@@ -264,7 +264,10 @@ def create(con):
     # 0.25.6 item 7: Spotlight search index (documents + entities), rebuilt at sync. Read-only; the link opens the
     # record's own screen. text is the lowercased haystack (no, party, quality, item, ...) for contains/prefix match.
     con.execute("CREATE TABLE IF NOT EXISTS search_index "
-                "(kind TEXT, skey TEXT, doc_date TEXT, party TEXT, title TEXT, fig TEXT, tab TEXT, arg TEXT, text TEXT)")
+                "(kind TEXT, skey TEXT, doc_date TEXT, party TEXT, title TEXT, fig TEXT, tab TEXT, arg TEXT, "
+                " text TEXT, pno TEXT)")   # pno = the exact printed numbers (space-joined) for exact-match ranking
+    if "pno" not in [r[1] for r in con.execute("PRAGMA table_info(search_index)")]:
+        con.execute("ALTER TABLE search_index ADD COLUMN pno TEXT")
     con.execute("CREATE INDEX IF NOT EXISTS ix_search_text ON search_index (text)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_search_date ON search_index (doc_date)")
     con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_history "
