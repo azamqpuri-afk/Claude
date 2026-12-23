@@ -2317,10 +2317,10 @@ def test_v0256_attendance_pack(monkeypatch):
 
 
 def test_v0256_folding_app_upload():
-    # item 22: a folding form uploaded in-app carries authoritative metadata (loom, cut date/time, side) that OVERRIDES
-    # the Gemini OCR; the photo is named with the side; dedupe by hash; the date window is enforced.
+    # item 22: the uploader TYPES the loom; Gemini reads everything else (date/side/pieces) as for a WhatsApp photo.
+    # The typed loom overrides ONLY the OCR loom. Multi-upload, dedupe by hash, and the reading path = the WhatsApp path.
     from pathlib import Path
-    from datetime import date as _date, timedelta
+    from datetime import date as _date
     from smart_layer.folding import appintake, run as frun
     con = store.open_store(":memory:")
     cfg = config.Config(copy.deepcopy(config.DEFAULTS), Path("."))
@@ -2335,28 +2335,24 @@ def test_v0256_folding_app_upload():
         def upload(self, p, name, data, mime="image/jpeg"): self.n += 1; self.uploaded.append(name); return "G%d" % self.n
     fd = FakeDrive()
 
-    today = _date.today().isoformat()
-    up = appintake.app_upload(con, cfg, b"formbytes", {"loom": "5", "cut_date": today, "cut_time": "9:15 AM", "side": "PS"}, drive=fd)
-    assert up["ok"] and up["side"] == "P.S" and up["filename"].endswith(" - PS.jpg")   # item-9 naming + side
-    assert any(" - PS.jpg" in nm for nm in fd.uploaded)
-    # dedupe: the same bytes again (e.g. it also came via WhatsApp) is not uploaded twice
-    assert appintake.app_upload(con, cfg, b"formbytes", {"loom": "5", "cut_date": today, "side": "PS"}, drive=fd)["deduped"]
-    # a future cut date is refused; a very old one needs confirmation then is marked for review
-    assert not appintake.app_upload(con, cfg, b"x", {"loom": "5", "cut_date": "2099-01-01", "side": "TK"}, drive=fd)["ok"]
-    old = (_date.today() - timedelta(days=30)).isoformat()
-    r_old = appintake.app_upload(con, cfg, b"oldbytes", {"loom": "5", "cut_date": old, "side": "TK"}, drive=fd)
-    assert not r_old["ok"] and r_old["needs_confirm"]
-    r_old2 = appintake.app_upload(con, cfg, b"oldbytes", {"loom": "5", "cut_date": old, "side": "TK", "confirm_old": True}, drive=fd)
-    assert r_old2["ok"]
+    assert not appintake.app_upload(con, cfg, b"a", "", drive=fd)["ok"]       # loom is required
+    up = appintake.app_upload(con, cfg, b"formbytes", "12", drive=fd)
+    assert up["ok"] and up["loom"] == 12 and up["filename"].startswith("L12 - ")
+    up2 = appintake.app_upload(con, cfg, b"formbytes2", "12", drive=fd)       # a second photo (multi-upload loops)
+    assert up2["ok"] and len(fd.uploaded) == 2
+    assert appintake.app_upload(con, cfg, b"formbytes", "12", drive=fd)["deduped"]   # same bytes (also via WhatsApp) -> once
+    assert appintake.uploaded_today(con) == 2
 
-    # the reader OVERRIDES its OCR with the upload metadata: wrong loom/date/side in the OCR are replaced, source='app'
+    # the reader overrides ONLY the loom; date/side/pieces come from Gemini exactly as for a WhatsApp photo
     h = up["hash"]
-    canned = {"model": "fake", "forms": [{"loom_no": "99", "cut_date": "01-01-2020", "side": "R.S",
+    today = _date.today()
+    ocr_date = f"{today.day:02d}-{today.month:02d}-{today.year}"
+    canned = {"model": "fake", "forms": [{"loom_no": "21", "cut_date": ocr_date, "side": "R.S",
                                           "pieces": [{"length": "50"}], "quality": "Q"}]}
     frun._store_forms(con, h, canned, 16, cfg)
-    row = con.execute("SELECT loom, cut_date, cut_time, side, source, forms_total_m FROM folding_readings WHERE photo_hash=?", (h,)).fetchone()
-    assert row[0] == 5 and row[1] == today and row[3] == "P.S" and row[4] == "app"   # metadata won, not OCR 99/2020/R.S
-    assert row[5] == 50.0                                                              # pieces/total still from Gemini
+    row = con.execute("SELECT loom, cut_date, side, source, forms_total_m FROM folding_readings WHERE photo_hash=?", (h,)).fetchone()
+    assert row[0] == 12 and row[3] == "app"            # typed loom 12 beat the OCR's 21
+    assert row[2] == "R.S" and row[1] == today.isoformat() and row[4] == 50.0   # side/date/pieces still from Gemini
 
 
 def test_v0256_gate_app_slip_read(monkeypatch):

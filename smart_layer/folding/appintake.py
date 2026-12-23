@@ -11,37 +11,11 @@ arrives both ways is deduped by its byte hash. Read-only on the ERP.
 """
 
 import hashlib
-from datetime import date, datetime, timedelta
-
-from .. import gate_app
-from . import parse
+from datetime import date, datetime
 
 
 def _today():
     return date.today()
-
-
-def looms(con):
-    """The loom list for the dropdown: loom_code + name, numeric order."""
-    rows = con.execute("SELECT loom_code, loom_name FROM looms ORDER BY CAST(loom_code AS INTEGER), loom_code").fetchall()
-    return [{"code": c, "name": n or c} for c, n in rows]
-
-
-def last_cut_for(con, loom):
-    """The previous cut date/time recorded for a loom (for the optional 'Last cut' pre-fill), newest first."""
-    row = con.execute("SELECT cut_date, cut_time FROM folding_readings WHERE loom = ? AND cut_date IS NOT NULL "
-                      "ORDER BY cut_date DESC, id DESC LIMIT 1", (parse_loom(loom),)).fetchone()
-    return {"cut_date": row[0], "cut_time": row[1]} if row else {}
-
-
-def parse_loom(v):
-    import re
-    ds = re.findall(r"\d+", str(v or ""))
-    return int(ds[-1]) if ds else None
-
-
-def _side_tag(side):
-    return "".join(ch for ch in str(side or "").upper() if ch.isalnum()) or "NA"
 
 
 def _dmy(iso):
@@ -52,51 +26,38 @@ def _dmy(iso):
         return str(iso or "")[:10]
 
 
-def check_date(cfg, cut_date):
-    """Validate a chosen cut date against the item-9 window (arrival = today). Returns (iso, date_bad, error)."""
-    g = cfg["folding"]
-    before = int(g.get("date_before_days", 10) or 10)
-    today = _today()
-    try:
-        d = date.fromisoformat(str(cut_date)[:10]) if cut_date else today
-    except ValueError:
-        return None, 0, "bad date"
-    if d > today:
-        return None, 0, "the cut date can't be in the future"
-    return d.isoformat(), (1 if d < today - timedelta(days=before) else 0), None
+def _loom(v):
+    import re
+    ds = re.findall(r"\d+", str(v or ""))
+    return int(ds[-1]) if ds else None
 
 
-def app_upload(con, cfg, data, meta, mime="image/jpeg", ext="jpg", drive=None):
-    """Upload one folding-form photo (one side) with its metadata. `meta`: loom, cut_date, cut_time, side,
-    last_cut_date, last_cut_time, confirm_old. Returns {ok, hash, filename, deduped, date_bad} or {ok: False, error}."""
+def app_upload(con, cfg, data, loom, mime="image/jpeg", ext="jpg", drive=None):
+    """Upload one folding-form photo from the app. The uploader TYPES the loom number; Gemini reads everything else
+    (date with the item-9 rule, side, pieces) exactly as for a WhatsApp photo. The typed loom is stored as metadata
+    (app_loom, via='app') and overrides ONLY the OCR loom. Saved privately to the same 'Folding Forms' Drive folder,
+    today's arrival-date subfolder, deduped by byte hash. Returns {ok, hash, filename, drive_link, deduped} or error."""
     from . import engine
     if not engine.enabled(cfg):
         return {"ok": False, "error": "folding is off"}
-    loom = parse_loom(meta.get("loom"))
-    if not loom:
-        return {"ok": False, "error": "pick a loom"}
-    side = parse.norm_side(meta.get("side"))
-    if not side:
-        return {"ok": False, "error": "pick a side"}
-    cut_iso, date_bad, err = check_date(cfg, meta.get("cut_date"))
-    if err:
-        return {"ok": False, "error": err}
-    if date_bad and not meta.get("confirm_old"):
-        return {"ok": False, "error": "that cut date is more than the review window old — confirm to upload it",
-                "needs_confirm": True}
+    lm = _loom(loom)
+    if not lm:
+        return {"ok": False, "error": "type the loom number"}
+    if not data:
+        return {"ok": False, "error": "empty photo"}
     h = hashlib.sha256(data).hexdigest()
     if con.execute("SELECT 1 FROM folding_photos WHERE hash = ?", (h,)).fetchone():
-        return {"ok": True, "deduped": True, "hash": h}      # the same photo already arrived (WhatsApp or a re-tap)
+        return {"ok": True, "deduped": True, "hash": h}      # already arrived (WhatsApp or a re-tap)
     folder_id = str(cfg["folding"].get("drive_folder") or "").strip()
     if not folder_id:
         return {"ok": False, "error": "[folding].drive_folder is not set"}
     if drive is None:
+        from .. import gate_app
         drive, reason = gate_app._drive(cfg)
         if reason:
             return {"ok": False, "error": reason}
-    cut_time = str(meta.get("cut_time") or "").strip()
-    base = parse.photo_filename(loom, cut_iso, cut_time, ext)   # "L05 - 14-12-2026 - 0915.jpg"
-    name = base.rsplit(".", 1)[0] + f" - {_side_tag(side)}." + (ext or "jpg").lstrip(".")
+    # a tidy name with the typed loom; the item-9 reader renames it to 'L05 - date - time.jpg' once Gemini reads the date.
+    name = ("L%02d - " % lm) + datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + h[:6] + "." + (ext or "jpg").lstrip(".")
     try:
         from ..approvals.drive import ensure_child_folder
         sub = ensure_child_folder(drive, folder_id, _dmy(_today().isoformat()))   # arrival-date subfolder (today)
@@ -106,21 +67,21 @@ def app_upload(con, cfg, data, meta, mime="image/jpeg", ext="jpg", drive=None):
     now = datetime.utcnow().isoformat(timespec="seconds") + "Z"
     with con:
         con.execute("INSERT OR IGNORE INTO folding_photos (hash, drive_id, filename, captured_at, fetched_at, status, "
-                    "via, app_loom, cut_date, cut_time, side, last_cut_date, last_cut_time) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (h, fid, name, now, now, "new", "app", loom, cut_iso, cut_time or None, side,
-                     (str(meta.get("last_cut_date") or "")[:10] or None), (str(meta.get("last_cut_time") or "") or None)))
-    link = f"https://drive.google.com/file/d/{fid}/view"
-    return {"ok": True, "hash": h, "filename": name, "drive_link": link, "date_bad": date_bad, "side": side}
+                    "via, app_loom) VALUES (?,?,?,?,?,?,?,?)", (h, fid, name, now, now, "new", "app", lm))
+    return {"ok": True, "hash": h, "filename": name, "loom": lm, "drive_link": f"https://drive.google.com/file/d/{fid}/view"}
 
 
-def app_meta(con, photo_hash):
-    """The app metadata for a photo (for run._store_forms to override the OCR), or None when it was not an app upload."""
-    row = con.execute("SELECT via, app_loom, cut_date, cut_time, side, last_cut_date FROM folding_photos WHERE hash = ?",
-                      (photo_hash,)).fetchone()
-    if not row or row[0] != "app":
-        return None
-    return {"loom": row[1], "cut_date": row[2], "cut_time": row[3], "side": row[4], "last_cut_date": row[5]}
+def app_loom(con, photo_hash):
+    """The typed loom for an app photo (overrides only the OCR loom), or None when not an app upload / no loom."""
+    row = con.execute("SELECT via, app_loom FROM folding_photos WHERE hash = ?", (photo_hash,)).fetchone()
+    return row[1] if (row and row[0] == "app" and row[1]) else None
+
+
+def uploaded_today(con):
+    """How many app photos were uploaded today (for the 'N uploaded today' line)."""
+    like = datetime.utcnow().strftime("%Y-%m-%d") + "%"
+    row = con.execute("SELECT COUNT(*) FROM folding_photos WHERE via = 'app' AND captured_at LIKE ?", (like,)).fetchone()
+    return row[0] if row else 0
 
 
 def missing_forms(con, cfg):
