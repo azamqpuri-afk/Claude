@@ -263,6 +263,45 @@ def yarn_limit_alerts(cfg, con):
     return sent
 
 
+def beam_sizer_alerts(cfg, con):
+    """item 21: push once when a sizer's empty-beam batch first goes 'set back short' or 'overdue'. One push per
+    (sizer, doc, date, kind); remembered in state so it never repeats. First run seeds the existing shortfalls
+    silently (they still show on the Beams card) so there is no backlog blast. Quiet-hours aware."""
+    if _quiet(cfg):
+        return 0
+    try:
+        from .textile import beams
+        if not beams.settings(cfg).get("empty_batch_alerts", True):
+            return 0
+        if not con.execute("SELECT 1 FROM beam_movements LIMIT 1").fetchone():
+            return 0
+        held = beams.empty_beam_holdings(con, cfg)
+    except Exception:
+        return 0
+    flags = [(s, a) for s, h in held.items() for a in h["alerts"]]
+    key = lambda s, a: f"{s}|{a['batch']['doc']}|{a['batch']['date']}|{a['kind']}"   # noqa: E731
+    allkeys = {key(s, a) for s, a in flags}
+    done = set(store.get_state(con, "beam_sizer_pushed", []) or [])
+    first_run = store.get_state(con, "beam_sizer_seeded", None) is None
+    if first_run:                                           # seed existing shortfalls silently (shown on the card)
+        store.set_state(con, "beam_sizer_pushed", sorted(done | allkeys)[-5000:])
+        store.set_state(con, "beam_sizer_seeded", True)
+        return 0
+    new = [(s, a) for s, a in flags if key(s, a) not in done]
+    sent = 0
+    for s, a in new:
+        b = a["batch"]
+        outbox.queue(con, f"beamsizer-{key(s, a)}",
+                     f"🪵 Empty beams {'short' if a['kind'] == 'short' else 'overdue'} — {s}",
+                     beams._batch_line(s, b) + ". Counts only (beam numbers swap); check with the sizer.",
+                     priority="high", tags="warning")
+        sent += 1
+    store.set_state(con, "beam_sizer_pushed", sorted(done | allkeys)[-5000:])
+    if sent:
+        outbox.flush(con, cfg)
+    return sent
+
+
 def _stop_candidates(con, cfg, now, mins):
     """The long-stop episodes (loom, start_dt, dur_min, open) by the item-6 rules: merge rows within merge_minutes;
     an OPEN stop counts only as the loom's LATEST episode and only on a fresh scoreboard copy (a NULL restart is 0 s).
@@ -471,6 +510,16 @@ def _store_stock_line(con, cfg):
     return f"🏬 Store: {n} item(s) at zero / negative stock." if n else None
 
 
+def _beam_sizer_line(con, cfg, d):
+    """item 21: a line only when a sizer is holding beams short/overdue."""
+    from .textile import beams
+    if not con.execute("SELECT 1 FROM beam_movements LIMIT 1").fetchone():
+        return None
+    if not beams.settings(cfg).get("empty_batch_alerts", True):
+        return None
+    return beams.empty_beam_morning_line(con, cfg, d) or None
+
+
 def _production_block(con, cfg, d):
     line = _production_line(con, d, cfg)
     if not con.execute("SELECT 1 FROM loom_production WHERE prod_date = ? LIMIT 1", (d.isoformat(),)).fetchone():
@@ -494,6 +543,7 @@ def morning_lines(cfg, con, d):
         (_safe(lambda: _audit_line(con, cfg, d)), "overview"),
         (_safe(lambda: yarn_limits.count_line(con, cfg)), "weaving"),
         (_safe(lambda: _weft_stock_line(con, cfg, d)), "weaving"),
+        (_safe(lambda: _beam_sizer_line(con, cfg, d)), "beams"),
         (_safe(lambda: gate_register.count_line(con, cfg)), "gate"),
         (_safe(lambda: loading.count_line(con, cfg)), "loading"),
         (_safe(lambda: _overnight_stops_line(con, cfg, d)), "weaving"),

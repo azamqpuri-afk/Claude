@@ -612,7 +612,7 @@ def cmd_notify_changes(cfg, args):
     try:
         pushes.heartbeat(cfg, con)                        # item B3: data-gap push + external dead-man's-switch ping
         n = (pushes.notify_changes(cfg, con) + pushes.edit_pushes(cfg, con) + pushes.long_stops(cfg, con)
-             + pushes.yarn_limit_alerts(cfg, con))
+             + pushes.yarn_limit_alerts(cfg, con) + pushes.beam_sizer_alerts(cfg, con))
         print(f"{n} push(es)")
     finally:
         con.close()

@@ -1925,6 +1925,56 @@ def test_v0256_gate_app_entries():
     assert gate_app._resolve_photos_root(empty, cfg) == "NEW" and empty.created == [("root", "Gate Pass Photos")]
 
 
+def test_v0256_sizer_empty_beam_batches():
+    # item 21: the count-based FIFO empty-beam batch ledger. Beam numbers swap, so receipts (sized sets + empty
+    # returns) consume the OLDEST open batch first. Covers: a set back short, an overdue batch, same-day ordering,
+    # and the negative clamp (a sizer returning older beams shows 0 held, not a negative).
+    from pathlib import Path
+    from datetime import date as _date
+    from smart_layer.textile import beams
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS, "beams": {"holdings_since": "2025-01-01", "batch_short_days": 7,
+                                                      "batch_overdue_days": 10}}, Path("."))
+
+    def mv(d, doc, mt, party, n, set_no=""):
+        for i in range(n):
+            con.execute("INSERT INTO beam_movements (move_date, doc_no, beam_no, move_type, party_name, set_no) "
+                        "VALUES (?,?,?,?,?,?)", (d, doc, f"{doc}-{i}", mt, party, set_no))
+    # MANZOOR: 4 sent 03/07/2025 (doc 136); set 250142 brought 2 back long ago -> 2 still out, SHORT.
+    mv("2025-07-03", "136", "empty_to_sizer", "MANZOOR", 4)
+    mv("2025-07-05", "136", "sized_received", "MANZOOR", 2, "250142")
+    # RAFI: 8 sent 21/12/2026 (doc 210); set 260210 brought 4 back 22/12 -> 4 out but only 1 day ago: IN PROGRESS.
+    mv("2026-12-21", "210", "empty_to_sizer", "RAFI", 8)
+    mv("2026-12-22", "210", "sized_received", "RAFI", 4, "260210")
+    # OVERDUE: 3 sent 01/12/2026 (doc 220), nothing back after >10 days -> OVERDUE.
+    mv("2026-12-01", "220", "empty_to_sizer", "OVERDUECO", 3)
+    # SAMEDAY: 2 sent and 2 back the SAME day -> fully squared, nothing held, no alert.
+    mv("2026-12-10", "230", "empty_to_sizer", "SAMEDAY", 2)
+    mv("2026-12-10", "230", "sized_received", "SAMEDAY", 2, "260300")
+    # HAJI: 1 sent, 3 empties back (older beams) -> held clamps to 0, returned_older note, no alert.
+    mv("2026-12-01", "240", "empty_to_sizer", "HAJI", 1)
+    mv("2026-12-02", "240", "empty_from_sizer", "HAJI", 3)
+    con.commit()
+
+    h = beams.empty_beam_holdings(con, cfg, _date(2026, 12, 23))
+    assert h["MANZOOR"]["held"] == 2 and [a["kind"] for a in h["MANZOOR"]["alerts"]] == ["short"]
+    assert h["RAFI"]["held"] == 4 and not h["RAFI"]["alerts"]                       # came back yesterday: in progress
+    assert h["OVERDUECO"]["held"] == 3 and [a["kind"] for a in h["OVERDUECO"]["alerts"]] == ["overdue"]
+    assert h["SAMEDAY"]["held"] == 0 and not h["SAMEDAY"]["alerts"]                  # same-day send+receipt squares off
+    assert h["HAJI"]["held"] == 0 and h["HAJI"]["returned_older"] and not h["HAJI"]["alerts"]   # negative clamps to 0
+    line = beams.empty_beam_morning_line(con, cfg, _date(2026, 12, 23))
+    assert "MANZOOR 2 (since 03/07/2025)" in line and "OVERDUECO 3" in line and "RAFI" not in line
+    rep = beams.empty_beam_batch_report(con, cfg, _date(2026, 12, 23))
+    assert any("MANZOOR: 4 empties sent 03/07/2025 (doc 136), only 2 came back (set 250142) - 2 still with them" in s
+               for s in rep.summary)
+
+    # no push blast on the first run: the existing shortfalls are seeded silently (still shown on the card above)
+    from smart_layer import pushes
+    assert pushes.beam_sizer_alerts(cfg, con) == 0
+    assert store.get_state(con, "beam_sizer_seeded", None) is True
+    assert pushes.beam_sizer_alerts(cfg, con) == 0                                   # nothing new on the next run
+
+
 def test_v0256_gate_app_slip_read(monkeypatch):
     # 0.25.6 item 20: the Gemini slip-read engine is kept but OFF by default (the owner made in/out photos-only,
     # matched to the ERP by register #). This test switches it on to prove the dormant engine still works: a SLIP

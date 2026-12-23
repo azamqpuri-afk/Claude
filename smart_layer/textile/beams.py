@@ -26,6 +26,14 @@ DEFAULTS = {"warn_days": 15, "urgent_days": 5, "rate_days": 30, "ends_tolerance"
             "sizer_return_days": 30, "own_beam_sizers": [], "beam_aliases": {}, "ignore_beams": [], "empty_age_out_days": 120,
             "shrink_min_pct": 1, "shrink_max_pct": 15,    # real shrinkage is ~1-12% by quality; outside = cut/on-loom beam
             "monitor_rate_days": 14,                      # loom-monitor meters/day window, as a second days-to-finish
+            # item 21: the empty-beam batch ledger with each sizer (count-based FIFO; beam numbers swap, so counts are
+            # the truth). A batch = one empty_to_sizer gate pass (doc); receipts (sized sets + empty returns) consume
+            # the oldest open batch first.
+            "empty_batch_alerts": True,
+            "holdings_since": "2025-01-01",               # count from here (older history has no opening holdings)
+            "opening_held": {},                           # {sizer: n} empties already out on holdings_since, if known
+            "batch_short_days": 7,                         # a set came back short and nothing more within this many days -> alert
+            "batch_overdue_days": 10,                      # a batch not fully back after this many days -> alert
             "warn_days_by_type": {},                      # per loom type, e.g. {VA = 7, AIRJET = 7}; matched in the loom name
             # item AF: beam statuses that count as a sized beam WAITING in stock (received, not yet mounted). A mill
             # whose ERP marks in-stock sized beams with another status adds it here so the "no backup" alert sees them.
@@ -276,3 +284,130 @@ def sizer_ledger(con, cfg, as_of=None):
                   rows,
                   ["Net out is by quantity (sent - back) - the real exposure.",
                    "'Number mismatch' = beams returned under a different number than sent: the count balances, only the identity differs."])
+
+
+# ---- item 21: empty-beam BATCH ledger (count-based FIFO per sizer) ---------------------------------
+# A sizer is sent empty beams in batches (one empty_to_sizer gate pass = one batch, by count). They come back as
+# sized sets (sized_received) or as empty returns (empty_from_sizer). Beam NUMBERS swap, so we never match by number;
+# receipts consume the OLDEST open batch first (FIFO, same-day sends before receipts). A batch left part-unconsumed
+# after a set came back (and nothing more within batch_short_days), or not fully back after batch_overdue_days, is
+# flagged. Net held = what is still out, never below zero (a sizer returning older beams shows 0 held + an info note).
+
+def empty_beam_holdings(con, cfg, as_of=None):
+    """Per sizer: the open empty-beam batches, the net count still held (>=0), the last movement, and any
+    'set back short' / 'overdue' flags. Counts only; beam numbers are carried as info. Read-only on the ERP."""
+    as_of = as_of or date.today()
+    t = settings(cfg)
+    own = t["own_beam_sizers"]
+    since = str(t.get("holdings_since") or "2025-01-01")[:10]
+    opening = {str(k): int(v) for k, v in (t.get("opening_held") or {}).items()}
+    short_days, overdue_days = int(t.get("batch_short_days", 7)), int(t.get("batch_overdue_days", 10))
+    rows = con.execute(
+        "SELECT move_date, COALESCE(doc_no,''), move_type, COALESCE(party_name,''), COALESCE(set_no,''), "
+        "COUNT(*), GROUP_CONCAT(COALESCE(beam_no,'')) FROM beam_movements "
+        "WHERE move_type IN ('empty_to_sizer','empty_from_sizer','sized_received') AND move_date >= ? AND move_date <= ? "
+        "GROUP BY move_date, doc_no, move_type, party_name, set_no ORDER BY move_date, move_type DESC",
+        (since, as_of.isoformat())).fetchall()
+    sends, recvs = defaultdict(list), defaultdict(list)                       # sizer -> events
+    for d, doc, mt, sizer, set_no, n, beams in rows:
+        if not sizer or is_own_sizer(sizer, own):
+            continue
+        if mt == "empty_to_sizer":
+            sends[sizer].append({"date": d[:10], "doc": doc, "sent": n, "out": n, "consumed": 0,
+                                 "sets": [], "empties_back": 0, "last_back": None, "beams": beams})
+        else:
+            recvs[sizer].append({"date": d[:10], "kind": "sized" if mt == "sized_received" else "empty",
+                                 "set_no": set_no, "n": n})
+    out = {}
+    for sizer in sorted(set(sends) | set(recvs) | set(opening), key=str):
+        batches = []
+        if opening.get(sizer):
+            batches.append({"date": since, "doc": "opening", "sent": opening[sizer], "out": opening[sizer],
+                            "consumed": 0, "sets": [], "empties_back": 0, "last_back": None, "beams": ""})
+        batches += sends.get(sizer, [])
+        total_sent = sum(b["sent"] for b in batches)
+        total_back = sum(r["n"] for r in recvs.get(sizer, []))
+        overflow = 0
+        for r in sorted(recvs.get(sizer, []), key=lambda r: r["date"]):       # FIFO: oldest open batch first
+            remaining = r["n"]
+            for b in batches:
+                if remaining <= 0:
+                    break
+                if b["date"] > r["date"]:                                  # a batch sent AFTER this receipt can't supply it
+                    continue
+                take = min(b["out"], remaining)
+                if take <= 0:
+                    continue
+                b["out"] -= take
+                b["consumed"] += take
+                b["last_back"] = r["date"]
+                if r["kind"] == "sized" and r["set_no"]:
+                    b["sets"].append(r["set_no"])
+                else:
+                    b["empties_back"] += take
+                remaining -= take
+            overflow += remaining                                             # returns beyond what we sent from `since`
+        held = sum(b["out"] for b in batches)
+        alerts = []
+        for b in batches:
+            if b["out"] <= 0:
+                continue
+            age = (as_of - date.fromisoformat(b["date"])).days
+            if b["consumed"] > 0 and b["last_back"] and (as_of - date.fromisoformat(b["last_back"])).days >= short_days:
+                alerts.append({"kind": "short", "batch": b})
+            elif b["consumed"] == 0 and age >= overdue_days:
+                alerts.append({"kind": "overdue", "batch": b})
+        last_move = max([b["date"] for b in batches] + [r["date"] for r in recvs.get(sizer, [])] + [since])
+        out[sizer] = {"sizer": sizer, "held": held, "sent": total_sent, "back": total_back,
+                      "open_batches": [b for b in batches if b["out"] > 0], "all_batches": batches,
+                      "overflow": overflow, "returned_older": overflow > 0, "last_move": last_move, "alerts": alerts}
+    return out
+
+
+def _batch_line(sizer, b):
+    """One alert line for a short/overdue batch, in the owner's words."""
+    came = ""
+    if b["sets"]:
+        came = " (set " + ", ".join(b["sets"][:4]) + (" ..." if len(b["sets"]) > 4 else "") + ")"
+    elif b["empties_back"]:
+        came = " (empties)"
+    doc = f" (doc {b['doc']})" if b["doc"] and b["doc"] != "opening" else ""
+    if b["consumed"] > 0:
+        return (f"{sizer}: {b['sent']} empties sent {dmy(b['date'])}{doc}, only {b['consumed']} came back{came} "
+                f"- {b['out']} still with them")
+    return f"{sizer}: {b['sent']} empties sent {dmy(b['date'])}{doc} not back - {b['out']} still with them"
+
+
+def empty_beam_batch_report(con, cfg, as_of=None):
+    """The 'Empty beams with sizers' card: net count held per sizer, each open batch (date, doc, sent/back/out),
+    last movement, and the short/overdue flags. Counts only; numbers can swap, so they are info."""
+    as_of = as_of or date.today()
+    since = str(settings(cfg).get("holdings_since") or "2025-01-01")[:10]
+    held = empty_beam_holdings(con, cfg, as_of)
+    out, flagged = [], []
+    for sizer, h in sorted(held.items(), key=lambda kv: (-kv[1]["held"], kv[0])):
+        if h["held"] <= 0 and not h["returned_older"]:
+            continue
+        batch_txt = "; ".join(f"{dmy(b['date'])} doc {b['doc'] or '?'}: {b['sent']} sent / {b['consumed']} back / {b['out']} out"
+                              for b in h["open_batches"]) or ("returned older beams" if h["returned_older"] else "-")
+        note = " ".join(([f"{len(h['alerts'])} to chase"] if h["alerts"] else [])
+                        + ([f"returned more than sent since {dmy(since)}"] if h["returned_older"] else []))
+        out.append([sizer, h["held"], h["sent"], h["back"], batch_txt, dmy(h["last_move"]), note])
+        flagged += [_batch_line(sizer, a["batch"]) for a in h["alerts"]]
+    summary = ["Empty beams still with sizers, by count (beam numbers swap, so counts are the truth)."]
+    if flagged:
+        summary.append("To chase: " + " | ".join(flagged))
+    return Report(f"Empty beams with sizers - {dmy(as_of)}",
+                  ["Sizer", "Held now", "Sent", "Back", "Open batches", "Last movement", "Note"], out, summary)
+
+
+def empty_beam_morning_line(con, cfg, as_of=None):
+    """A morning-summary line only when something is short/overdue: '🪵 Beams with sizers: Manzoor 2 (since dd/mm/yyyy)'."""
+    held = empty_beam_holdings(con, cfg, as_of or date.today())
+    bits = []
+    for sizer, h in sorted(held.items(), key=lambda kv: (-kv[1]["held"], kv[0])):
+        if not h["alerts"]:
+            continue
+        oldest = min(a["batch"]["date"] for a in h["alerts"])
+        bits.append(f"{sizer} {h['held']} (since {dmy(oldest)})")
+    return "🪵 Beams with sizers: " + "; ".join(bits) if bits else ""
