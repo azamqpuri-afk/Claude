@@ -1470,6 +1470,45 @@ class App:
         finally:
             con.close()
 
+    def folding_app_looms(self):
+        from ..folding import appintake
+        con = self._loading_con()
+        try:
+            return {"looms": appintake.looms(con), "sides": list(self.cfg["folding"].get("sides") or ["P.S", "TK", "R.S"])}
+        finally:
+            con.close()
+
+    def folding_app_missing(self):
+        from ..folding import appintake
+        con = self._loading_con()
+        try:
+            return {"missing": appintake.missing_forms(con, self.cfg)}
+        finally:
+            con.close()
+
+    def folding_app_lastcut(self, loom):
+        from ..folding import appintake
+        con = self._loading_con()
+        try:
+            return appintake.last_cut_for(con, loom)
+        finally:
+            con.close()
+
+    def folding_app_upload(self, body):
+        from ..folding import appintake
+        import base64 as _b64
+        try:
+            data = _b64.b64decode((body.get("data") or "").split(",")[-1])
+        except Exception:
+            return {"ok": False, "error": "bad image data"}
+        meta = {k: body.get(k) for k in ("loom", "cut_date", "cut_time", "side", "last_cut_date", "last_cut_time", "confirm_old")}
+        con = self._loading_con()
+        try:
+            return appintake.app_upload(con, self.cfg, data, meta, mime=str(body.get("mime", "image/jpeg")),
+                                        ext=str(body.get("ext", "jpg")))
+        finally:
+            con.close()
+
     def gate_app_save(self, data, who, role):
         from .. import gate_app
         con = self._loading_con()
@@ -2353,7 +2392,8 @@ def handler(app):
             return "full" if (not app.password and not app.logins) else None
 
         _FLOOR_PATHS = ("/floor", "/api/floor")
-        _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary")
+        _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary",
+                             "/api/folding/app-looms", "/api/folding/app-missing", "/api/folding/app-lastcut")
         # 0.25.4: an accountant (sender) login reaches ONLY the portal shell, its own prefs, and the approvals +
         # stock-count APIs - never the owner's financial GET routes (/api/data, reports, finance, ...). Server-side.
         # note: "/api/stock-count" (no slash) matches /api/stock-count, /api/stock-counts and /api/stock-count/<...>;
@@ -2502,6 +2542,17 @@ def handler(app):
                     return self._emit(200, app.gate_app_typed_list(prm.get("kind", ""), prm.get("day"), prm.get("start"), prm.get("end")), "application/json; charset=utf-8", {})
                 if path == "/api/gate-app/typed-carry":                   # the carry-forward pre-fill
                     return self._emit(200, app.gate_app_typed_carry(prm.get("kind", ""), prm.get("ref", "")), "application/json; charset=utf-8", {})
+                return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
+            if path.startswith("/api/folding/app-"):                     # item 22: the in-app folding-form screen
+                if role not in ("production", "full"):
+                    return self._emit(403, {"error": "folding kiosk / owner only"}, "application/json; charset=utf-8", {})
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                if path == "/api/folding/app-looms":
+                    return self._emit(200, app.folding_app_looms(), "application/json; charset=utf-8", {})
+                if path == "/api/folding/app-missing":
+                    return self._emit(200, app.folding_app_missing(), "application/json; charset=utf-8", {})
+                if path == "/api/folding/app-lastcut":
+                    return self._emit(200, app.folding_app_lastcut(prm.get("loom", "")), "application/json; charset=utf-8", {})
                 return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if role == "floor" and path not in self._FLOOR_PATHS:       # item AU: a floor login reaches only the floor
                 return self._emit(403, {"error": "floor display is view-only"}, "application/json; charset=utf-8", {})
@@ -2695,8 +2746,14 @@ def handler(app):
                               "/api/gate-app/daily", "/api/gate-app/import-sheet")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
-            if role == "production" and self.path != "/api/folding/action" and self.path not in _LOAD_MAKER:
+            if role == "production" and self.path not in ("/api/folding/action", "/api/folding/app-upload") and self.path not in _LOAD_MAKER:
                 return self._send(403, {"error": "folding screen only"})
+            if self.path == "/api/folding/app-upload":                        # item 22: upload a folding form from the kiosk
+                if role not in ("production", "full"):
+                    return self._send(403, {"error": "folding kiosk / owner only"})
+                n = min(int(self.headers.get("Content-Length", 0)), 24000000)  # a photo can be large
+                body = json.loads(self.rfile.read(n) or b"{}")
+                return self._send(200, app.folding_app_upload(body))
             if role == "loading" and self.path not in _LOAD_MAKER:            # loading login: save its own vouchers only
                 return self._send(403, {"error": "loading screen only"})
             if role == "reports" and self.path not in _APPR_SENDER + _GATEAPP_WRITE:   # report sender: sends + gate screens

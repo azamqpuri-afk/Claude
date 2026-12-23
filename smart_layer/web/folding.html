@@ -28,10 +28,34 @@
 </style>
 </head>
 <body>
-<header><h1>Roll differences</h1><span class="sub" id="sub">Forms vs ERP — metres only</span>
-  <a href="/#loading" style="margin-left:auto;margin-right:12px;text-decoration:none;background:#1f6feb;color:#fff;padding:6px 12px;border-radius:8px;font-size:14px">📦 Loading voucher</a>
+<header><h1 id="ftitle">Roll differences</h1><span class="sub" id="sub">Forms vs ERP — metres only</span>
+  <span style="margin-left:auto;display:flex;gap:8px">
+    <button id="nav-diff" style="background:#1f6feb;color:#fff;border:0;padding:6px 12px;border-radius:8px;font-size:14px;cursor:pointer">Differences</button>
+    <button id="nav-up" style="background:#30363d;color:#fff;border:0;padding:6px 12px;border-radius:8px;font-size:14px;cursor:pointer">📷 Upload form</button>
+    <a href="/#loading" style="text-decoration:none;background:#1f6feb;color:#fff;padding:6px 12px;border-radius:8px;font-size:14px">📦 Loading</a>
+  </span>
   <span class="sub" id="whoami"></span></header>
 <div class="wrap" id="out"><p class="empty">Loading…</p></div>
+<div class="wrap" id="fup" style="display:none">
+  <div style="max-width:620px">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">
+      <label>Loom<br><select id="fu-loom" style="padding:7px;min-width:120px"></select></label>
+      <label>Cut date<br><input type="date" id="fu-date" style="padding:7px"></label>
+      <label>Cut time (optional)<br><input id="fu-time" placeholder="9:15 AM" style="padding:7px;width:110px"></label>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+      <button class="fu-day" data-d="0" style="padding:5px 10px">Today</button>
+      <button class="fu-day" data-d="1" style="padding:5px 10px">Yesterday</button>
+      <button class="fu-day" data-d="2" style="padding:5px 10px">2 days ago</button>
+    </div>
+    <div style="margin:6px 0"><b>Photograph each side:</b></div>
+    <div id="fu-sides" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"></div>
+    <div id="fu-shots" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"></div>
+    <input type="file" id="fu-file" accept="image/*" capture="environment" style="display:none">
+    <div id="fu-msg" class="sub"></div>
+    <div style="margin-top:16px"><b>Forms still missing (tap to fill):</b><div id="fu-missing" style="margin-top:6px"></div></div>
+  </div>
+</div>
 <script>
 (function(){
   var m = location.search.match(/[?&]prod_token=([^&]+)/);
@@ -102,6 +126,76 @@ async function bind(){
 }
 load();
 setInterval(load, 300000);
+
+/* ---------- item 22: in-app folding-form upload ---------- */
+var FU = {side:null, sides:[], loaded:false};
+function fuShow(up){
+  $("#out").style.display = up?"none":"";
+  $("#fup").style.display = up?"":"none";
+  $("#ftitle").textContent = up?"Upload folding form":"Roll differences";
+  if(up && !FU.loaded) fuInit();
+  if(up) fuMissing();
+}
+$("#nav-diff").onclick = function(){ fuShow(false); };
+$("#nav-up").onclick = function(){ fuShow(true); };
+function fuInit(){
+  FU.loaded = true;
+  $("#fu-date").value = new Date().toISOString().slice(0,10);
+  fetch("api/folding/app-looms").then(function(r){return r.json();}).then(function(j){
+    $("#fu-loom").innerHTML = (j.looms||[]).map(function(l){ return '<option value="'+esc(l.code)+'">'+esc(l.name)+'</option>'; }).join("");
+    FU.sides = j.sides || ["P.S","TK","R.S"];
+    $("#fu-sides").innerHTML = FU.sides.concat(["Single side"]).map(function(s){ return '<button class="fu-side" data-s="'+esc(s)+'" style="padding:8px 12px">📷 '+esc(s)+'</button>'; }).join("");
+    $("#fu-sides").querySelectorAll(".fu-side").forEach(function(b){ b.onclick=function(){ FU.side=b.dataset.s; $("#fu-file").click(); }; });
+    fuLast();
+  }).catch(function(){ $("#fu-msg").textContent="Could not load looms."; });
+  $("#fu-loom").onchange = fuLast;
+  document.querySelectorAll(".fu-day").forEach(function(b){ b.onclick=function(){ var d=new Date(); d.setDate(d.getDate()-(+b.dataset.d)); $("#fu-date").value=d.toISOString().slice(0,10); }; });
+  $("#fu-file").onchange = fuOnFile;
+}
+function fuLast(){
+  fetch("api/folding/app-lastcut?loom="+encodeURIComponent($("#fu-loom").value)).then(function(r){return r.json();}).then(function(j){
+    FU.last = j||{};
+  }).catch(function(){});
+}
+function fuOnFile(ev){
+  var f = ev.target.files && ev.target.files[0]; ev.target.value=""; if(!f) return;
+  var rd = new FileReader();
+  rd.onload = function(){ fuSend(rd.result, (f.name.split(".").pop()||"jpg").toLowerCase(), f.type||"image/jpeg", false); };
+  rd.readAsDataURL(f);
+}
+function fuSend(dataUrl, ext, mime, confirmOld){
+  $("#fu-msg").textContent = "Uploading "+FU.side+"…";
+  var body = {loom:$("#fu-loom").value, cut_date:$("#fu-date").value, cut_time:$("#fu-time").value, side:FU.side,
+              last_cut_date:(FU.last&&FU.last.cut_date)||"", last_cut_time:(FU.last&&FU.last.cut_time)||"",
+              data:dataUrl, ext:ext, mime:mime, confirm_old:!!confirmOld};
+  fetch("api/folding/app-upload",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+    .then(function(r){return r.json();}).then(function(j){
+      if(j.ok && !j.deduped){ $("#fu-msg").textContent = "Uploaded "+(j.side||FU.side)+" ✓"+(j.date_bad?" (old date — sent to review)":"");
+        $("#fu-shots").insertAdjacentHTML("beforeend", '<a href="'+esc(j.drive_link||"#")+'" target="_blank" style="background:#238636;color:#fff;padding:4px 8px;border-radius:6px;font-size:12px;text-decoration:none">'+esc(j.filename||FU.side)+'</a>'); fuMissing(); }
+      else if(j.ok && j.deduped){ $("#fu-msg").textContent = "Already uploaded (same photo)."; }
+      else if(j.needs_confirm){ if(confirm(j.error+" — upload anyway?")) fuSend(dataUrl, ext, mime, true); else $("#fu-msg").textContent="Cancelled."; }
+      else $("#fu-msg").textContent = j.error || "Upload failed (is the owner's Drive connected?).";
+    }).catch(function(){ $("#fu-msg").textContent="Could not reach the server."; });
+}
+function fuMissing(){
+  fetch("api/folding/app-missing").then(function(r){return r.json();}).then(function(j){
+    var m = j.missing||[];
+    $("#fu-missing").innerHTML = m.length ? m.map(function(x,i){
+      return '<div class="fu-miss" data-i="'+i+'" style="cursor:pointer;background:#21262d;border:1px solid #30363d;border-radius:8px;padding:8px 10px;margin-bottom:6px">loom '+esc(x.loom)+' · '+dmy(x.cut_date)+(x.sides&&x.sides.length?' · '+x.sides.map(esc).join("/")+' missing':'')+'</div>';
+    }).join("") : '<span class="sub">✓ nothing outstanding.</span>';
+    FU.miss = m;
+    $("#fu-missing").querySelectorAll(".fu-miss").forEach(function(d){ d.onclick=function(){ fuPick(FU.miss[+d.dataset.i]); }; });
+  }).catch(function(){});
+}
+function fuPick(x){
+  if(!x) return;
+  if(x.cut_date) $("#fu-date").value = String(x.cut_date).slice(0,10);
+  var opts = $("#fu-loom").options;
+  for(var i=0;i<opts.length;i++){ if(String(opts[i].value)===String(x.loom)){ $("#fu-loom").selectedIndex=i; break; } }
+  fuLast();
+  $("#fu-msg").textContent = "Loom "+x.loom+" · "+dmy(x.cut_date)+(x.sides&&x.sides.length?" — photograph: "+x.sides.join(", "):"")+". Tap a side to shoot.";
+  window.scrollTo(0,0);
+}
 </script>
 </body>
 </html>

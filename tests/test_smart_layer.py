@@ -2316,6 +2316,49 @@ def test_v0256_attendance_pack(monkeypatch):
     assert gate_pack.build_due(con, cfg, _date(2026, 12, 10)) is None       # not a build day
 
 
+def test_v0256_folding_app_upload():
+    # item 22: a folding form uploaded in-app carries authoritative metadata (loom, cut date/time, side) that OVERRIDES
+    # the Gemini OCR; the photo is named with the side; dedupe by hash; the date window is enforced.
+    from pathlib import Path
+    from datetime import date as _date, timedelta
+    from smart_layer.folding import appintake, run as frun
+    con = store.open_store(":memory:")
+    cfg = config.Config(copy.deepcopy(config.DEFAULTS), Path("."))
+    cfg.data["folding"]["enabled"] = True
+    cfg.data["folding"]["drive_folder"] = "FOLDFOLDER"
+
+    class FakeDrive:
+        def __init__(self): self.tree = {"FOLDFOLDER": []}; self.n = 0; self.uploaded = []
+        def children(self, p, folders_only=False): return list(self.tree.get(p, []))
+        def create_folder(self, p, name):
+            self.n += 1; fid = "F%d" % self.n; self.tree.setdefault(p, []).append({"id": fid, "name": name}); self.tree.setdefault(fid, []); return fid
+        def upload(self, p, name, data, mime="image/jpeg"): self.n += 1; self.uploaded.append(name); return "G%d" % self.n
+    fd = FakeDrive()
+
+    today = _date.today().isoformat()
+    up = appintake.app_upload(con, cfg, b"formbytes", {"loom": "5", "cut_date": today, "cut_time": "9:15 AM", "side": "PS"}, drive=fd)
+    assert up["ok"] and up["side"] == "P.S" and up["filename"].endswith(" - PS.jpg")   # item-9 naming + side
+    assert any(" - PS.jpg" in nm for nm in fd.uploaded)
+    # dedupe: the same bytes again (e.g. it also came via WhatsApp) is not uploaded twice
+    assert appintake.app_upload(con, cfg, b"formbytes", {"loom": "5", "cut_date": today, "side": "PS"}, drive=fd)["deduped"]
+    # a future cut date is refused; a very old one needs confirmation then is marked for review
+    assert not appintake.app_upload(con, cfg, b"x", {"loom": "5", "cut_date": "2099-01-01", "side": "TK"}, drive=fd)["ok"]
+    old = (_date.today() - timedelta(days=30)).isoformat()
+    r_old = appintake.app_upload(con, cfg, b"oldbytes", {"loom": "5", "cut_date": old, "side": "TK"}, drive=fd)
+    assert not r_old["ok"] and r_old["needs_confirm"]
+    r_old2 = appintake.app_upload(con, cfg, b"oldbytes", {"loom": "5", "cut_date": old, "side": "TK", "confirm_old": True}, drive=fd)
+    assert r_old2["ok"]
+
+    # the reader OVERRIDES its OCR with the upload metadata: wrong loom/date/side in the OCR are replaced, source='app'
+    h = up["hash"]
+    canned = {"model": "fake", "forms": [{"loom_no": "99", "cut_date": "01-01-2020", "side": "R.S",
+                                          "pieces": [{"length": "50"}], "quality": "Q"}]}
+    frun._store_forms(con, h, canned, 16, cfg)
+    row = con.execute("SELECT loom, cut_date, cut_time, side, source, forms_total_m FROM folding_readings WHERE photo_hash=?", (h,)).fetchone()
+    assert row[0] == 5 and row[1] == today and row[3] == "P.S" and row[4] == "app"   # metadata won, not OCR 99/2020/R.S
+    assert row[5] == 50.0                                                              # pieces/total still from Gemini
+
+
 def test_v0256_gate_app_slip_read(monkeypatch):
     # 0.25.6 item 20: the Gemini slip-read engine is kept but OFF by default (the owner made in/out photos-only,
     # matched to the ERP by register #). This test switches it on to prove the dormant engine still works: a SLIP

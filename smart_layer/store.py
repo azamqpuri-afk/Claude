@@ -179,8 +179,16 @@ def create(con):
     con.execute("CREATE TABLE IF NOT EXISTS folding_photos "
                 "(hash TEXT PRIMARY KEY, drive_id TEXT, filename TEXT, captured_at TEXT, fetched_at TEXT, "
                 " status TEXT, roll_id TEXT, reason TEXT, last_attempt TEXT)")
-    if "last_attempt" not in [r[1] for r in con.execute("PRAGMA table_info(folding_photos)")]:   # migrate a pre-0.25.3 store
+    _pcols = [r[1] for r in con.execute("PRAGMA table_info(folding_photos)")]
+    if "last_attempt" not in _pcols:                      # migrate a pre-0.25.3 store
         con.execute("ALTER TABLE folding_photos ADD COLUMN last_attempt TEXT")
+    # 0.25.6 item 22: a photo uploaded through the in-app folding screen carries its metadata (loom, cut date/time,
+    # side, last cut), which OVERRIDES the OCR; via='app' marks it (the WhatsApp intake leaves these blank, via NULL).
+    for _c in ("via", "cut_date", "cut_time", "side", "last_cut_date", "last_cut_time"):
+        if _c not in _pcols:
+            con.execute(f"ALTER TABLE folding_photos ADD COLUMN {_c} TEXT")
+    if "app_loom" not in _pcols:
+        con.execute("ALTER TABLE folding_photos ADD COLUMN app_loom INTEGER")
     con.execute("CREATE TABLE IF NOT EXISTS folding_readings "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, photo_hash TEXT, form_ix INTEGER, model TEXT, read_at TEXT, "
                 " loom INTEGER, cut_date TEXT, cut_time TEXT, side TEXT, quality TEXT, last_cut_date TEXT, "

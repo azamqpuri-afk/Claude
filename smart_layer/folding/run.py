@@ -58,6 +58,10 @@ def _store_forms(con, photo_hash, result, base, cfg=None):
     _g = (cfg["folding"] if cfg is not None else {})
     before_days = int(_g.get("date_before_days", 10) or 10)
     after_days = int(_g.get("date_after_days", 3) or 3)
+    # item 22: a photo uploaded through the app carries authoritative metadata (loom, cut date/time, side, last cut)
+    # that OVERRIDES the OCR; Gemini is trusted only for the pieces/totals. Such rows are source='app'.
+    from .appintake import app_meta
+    meta = app_meta(con, photo_hash)
     with con:
         con.execute("DELETE FROM folding_readings WHERE photo_hash = ? AND COALESCE(source,'') != 'manual'", (photo_hash,))
         n = 0
@@ -66,18 +70,25 @@ def _store_forms(con, photo_hash, result, base, cfg=None):
                 continue
             pieces = f.get("pieces") or []
             ft = parse.pieces_total(pieces, base)
-            cut_iso, last_iso, date_bad = _resolve_form_dates(f.get("cut_date"), f.get("last_cut_date"), arrival,
-                                                              before_days, after_days)
+            if meta:                                       # app upload: metadata wins, dates are authoritative
+                loom_v, cut_iso, cut_time_v, side_v = meta["loom"], meta["cut_date"], meta["cut_time"], meta["side"]
+                last_iso = _iso_date(meta.get("last_cut_date")) or meta.get("last_cut_date")
+                date_bad = 1 if (arrival and cut_iso and parse.date_out_of_window(cut_iso, arrival, before_days, after_days)) else 0
+                source = "app"
+            else:
+                loom_v, cut_time_v, side_v, source = _loom(f.get("loom_no")), f.get("cut_time"), sides[ix], "ocr"
+                cut_iso, last_iso, date_bad = _resolve_form_dates(f.get("cut_date"), f.get("last_cut_date"), arrival,
+                                                                  before_days, after_days)
             con.execute(
                 "INSERT INTO folding_readings (photo_hash, form_ix, model, read_at, loom, cut_date, cut_time, side, "
                 "quality, last_cut_date, last_cut_time, written_total, written_fresh, rejection, lp_np, "
                 "folding_meters, forms_total_m, pieces_json, box_json, raw_json, ok, source, date_bad) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'ocr',?)",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
                 (photo_hash, ix, result.get("model"), datetime.now().isoformat(sep=" ", timespec="seconds"),
-                 _loom(f.get("loom_no")), cut_iso, f.get("cut_time"), sides[ix],
+                 loom_v, cut_iso, cut_time_v, side_v,
                  f.get("quality"), last_iso, f.get("last_cut_time"), f.get("written_total"),
                  f.get("written_fresh"), f.get("rejection"), f.get("lp_np"), _num(f.get("folding_meters")), ft,
-                 json.dumps(pieces), json.dumps(f.get("box_2d")), json.dumps(f)[:4000], date_bad))
+                 json.dumps(pieces), json.dumps(f.get("box_2d")), json.dumps(f)[:4000], source, date_bad))
             n += 1
     return n
 
@@ -222,7 +233,7 @@ def rename_photos(con, cfg, rename_fn=None, limit=50):
     rows = con.execute(
         "SELECT p.hash, p.drive_id, p.filename, r.loom, r.cut_date, r.cut_time "
         "FROM folding_photos p JOIN folding_readings r ON r.photo_hash = p.hash "
-        "WHERE p.drive_id IS NOT NULL AND r.loom IS NOT NULL "
+        "WHERE p.drive_id IS NOT NULL AND r.loom IS NOT NULL AND COALESCE(p.via,'') != 'app' "   # app photos already carry the side in their name
         "GROUP BY p.hash ORDER BY MAX(r.id) DESC LIMIT ?", (int(limit),)).fetchall()
     done = 0
     for h, drive_id, filename, loom, cut_date, cut_time in rows:

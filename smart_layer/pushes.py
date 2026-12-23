@@ -540,6 +540,7 @@ def morning_lines(cfg, con, d):
     items = [
         (_safe(lambda: _approvals_line(con)), "approvals"),
         (_safe(lambda: _folding_line(con, cfg)), "weaving"),
+        (_safe(lambda: __import__("smart_layer.folding.appintake", fromlist=["missing_line"]).missing_line(con, cfg)), "weaving"),
         (_safe(lambda: _audit_line(con, cfg, d)), "overview"),
         (_safe(lambda: yarn_limits.count_line(con, cfg)), "weaving"),
         (_safe(lambda: _weft_stock_line(con, cfg, d)), "weaving"),
