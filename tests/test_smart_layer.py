@@ -1369,6 +1369,18 @@ def test_v0256_weft_stock_consumption_by_code():
     assert r["52/1 CTN"]["consumption"] > 0                                  # attributed via the weft code, not 0
     assert d["unmapped_contracts"] >= 1 and d["unmapped_kg"] > 0             # contract 88 has no weft code -> tracked
 
+    # code_alias: a contract specced on a yarn code that is never issued (18 '54/1 CTN') is redirected to the issued
+    # code (6 '52/1 CTN'), so its consumption lands on the real count instead of going unmapped.
+    con.execute("INSERT INTO contracts (contract_no, width_in, weft_count, picks_per_inch, weft_yarn, quality) "
+                "VALUES ('70b', 46, 54, 54, '18', '90x82 54/54')")           # spec code 18, never issued
+    con.execute("INSERT INTO loom_production (prod_date, loom_code, contract_no, meters) VALUES ('2026-12-03','L7','70b',120)")
+    con.execute("INSERT INTO loom_monitor (read_date, loom_code, meters, picks_per_inch) VALUES ('2026-12-03','L7',100,54)")
+    con.commit()
+    data2 = {**data, "weft_stock": {**data["weft_stock"], "code_alias": {"18": "Y52"}}}
+    d2 = weft_stock.positions(con, config.Config(data2, Path(".")))
+    before = r["52/1 CTN"]["consumption"]
+    assert {x["count"].upper(): x for x in d2["rows"]}["52/1 CTN"]["consumption"] > before   # 70b folded in via the alias
+
 
 def test_v0256_long_stop_push():
     # 0.25.6 item 6: the scoreboard's stop log is noisy, so a NULL restart is NOT "still stopped". A stop is in-progress

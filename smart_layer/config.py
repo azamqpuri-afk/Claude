@@ -277,6 +277,8 @@ DEFAULTS = {
         "alert_pct": 2.0,                 # Needs Attention when |diff| is beyond this % of the count's period consumption
         "alert_kg": 50.0,                 # ... AND beyond this many kg (both must be exceeded); also any negative godown
         "count_alias": {},                # map a movement/contract count label to the stock's label, e.g. { "52/1 COTTON" = "52/1 CTN" }
+        "code_alias": {},                 # map a contract's SPEC weft yarn code to the ISSUED code, e.g. { "18" = "6" }
+                                          # (contract 70/77 is specced on code 18 '54/1 CTN' but the mill issues code 6 '52/1 CTN')
         "receipt_types": ["party_receipt", "from_sizer"],      # yarn_movements adding to the pool (besides the opening)
         "out_types": ["party_return", "sale", "to_sizer"]},    # yarn_movements removing from the pool
     "contract_report": {                  # the party-first contract report - see smart_layer/textile/contract_report.py

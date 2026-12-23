@@ -3359,9 +3359,15 @@ async function loadWeftStock(){                        // 0.25.6 item 11: weft l
   }).join("");
   var hd='<div class="hd"><h3>🧵 Weft live stock'+(d.opening_date?(' <span class="muted" style="font-weight:400;font-size:12px">opening '+dshort(d.opening_date)+'</span>'):'')+'</h3>'+
     '<span class="spacer" style="flex:1"></span><a class="btn ghost" href="api/looms/weftstock?fmt=pdf">⤓ PDF</a> <a class="btn ghost" href="api/looms/weftstock?fmt=xlsx">⤓ Excel</a></div>';
+  var unm="";
+  if((d.unmapped||[]).length){
+    var urows=d.unmapped.map(function(u){return '<tr><td>'+esc(u.code)+(u.name?' · '+esc(u.name):'')+'</td><td class="num">'+num(u.kg)+'</td><td class="muted">'+esc((u.contracts||[]).join(", "))+'</td></tr>';}).join("");
+    unm='<details style="margin-top:10px"><summary class="muted">Unmapped consumption: '+num(Math.round(d.unmapped_kg||0))+' kg across '+num(d.unmapped_contracts||0)+' contract(s) — add a [weft_stock] code_alias for these weft codes</summary>'+
+      '<div class="tscroll" style="margin-top:6px"><table class="edtbl"><thead><tr><th>Weft code</th><th>Consumed</th><th>Contracts</th></tr></thead><tbody>'+urows+'</tbody></table></div></details>';
+  }
   box.innerHTML='<div class="card">'+hd+
     '<p class="muted" style="margin:2px 2px 8px">Godown by production (opening + receipts − issues − woven) vs the ERP godown stock (kg, converted from cones). + = gain, − = loss. '+num(Math.round(t.godown||0))+' vs '+num(Math.round(t.erp_godown||0))+' kg, net '+((t.diff||0)>=0?"+":"")+num(Math.round(t.diff||0))+' kg · '+(d.alerts||[]).length+' need attention.</p>'+
-    '<div class="tscroll"><table class="edtbl"><thead><tr><th>Count</th><th>Opening</th><th>Receipts</th><th>Out</th><th>Consumed</th><th>Pool</th><th>On looms</th><th>Godown</th><th>ERP godown</th><th>Diff</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+    '<div class="tscroll"><table class="edtbl"><thead><tr><th>Count</th><th>Opening</th><th>Receipts</th><th>Out</th><th>Consumed</th><th>Pool</th><th>On looms</th><th>Godown</th><th>ERP godown</th><th>Diff</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+unm+'</div>';
 }
 async function loadWeftCheck(){
   $("#wc-body").innerHTML='<p class="muted">Loading…</p>';
