@@ -48,7 +48,7 @@
 </head>
 <body>
 <header>
-  <h1 id="ftitle">Roll differences</h1><span class="sub" id="sub">Forms vs ERP — metres only</span>
+  <h1 id="ftitle">Folding form</h1>
   <span class="spacer" style="flex:1"></span>
   <button id="fu-lang" style="display:none" title="اردو / English">اردو</button>
   <span class="menu"><button id="nav-menu" aria-label="menu">☰</button>
@@ -58,7 +58,6 @@
       <a href="/#loading">📦 Loading voucher</a>
     </div></span>
   <span class="sub" id="whoami"></span></header>
-<div class="wrap" id="out"><p class="empty">Loading…</p></div>
 <div class="wrap" id="fup" style="display:none">
   <div style="max-width:520px;margin:0 auto">
     <h3 data-k="loom" style="font-size:14px;color:var(--muted);margin:0 0 8px;text-transform:uppercase;letter-spacing:.05em">Loom number</h3>
@@ -82,66 +81,8 @@ var $ = function(s){ return document.querySelector(s); };
 var esc = function(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); };
 var num = function(n){ return n==null?"—":Number(n).toLocaleString(); };
 var dmy = function(d){ var p=String(d||"").slice(0,10).split("-"); return p.length<3?String(d||""):(p[2]+"/"+p[1]+"/"+p[0]); };  /* 0.25.4: dd/mm/yyyy */
-var LABELS = {erp_mismatch:"forms ≠ ERP", scoreboard_low:"ERP below scoreboard", no_erp:"no ERP entry yet", no_forms:"ERP roll, no forms"};
-var WHO = "";
-
-async function load(){
-  var data = {rolls:[]};
-  try{ data = await (await fetch("api/folding/differences")).json(); }catch(e){ $("#out").innerHTML='<p class="empty">Could not reach the server.</p>'; return; }
-  var rolls = data.rolls || [];
-  $("#sub").textContent = rolls.length + " roll(s) need a look — metres only, no names or money";
-  if(!rolls.length){ $("#out").innerHTML = '<p class="empty">✓ Nothing to check. Every roll matches the ERP.</p>'; return; }
-  var html = "";
-  for(var i=0;i<rolls.length;i++){ html += card(rolls[i]); }
-  $("#out").innerHTML = html;
-  bind();
-}
-function card(r){
-  var flags = (r.folder_flags||[]).map(function(f){ return '<span class="pill bad">'+esc(LABELS[f]||f)+'</span>'; }).join(" ");
-  var est = r.estimated_sides||{};
-  var estkeys = Object.keys(est);
-  // a side form the camera missed on a multi-width roll: shown amber/italic and labelled "est."; the paper must still
-  // be resent so the real reading can replace the estimate
-  var estrows = estkeys.map(function(s){ return '<tr style="color:#d98a00;font-style:italic"><td>'+esc(s)+' — est. (form not received)</td><td><b>'+num(est[s])+'</b></td></tr>'; }).join("");
-  var estnote = estkeys.length?'<span class="pill" style="background:#fff3dc;color:#9a6700">'+esc(estkeys.join(", "))+' form missing — send photo</span>':"";
-  var diff = r.diff_m;
-  var diffc = diff==null?"":(diff>=0?"pos":"neg");
-  var total = (r.est_total_m!=null?r.est_total_m:r.forms_total_m);
-  var rows = '<table><tr><th>Loom '+esc(r.loom)+' · cut '+esc(dmy(r.cut_date))+(r.cut_time?' '+esc(r.cut_time):'')+'</th><th>Metres</th></tr>'+
-    '<tr><td>Forms total ('+esc((r.sides_present||[]).join(" + ")||"—")+')</td><td><b>'+num(r.forms_total_m)+'</b></td></tr>'+
-    estrows+
-    (r.est_total_m!=null?'<tr style="color:#d98a00"><td>Roll total (real + est.)</td><td><b>'+num(r.est_total_m)+'</b></td></tr>':'')+
-    '<tr><td>ERP roll (all grades'+(r.erp_date&&r.erp_date!=r.cut_date?', '+esc(dmy(r.erp_date)):'')+')</td><td>'+num(r.erp_total_m)+'</td></tr>'+
-    (r.scoreboard_m!=null?'<tr><td>Scoreboard</td><td>'+num(r.scoreboard_m)+'</td></tr>':'')+
-    '<tr><td>Difference</td><td class="diff '+diffc+'"><b>'+(diff==null?"—":(diff>=0?"+":"")+num(diff))+'</b></td></tr></table>';
-  return '<div class="roll" data-roll="'+esc(r.roll_id)+'"><div class="rh"><b>Loom '+esc(r.loom)+'</b> '+flags+' '+estnote+'</div>'+rows+
-    '<div class="grid" id="pc-'+esc(r.roll_id)+'"></div>'+
-    '<div class="acts"><button class="ok" data-a="corrected">I fixed the ERP</button>'+
-    '<button class="warn" data-a="dispute">ERP is right — reading is wrong</button>'+
-    '<button data-a="form_resent">Form missing — photo resent</button>'+
-    '<span class="msg"></span></div></div>';
-}
-async function bind(){
-  document.querySelectorAll(".roll").forEach(function(div){
-    var rid = div.dataset.roll;
-    fetch("api/folding/pieces?roll="+encodeURIComponent(rid)).then(function(r){return r.json();}).then(function(j){
-      var g = document.getElementById("pc-"+rid); if(!g) return;
-      g.innerHTML = (j.pieces||[]).map(function(p){ return '<span class="pc'+(p.rejected?" rej":"")+'">'+(p.side?esc(p.side)+" ":"")+num(p.length_m)+(p.grade?" "+esc(p.grade):"")+'</span>'; }).join("");
-    }).catch(function(){});
-    div.querySelectorAll("button").forEach(function(b){
-      b.onclick = function(){
-        var detail = "";
-        if(b.dataset.a==="dispute"){ detail = prompt("Why is the ERP right (short note for the owner)?")||""; if(!detail) return; }
-        var msg = div.querySelector(".msg"); msg.textContent = "Saving…";
-        fetch("api/folding/action",{method:"POST",headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({roll_id:rid, action:b.dataset.a, who:WHO, detail:detail})})
-          .then(function(r){return r.json();}).then(function(j){ msg.textContent = j.ok?"Sent. It clears at the next sync.":("Could not save: "+(j.error||"")); })
-          .catch(function(){ msg.textContent="Could not reach the server."; });
-      };
-    });
-  });
-}
-/* item 22 (owner): the folding kiosk login is UPLOAD ONLY — corrections live in the owner's dashboard, not here. */
+/* item 22 (owner): the folding kiosk login is UPLOAD ONLY — the old "Roll differences" dispute view is gone;
+   corrections live in the owner's dashboard Folding view, never here. */
 
 /* ---------- item 22: in-app folding-form upload (simplest screen) ---------- */
 var FL = {
@@ -152,11 +93,11 @@ function fuL(){ return FL[FU.lang]||FL.en; }
 function fuHashCheck(){ if((location.hash||"").toLowerCase()==="#upload") fuView("up"); }
 window.addEventListener("hashchange", fuHashCheck);
 function fuView(v){
-  $("#out").style.display = v==="diff"?"":"none"; $("#sub").style.display = v==="diff"?"":"none";
+  if(v!=="miss") v="up";                        // upload-only kiosk: the only views are Upload + (read-only) Forms missing
   $("#fup").style.display = v==="up"?"":"none";
   $("#fmiss").style.display = v==="miss"?"":"none";
   $("#fu-lang").style.display = v==="up"?"":"none";
-  $("#ftitle").textContent = v==="up"?fuL().title:(v==="miss"?fuL().misstitle:"Roll differences");
+  $("#ftitle").textContent = v==="up"?fuL().title:fuL().misstitle;
   $("#menu-pop").style.display="none";
   if(v==="up" && !FU.loaded) fuInit();
   if(v==="up") fuCount();
