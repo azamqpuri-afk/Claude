@@ -2059,6 +2059,21 @@ def test_v0256_gate_app_erp_match():
     assert "no ERP gate pass" in gate_match.morning_line(con, cfg, _date(2026, 12, 23))
 
 
+def test_v0256_gate_labels_override(tmp_path):
+    # item 20 relabel: the gate screens read their wording from one label table; a mill can tweak words via
+    # [gate_app.labels] without touching code. The entries API echoes lang + the override back to the browser.
+    from pathlib import Path
+    cfg = config.Config(copy.deepcopy(config.DEFAULTS), Path(tmp_path))
+    cfg.data["store"] = {"path": str(tmp_path / "s.db")}
+    cfg.data["gate_app"]["lang"] = "ur"
+    cfg.data["gate_app"]["labels"] = {"ur": {"register": "گاڑی رجسٹر"}, "en": {"m_store": "Store"}}
+    store.open_store(cfg.path(cfg["store"]["path"])).close()           # create the db
+    out = web_server.App(cfg).gate_app_list("tahir", "reports")
+    assert out["lang"] == "ur"
+    assert out["labels"]["ur"]["register"] == "گاڑی رجسٹر"             # owner override round-trips to the UI
+    assert out["labels"]["en"]["m_store"] == "Store"
+
+
 def test_v0256_attendance_photos():
     # item 20 Stage B: attendance is register-page PHOTOS only. One record per (date, page); photos go to the owner's
     # Drive; a date/page with no photo past the due time is flagged.

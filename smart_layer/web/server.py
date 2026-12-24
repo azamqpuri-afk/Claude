@@ -1307,7 +1307,9 @@ class App:
             by_entry = gate_match.links_by_entry(con)                    # the auto ERP match status per entry
             for e in entries:
                 e["erp"] = gate_match.entry_status(by_entry.get(e["id"], []))
-            return {"entries": entries, "role": role, "me": who, "lang": self.cfg["gate_app"].get("lang", "ur")}
+            ga = self.cfg["gate_app"]
+            return {"entries": entries, "role": role, "me": who,
+                    "lang": ga.get("lang", "ur"), "labels": ga.get("labels", {})}
         finally:
             con.close()
 

@@ -321,6 +321,8 @@ DEFAULTS = {
     "gate_app": {                         # 0.25.6 item 20: the gate screens inside Smart Layer (replaces the Apps Script app)
         "enabled": True,
         "lang": "ur",                     # default UI language: 'ur' (Urdu) or 'en'; a per-device toggle overrides it
+        "labels": {},                     # optional per-mill wording override, e.g. [gate_app.labels.ur] key = "متن";
+                                          # keys match the screen's label table (m_gate, dir_in, register, hint_io, …)
         "photos_root": "Gate Pass Photos",   # the Drive folder (under the owner's Drive) new gate photos are saved into
         "pdf_root": "Daily Summary Reports",  # the Drive folder the daily-summary PDFs are saved into
         "photo_roles": ["slip", "vehicle", "driverId", "item", "other"],   # inward/outward photo roles
