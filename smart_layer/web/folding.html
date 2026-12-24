@@ -54,7 +54,6 @@
   <span class="menu"><button id="nav-menu" aria-label="menu">☰</button>
     <div class="menu-pop" id="menu-pop">
       <a href="#" id="m-up">📷 Upload form</a>
-      <a href="#" id="m-diff">📊 Roll differences</a>
       <a href="#" id="m-miss">📋 Forms missing</a>
       <a href="/#loading">📦 Loading voucher</a>
     </div></span>
@@ -142,8 +141,7 @@ async function bind(){
     });
   });
 }
-load();
-setInterval(load, 300000);
+/* item 22 (owner): the folding kiosk login is UPLOAD ONLY — corrections live in the owner's dashboard, not here. */
 
 /* ---------- item 22: in-app folding-form upload (simplest screen) ---------- */
 var FL = {
@@ -166,7 +164,6 @@ function fuView(v){
 }
 $("#nav-menu").onclick = function(e){ e.stopPropagation(); var p=$("#menu-pop"); p.style.display = p.style.display==="block"?"none":"block"; };
 document.addEventListener("click", function(){ $("#menu-pop").style.display="none"; });
-$("#m-diff").onclick = function(e){ e.preventDefault(); fuView("diff"); };
 $("#m-up").onclick = function(e){ e.preventDefault(); fuView("up"); };
 $("#m-miss").onclick = function(e){ e.preventDefault(); fuView("miss"); };
 $("#fu-lang").onclick = function(){ FU.lang = FU.lang==="ur"?"en":"ur"; fuApplyLang(); };
@@ -221,7 +218,7 @@ function fuMissList(){
     }).join("") : '<p class="empty">✓ nothing outstanding.</p>';
   }).catch(function(){ $("#fm-body").innerHTML='<p class="empty">Could not load.</p>'; });
 }
-fuHashCheck();   // open the Upload view directly when reached as /folding#upload
+fuView("up");    // the kiosk opens straight on Upload (upload-only login)
 </script>
 </body>
 </html>

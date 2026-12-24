@@ -2377,8 +2377,7 @@ def handler(app):
             return "full" if (not app.password and not app.logins) else None
 
         _FLOOR_PATHS = ("/floor", "/api/floor")
-        _PRODUCTION_PATHS = ("/folding", "/api/folding/differences", "/api/folding/pieces", "/api/folding/summary",
-                             "/api/folding/app-missing")
+        _PRODUCTION_PATHS = ("/folding", "/api/folding/app-missing")   # item 22: kiosk = upload + the read-only missing list
         # 0.25.4: an accountant (sender) login reaches ONLY the portal shell, its own prefs, and the approvals +
         # stock-count APIs - never the owner's financial GET routes (/api/data, reports, finance, ...). Server-side.
         # note: "/api/stock-count" (no slash) matches /api/stock-count, /api/stock-counts and /api/stock-count/<...>;
@@ -2726,7 +2725,9 @@ def handler(app):
                               "/api/gate-app/daily", "/api/gate-app/import-sheet")
             if role == "floor":                              # item AU: the floor display can never POST (it is view-only)
                 return self._send(403, {"error": "floor display is view-only"})
-            if role == "production" and self.path not in ("/api/folding/action", "/api/folding/app-upload") and self.path not in _LOAD_MAKER:
+            if role == "production" and self.path != "/api/folding/app-upload" and self.path not in _LOAD_MAKER:
+                # item 22 (owner): the folding kiosk login is UPLOAD ONLY — corrections (action / reading edits) are
+                # the owner's, in the dashboard. Production may only upload a form (and save a loading voucher).
                 return self._send(403, {"error": "folding screen only"})
             if self.path == "/api/folding/app-upload":                        # item 22: upload a folding form from the kiosk
                 if role not in ("production", "full"):

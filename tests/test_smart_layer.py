@@ -2355,6 +2355,30 @@ def test_v0256_folding_app_upload():
     assert row[2] == "R.S" and row[1] == today.isoformat() and row[4] == 50.0   # side/date/pieces still from Gemini
 
 
+def test_v0256_folding_kiosk_upload_only(env):
+    # item 22 (owner): the folding kiosk login (role 'production') is UPLOAD ONLY — corrections are the owner's.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins", "folding")}
+    cfg.data["serve"] = {"password": "", "login_max_per_window": 0}
+    cfg.data["logins"] = {"fold": {"role": "production", "password": weblogin.hash_password("p")}}
+    cfg.data["folding"] = {"enabled": True}
+    code, shutdown = _serve_code(cfg)
+    h = {**_auth("fold", "p"), "Content-Type": "application/json"}
+    try:
+        assert code("/api/folding/action", h, b"{}") == 403               # corrections blocked for the kiosk
+        assert code("/api/folding/reading/save", h, b"{}") == 403
+        assert code("/api/folding/differences", _auth("fold", "p")) == 403  # no roll-differences for the kiosk
+        assert code("/api/folding/app-upload", h, b"{}") != 403            # uploading a form IS allowed
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            if v is None:
+                cfg.data.pop(k, None)
+            else:
+                cfg.data[k] = v
+
+
 def test_v0256_gate_app_slip_read(monkeypatch):
     # 0.25.6 item 20: the Gemini slip-read engine is kept but OFF by default (the owner made in/out photos-only,
     # matched to the ERP by register #). This test switches it on to prove the dormant engine still works: a SLIP
@@ -4456,8 +4480,10 @@ def test_v0255_reports_sender_and_folding_kiosk_are_separate_roles(env):
         h, b = jp("rep", "r")
         assert code("/api/approvals/approve", h, b) == 403                   # owner-only
         assert code("/api/approvals/send", h, b) != 403                      # a sender MAY send (gate open; may 400/500)
-        # the folding kiosk: folding allowed, approvals firmly blocked (GET and POST)
-        assert code("/api/folding/differences", _auth("kiosk", "k")) != 403
+        # the folding kiosk is upload-only now (item 22): its upload/missing endpoints are allowed, the roll-
+        # differences / corrections view is owner-only, and approvals are firmly blocked (GET and POST)
+        assert code("/api/folding/app-missing", _auth("kiosk", "k")) != 403
+        assert code("/api/folding/differences", _auth("kiosk", "k")) == 403
         assert code("/api/approvals/board", _auth("kiosk", "k")) == 403
         hk, bk = jp("kiosk", "k")
         assert code("/api/approvals/send", hk, bk) == 403
