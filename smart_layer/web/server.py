@@ -39,13 +39,25 @@ def _render_thumb(pdf_bytes, max_w=240):
     try:
         import io
         import pypdfium2 as pdfium       # type: ignore
-        doc = pdfium.PdfDocument(pdf_bytes)
-        try:
-            page = doc[0]
-            w = page.get_width() or 612
-            pil = page.render(scale=max(0.2, min(1.5, max_w / float(w)))).to_pil().convert("RGB")
-        finally:
-            doc.close()
+        from ..approvals.sign import pdfium_lock
+        # PDFium is NOT thread-safe: concurrent renders from the ThreadingHTTPServer threads faulted the whole serve
+        # process (0.25.6). Serialize every native call on the one shared lock, and close page BEFORE doc (a page that
+        # outlives a closed document double-frees when its finalizer runs).
+        with pdfium_lock:
+            doc = page = bitmap = None
+            try:
+                doc = pdfium.PdfDocument(pdf_bytes)
+                page = doc[0]
+                w = page.get_width() or 612
+                bitmap = page.render(scale=max(0.2, min(1.5, max_w / float(w))))
+                pil = bitmap.to_pil().convert("RGB")       # copies pixels into PIL, so the native bitmap can be freed
+            finally:
+                for obj in (bitmap, page, doc):
+                    try:
+                        if obj is not None:
+                            obj.close()
+                    except Exception:
+                        pass
         buf = io.BytesIO()
         pil.save(buf, "PNG", optimize=True)
         return buf.getvalue()
@@ -3052,7 +3064,20 @@ def _stale_watchdog(cfg):
             pass                                          # never let the watchdog take the server down
 
 
+def _suppress_crash_dialog():
+    """On Windows, a native fault (e.g. a PDFium access violation) otherwise pops a Windows Error Reporting dialog
+    that HANGS the headless serve process, so the run_dashboard restart loop never sees it exit and never relaunches
+    (0.25.6, 25-Dec). SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX makes such a fault terminate the process at once
+    instead, so the loop restarts it. No-op off Windows / if ctypes is unavailable."""
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)   # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
+    except Exception:
+        pass
+
+
 def serve(cfg):
+    _suppress_crash_dialog()                             # a native crash must EXIT (so the loop relaunches), not hang
     host = cfg["serve"].get("host", "127.0.0.1")
     port = int(cfg["serve"].get("port", 8080))
     app = App(cfg)

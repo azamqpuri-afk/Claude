@@ -16,11 +16,19 @@ so importing this module never requires them and the test suite can drive the pu
 
 import io
 import json
+import threading
 from datetime import datetime
 
 
 class SignError(Exception):
     pass
+
+
+# PDFium (pypdfium2) is NOT thread-safe: concurrent use from the dashboard's ThreadingHTTPServer threads caused
+# native access violations that killed the whole serve process (0.25.6, 25-Dec). This ONE process-wide lock
+# serializes every native pdfium call — here (page_text_positions) and in the server's thumbnail renderer — so all
+# rasterising/text extraction runs one at a time. Keep every pdfium use inside `with sign.pdfium_lock:`.
+pdfium_lock = threading.Lock()
 
 
 # ---- QR payload ------------------------------------------------------------------------------
@@ -160,26 +168,30 @@ def page_text_positions(pdf_bytes, page_index=0):
         import pypdfium2 as pdfium
     except Exception:
         return []
-    pdf = None
-    try:
-        pdf = pdfium.PdfDocument(pdf_bytes)
-        tp = pdf[page_index].get_textpage()
-        out = []
-        for i in range(tp.count_chars()):
-            ch = tp.get_text_range(i, 1)
-            if not ch or ch in ("\r", "\n"):
-                continue                                   # keep spaces (the label text needs them); drop line breaks
-            l, b, r, t = tp.get_charbox(i)
-            out.append((ch, float(l), float(b), float(r), float(t)))
-        return out
-    except Exception:
-        return []
-    finally:
+    pdf = page = tp = None
+    with pdfium_lock:                                      # PDFium is not thread-safe — serialize every native call
         try:
-            if pdf is not None:
-                pdf.close()
+            pdf = pdfium.PdfDocument(pdf_bytes)
+            page = pdf[page_index]
+            tp = page.get_textpage()
+            out = []
+            for i in range(tp.count_chars()):
+                ch = tp.get_text_range(i, 1)
+                if not ch or ch in ("\r", "\n"):
+                    continue                               # keep spaces (the label text needs them); drop line breaks
+                l, b, r, t = tp.get_charbox(i)
+                out.append((ch, float(l), float(b), float(r), float(t)))
+            return out
         except Exception:
-            pass
+            return []
+        finally:
+            # close children BEFORE the document (a page/textpage outliving a closed doc double-frees on finalize)
+            for obj in (tp, page, pdf):
+                try:
+                    if obj is not None:
+                        obj.close()
+                except Exception:
+                    pass
 
 
 def _page_size(pdf_bytes, page_index, fallback_w, fallback_h):

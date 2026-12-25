@@ -4509,6 +4509,53 @@ def test_v0255_reports_sender_and_folding_kiosk_are_separate_roles(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v0257_thumbnail_render_is_thread_safe():
+    # 0.25.7 (live-crash fix): PDFium is not thread-safe — the 0.25.6 dashboard faulted the whole serve process when
+    # the approvals board rendered several thumbnails at once. The shared sign.pdfium_lock must serialize every native
+    # call. Stress it: 16 threads rendering distinct multi-page PDFs (plus concurrent text-position extraction) must
+    # all succeed and never crash the process.
+    import threading as _th
+    pytest = __import__("pytest")
+    try:
+        import pypdfium2  # noqa: F401
+        from reportlab.pdfgen import canvas as _canvas
+        from reportlab.lib.pagesizes import A4
+    except Exception:
+        pytest.skip("pypdfium2 / reportlab not installed")
+    from smart_layer.web.server import _render_thumb
+    from smart_layer.approvals import sign
+
+    def make_pdf(tag):                                       # a real 3-page PDF with text (so the textpage has glyphs)
+        import io as _io
+        buf = _io.BytesIO()
+        c = _canvas.Canvas(buf, pagesize=A4)
+        for pg in range(3):
+            c.drawString(72, 700, f"Document {tag} — page {pg + 1} — Approved By")
+            c.showPage()
+        c.save()
+        return buf.getvalue()
+
+    pdfs = [make_pdf(i) for i in range(16)]                  # distinct PDFs, so no cache/identity hides the race
+    results, errors = [None] * 16, []
+
+    def worker(i):
+        try:
+            png = _render_thumb(pdfs[i])
+            pos = sign.page_text_positions(pdfs[i])          # also exercises the other pdfium path under the lock
+            results[i] = (png, pos)
+        except Exception as e:                               # a Python error (a native fault would kill the process)
+            errors.append(f"{i}: {type(e).__name__}: {e}")
+
+    threads = [_th.Thread(target=worker, args=(i,)) for i in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert not errors, errors
+    assert all(r is not None and r[0] and r[0][:8] == b"\x89PNG\r\n\x1a\n" for r in results)   # every thumb is a PNG
+    assert all(len(r[1]) > 0 for r in results)               # every text-position read found glyphs
+
+
 def test_v0257_approval_coverage_check():
     # 0.25.7: the coverage safety net — any ERP document table (erp_doc_headers) that no approval doc type's
     # source_tables cover (and that isn't ignored) is counted, so a new document KIND is never silently missed.
