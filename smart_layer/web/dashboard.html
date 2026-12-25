@@ -942,6 +942,10 @@
 
   <!-- GATE ENTRY (item 20: inward/outward/store, upload-first) -->
   <section class="pane" data-pane="gateapp" hidden>
+    <div class="seg" id="ga-extra" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <a class="btn ghost" href="/folding#upload" target="_blank">📷 فولڈنگ فارم · Folding forms</a>
+      <button class="btn ghost" id="ga-go-loading" type="button">📦 لوڈنگ واؤچر · Loading voucher</button>
+    </div>
     <div class="seg" id="ga-mode" style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap">
       <button class="btn primary ga-modebtn" data-m="gate"><span class="ga-l" data-k="m_gate">🚪 گیٹ پاس</span></button>
       <button class="btn ghost ga-modebtn" data-m="store"><span class="ga-l" data-k="m_store">🏪 اسٹور سلپ</span></button>
@@ -4448,6 +4452,7 @@ async function initGateApp(){
   $("#ga-lang").onclick=function(){ GA.lang=GA.lang==="ur"?"en":"ur"; gaApplyLang(); };
   document.querySelectorAll(".ga-dirbtn").forEach(function(b){ b.onclick=function(){ gaSetDir(b.dataset.k, false); gaLoadList(); }; });
   $("#ga-file").onchange=gaOnFile;
+  var glb=$("#ga-go-loading"); if(glb) glb.onclick=function(){ if(window.setTab) setTab("loading"); };   // 0.25.7
   $("#ga-submit").onclick=function(){ gaSave(true); };
   $("#ga-draft").onclick=function(){ gaSave(false); };
   $("#ga-new").onclick=gaNew;
@@ -5564,13 +5569,15 @@ function apprAction(path, r, extra){
       // (stock count); the report sender ('reports') gets Approvals alone.
       ACCOUNTANT_SHELL = true;
       document.body.setAttribute('data-role', w.role);
-      // the accountant keeps Closing + Loading; the gate login ('reports', Tahir) gets the Gate-entry screens too
-      var extra = (w.role === 'accountant') ? ['closing', 'loading'] : ['gateapp'];
+      // the accountant keeps Closing + Loading; the gate login ('reports', Tahir) gets the Gate-entry screens, and
+      // 0.25.7: also the folding-form upload + the Loading voucher (same as the production folding login)
+      var extra = (w.role === 'accountant') ? ['closing', 'loading'] : ['gateapp', 'loading'];
       document.querySelectorAll('#tabs button').forEach(function(b){
         b.style.display = (b.dataset.tab === 'approvals' || extra.indexOf(b.dataset.tab) >= 0) ? '' : 'none';
       });
       if (apprTab) apprTab.style.display = '';
       if (gateTab && w.role === 'reports') gateTab.style.display = '';
+      if (loadTab && w.role === 'reports') loadTab.style.display = '';   // 0.25.7: reports sees the Loading voucher tab
       try { licenceInfo(); } catch(e){}
       setTab(w.role === 'reports' ? 'gateapp' : 'approvals');  // Tahir lands on the gate screen; he can still open Approvals
     } else {

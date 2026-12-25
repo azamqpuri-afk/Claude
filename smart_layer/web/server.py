@@ -2405,7 +2405,11 @@ def handler(app):
             return path in self._ACCT_GET_EXACT or path.startswith(self._ACCT_GET_PREFIXES)
 
         def _reports_may_get(self, path):
-            return path in self._REPORTS_GET_EXACT or path.startswith(self._REPORTS_GET_PREFIXES)
+            # 0.25.7: the 'reports' login (Production login, Tahir) IS the folding uploader and the loading-voucher
+            # maker, so it also reaches the folding upload screen + read-only missing list and the loading-voucher
+            # reads — but NOT the owner's folding corrections (differences / reading / forms stay owner-only).
+            return (path in self._REPORTS_GET_EXACT or path.startswith(self._REPORTS_GET_PREFIXES)
+                    or path in self._PRODUCTION_PATHS or self._loading_may_get(path))
 
         def _send(self, code, body, ctype="application/json; charset=utf-8"):
             raw = body if isinstance(body, bytes) else json.dumps(body, default=str).encode("utf-8")
@@ -2530,7 +2534,7 @@ def handler(app):
                     return self._emit(200, app.gate_app_typed_carry(prm.get("kind", ""), prm.get("ref", "")), "application/json; charset=utf-8", {})
                 return self._emit(404, {"error": "not found"}, "application/json; charset=utf-8", {})
             if path.startswith("/api/folding/app-"):                     # item 22: the in-app folding-form screen
-                if role not in ("production", "full"):
+                if role not in ("production", "reports", "full"):        # 0.25.7: 'reports' (Production login) uploads too
                     return self._emit(403, {"error": "folding kiosk / owner only"}, "application/json; charset=utf-8", {})
                 if path == "/api/folding/app-missing":
                     return self._emit(200, app.folding_app_missing(), "application/json; charset=utf-8", {})
@@ -2732,15 +2736,16 @@ def handler(app):
                 # the owner's, in the dashboard. Production may only upload a form (and save a loading voucher).
                 return self._send(403, {"error": "folding screen only"})
             if self.path == "/api/folding/app-upload":                        # item 22: upload a folding form from the kiosk
-                if role not in ("production", "full"):
+                if role not in ("production", "reports", "full"):             # 0.25.7: 'reports' (Production login) uploads too
                     return self._send(403, {"error": "folding kiosk / owner only"})
                 n = min(int(self.headers.get("Content-Length", 0)), 24000000)  # a photo can be large
                 body = json.loads(self.rfile.read(n) or b"{}")
                 return self._send(200, app.folding_app_upload(body))
             if role == "loading" and self.path not in _LOAD_MAKER:            # loading login: save its own vouchers only
                 return self._send(403, {"error": "loading screen only"})
-            if role == "reports" and self.path not in _APPR_SENDER + _GATEAPP_WRITE:   # report sender: sends + gate screens
-                return self._send(403, {"error": "approvals send / gate screens only"})
+            if role == "reports" and self.path not in _APPR_SENDER + _GATEAPP_WRITE + _LOAD_MAKER + ("/api/folding/app-upload",):
+                # 0.25.7: report sender + gate screens + folding upload + loading-voucher save (corrections stay owner-only)
+                return self._send(403, {"error": "approvals send / gate screens / folding upload / loading only"})
             if self.path in _GATEAPP_WRITE:                                   # 0.25.6 item 20: gate-screen writes
                 if role not in ("reports", "full"):
                     return self._send(403, {"error": "not allowed"})
@@ -2779,7 +2784,7 @@ def handler(app):
             if role == "accountant" and self.path not in _STOCK_WRITE + _APPR_SENDER + _LOAD_MAKER:
                 return self._send(403, {"error": "stock count / approvals send only"})
             if self.path in _LOAD_WRITE:                                      # 0.25.6 item 14: loading voucher writes
-                if role not in ("full", "accountant", "production", "loading"):
+                if role not in ("full", "accountant", "production", "loading", "reports"):   # 0.25.7: reports saves too
                     return self._send(403, {"error": "not allowed"})
                 if self.path in ("/api/loading/state", "/api/loading/link") and role != "full":
                     return self._send(403, {"error": "owner only"})

@@ -4509,6 +4509,42 @@ def test_v0255_reports_sender_and_folding_kiosk_are_separate_roles(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v0257_reports_login_also_uploads_folding_and_loading(env):
+    # 0.25.7: the 'reports' login (Tahir, the Production login) also uploads folding forms and saves loading vouchers
+    # — the same as the 'production' folding login — while folding CORRECTIONS stay owner-only. Production unchanged.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"rep": {"role": "reports", "password": weblogin.hash_password("r")},
+                          "fold": {"role": "production", "password": weblogin.hash_password("f")}}
+    code, shutdown = _serve_code(cfg)
+    jp = lambda u, p: ({**_auth(u, p), "Content-Type": "application/json"}, b"{}")
+    try:
+        # reports GETS the upload screen, its missing list, and the loading-voucher reads
+        assert code("/folding", _auth("rep", "r")) == 200
+        assert code("/api/folding/app-missing", _auth("rep", "r")) != 403
+        assert code("/loading", _auth("rep", "r")) != 403
+        assert code("/api/loading", _auth("rep", "r")) != 403
+        # reports POSTS: a folding-form upload and a loading-voucher save are allowed (may 400/500, never 403)
+        h, b = jp("rep", "r")
+        assert code("/api/folding/app-upload", h, b) != 403
+        assert code("/api/loading/save", h, b) != 403
+        # but the owner's folding corrections stay 403 for reports (GET differences + POST action)
+        assert code("/api/folding/differences", _auth("rep", "r")) == 403
+        assert code("/api/folding/action", h, b) == 403
+        # the production folding login is unchanged: uploads yes, corrections no
+        assert code("/api/folding/app-missing", _auth("fold", "f")) != 403
+        hf, bf = jp("fold", "f")
+        assert code("/api/folding/app-upload", hf, bf) != 403
+        assert code("/api/folding/differences", _auth("fold", "f")) == 403
+        assert code("/api/folding/action", hf, bf) == 403
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
 def test_v0255_sender_can_mark_urgent_but_cannot_clear_type_urgent():
     # 0.25.5: the owner chose "urgent + sender-marked". The sender may tick Urgent when sending (stored on the row,
     # OR'd with the type/row flag), and a type-urgent doc can NEVER be un-urgented by leaving the box unticked.
