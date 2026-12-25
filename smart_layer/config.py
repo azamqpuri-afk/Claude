@@ -194,6 +194,14 @@ DEFAULTS = {
         "live_types": [],                         # doc types switched on now (gate passes first); empty = every configured type
         "monthly_pack": True,                     # auto-build a per-month merged PDF per doc type
         "snapshot_round": 3,                      # decimals numbers are rounded to when hashing the ERP snapshot (stable re-sign compare)
+        # 0.25.7 coverage check: a daily morning line "ERP documents not in any approval type: N", so a new document
+        # KIND entered in the ERP is never silently missed. Which ERP tables a doc type covers lives per-type in the
+        # mapping ([approvals.doctypes.<TYPE>].source_tables = ["TM", ...]); any erp_doc_headers table outside that set
+        # (and not in ignore_tables) is counted here. ignore_tables = ERP doc tables handled OUTSIDE approvals on
+        # purpose (or masters that slip into erp_doc_headers), so they do not raise the count. Mill-specific lists stay
+        # in the mapping/ignore config, never in code.
+        "coverage_check": True,                   # set False to drop the morning coverage line
+        "coverage_ignore_tables": [],             # ERP tables to never count as "uncovered" (handled elsewhere / not a doc)
         # The per-doc-type REGISTRY (list SQL, Oracle Reports .rep + param map, the role that may send it, urgent flag and
         # the stamp position) is mill/ERP-specific and lives in the MAPPING under [approvals.doctypes.<TYPE>] - never in code.
     },

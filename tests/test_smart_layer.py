@@ -4509,6 +4509,40 @@ def test_v0255_reports_sender_and_folding_kiosk_are_separate_roles(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v0257_approval_coverage_check():
+    # 0.25.7: the coverage safety net — any ERP document table (erp_doc_headers) that no approval doc type's
+    # source_tables cover (and that isn't ignored) is counted, so a new document KIND is never silently missed.
+    from types import SimpleNamespace
+    from smart_layer.approvals import coverage
+    con = store.open_store(":memory:")                       # erp_doc_headers is a real synced entity (already created)
+    con.executemany("INSERT INTO erp_doc_headers (table_name, trans_no, doc_date) VALUES (?,?,?)",
+                    [("WYGPTM", "1", "2026-12-20"), ("WYGPTM", "2", "2026-12-21"),   # covered by GP_YARN
+                     ("PO_MAIN", "10", "2026-12-22"),                                # NOT covered -> counted
+                     ("CONTM", "3", "2026-12-23"), ("CONTM", "4", "2026-12-23"),     # NOT covered -> counted
+                     ("DMN_MASTER", "x", "2026-12-23")])                             # ignored -> not counted
+    con.commit()
+    # the mapping covers GP_YARN (two tables, case-insensitive); config ignores the master table
+    mapping = SimpleNamespace(approvals={"GP_YARN": {"source_tables": ["wygptm", "WYGPTD"]}})
+    cfg = config.Config(copy.deepcopy(config.DEFAULTS), ROOT)
+    cfg.data["approvals"]["coverage_ignore_tables"] = ["DMN_MASTER"]
+
+    u = coverage.uncovered(con, cfg, mapping)
+    seen = {t["table"]: t["docs"] for t in u["tables"]}
+    assert seen == {"PO_MAIN": 1, "CONTM": 2}            # covered + ignored tables drop out
+    assert u["doc_count"] == 3 and u["table_count"] == 2
+    assert u["tables"][0]["table"] == "CONTM"            # sorted by document count, most first
+    line = coverage.coverage_line(con, cfg, mapping)
+    assert line and "3" in line and "CONTM" in line and "PO_MAIN" in line
+
+    # once every table is covered (or ignored), there is no line
+    mapping2 = SimpleNamespace(approvals={"A": {"source_tables": ["WYGPTM", "WYGPTD", "PO_MAIN", "CONTM"]}})
+    assert coverage.uncovered(con, cfg, mapping2)["tables"] == []
+    assert coverage.coverage_line(con, cfg, mapping2) is None
+    # the check can be switched off
+    cfg.data["approvals"]["coverage_check"] = False
+    assert coverage.coverage_line(con, cfg, mapping) is None
+
+
 def test_v0257_reports_login_also_uploads_folding_and_loading(env):
     # 0.25.7: the 'reports' login (Tahir, the Production login) also uploads folding forms and saves loading vouchers
     # — the same as the 'production' folding login — while folding CORRECTIONS stay owner-only. Production unchanged.

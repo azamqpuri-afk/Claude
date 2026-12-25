@@ -465,6 +465,15 @@ def _safe(fn):
         return None
 
 
+def _coverage_line(con, cfg):
+    """0.25.7: the ERP-document coverage line (document kinds no approval type covers). Guarded: no mapping / no
+    header entity -> None, so a mill without the live-document layer simply shows nothing."""
+    from . import erp as _erp
+    from .approvals import coverage
+    mapping = _erp.Mapping(cfg.path(cfg["erp"]["mapping"]))
+    return coverage.coverage_line(con, cfg, mapping)
+
+
 def _approvals_line(con):
     rows = dict(con.execute("SELECT state, COUNT(*) FROM approvals WHERE COALESCE(finalised,0)=0 GROUP BY state").fetchall() or [])
     waiting = (rows.get("pending", 0) or 0) + (rows.get("final", 0) or 0)
@@ -539,6 +548,7 @@ def morning_lines(cfg, con, d):
     from . import gate_register, loading
     items = [
         (_safe(lambda: _approvals_line(con)), "approvals"),
+        (_safe(lambda: _coverage_line(con, cfg)), "approvals"),
         (_safe(lambda: _folding_line(con, cfg)), "weaving"),
         (_safe(lambda: __import__("smart_layer.folding.appintake", fromlist=["missing_line"]).missing_line(con, cfg)), "weaving"),
         (_safe(lambda: _audit_line(con, cfg, d)), "overview"),
