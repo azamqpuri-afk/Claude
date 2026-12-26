@@ -14,6 +14,10 @@ default map that [edits].table_names can override per mill.
 import re
 from datetime import date, datetime, timedelta
 
+# 0.25.9: parsed WebLogic access-log files, cached by path -> ((size, mtime), events, file_max). A rotated log never
+# changes, so it is parsed once; only the active file (new mtime each sync) is re-read. Shared across requests.
+_LOG_FILE_CACHE = {}
+
 # Default friendly names for the common Dost/Oracle table codes; any mill can override via [edits].table_names.
 # Kept here only as sensible defaults - the core does not depend on these codes existing.
 AREA_NAMES = {"TM": "Voucher", "TD": "Voucher line", "DMN": "Store document", "DDT": "Store line",
@@ -188,10 +192,45 @@ class _WebLogicLog:
         self._events = None                                 # sorted [(epoch, ip)] of lservlet POSTs, parsed lazily
         self._pc_cache = {}                                 # (at[:19], window) -> resolved PC; edits in a burst share a second
 
+    def _parse_file(self, path):
+        """All (epoch, ip) lservlet hits in one access-log file, plus the file's max timestamp. Cached module-wide by
+        (path, size, mtime): a rotated log never changes, so it is parsed once ever; only the active file (new mtime
+        each sync) is re-read. This is the 0.25.9 fix for list_edits spending ~20 s re-parsing 17x5 MB every call."""
+        import os
+        from datetime import datetime as _dt
+        try:
+            st = os.stat(path)
+            sig = (st.st_size, int(st.st_mtime))
+        except OSError:
+            return [], None
+        c = _LOG_FILE_CACHE.get(path)
+        if c and c[0] == sig:
+            return c[1], c[2]
+        events, file_max = [], None
+        try:
+            with open(path, "r", errors="ignore") as fh:
+                for line in fh:
+                    if "lservlet" not in line:
+                        continue
+                    m = self.LINE.match(line)
+                    if not m:
+                        continue
+                    try:
+                        ts = _dt.strptime(m.group(2), "%d/%b/%Y:%H:%M:%S").timestamp()
+                    except ValueError:
+                        continue
+                    file_max = ts if file_max is None else max(file_max, ts)
+                    events.append((ts, m.group(1)))
+        except OSError:
+            return [], None
+        if len(_LOG_FILE_CACHE) > 60:                       # bound the cache (rotated files accumulate over months)
+            _LOG_FILE_CACHE.pop(next(iter(_LOG_FILE_CACHE)))
+        _LOG_FILE_CACHE[path] = (sig, events, file_max)
+        return events, file_max
+
     def _parse(self):
         import glob
         import os
-        from datetime import datetime as _dt
         self._events = []
         if not self.enabled:
             return
@@ -205,28 +244,14 @@ class _WebLogicLog:
         lo, hi = self.lo, self.hi
         kept = 0
         for f in files:
-            file_max = None
-            try:
-                with open(f, "r", errors="ignore") as fh:
-                    for line in fh:
-                        if "lservlet" not in line:
-                            continue
-                        m = self.LINE.match(line)
-                        if not m:
-                            continue
-                        try:
-                            ts = _dt.strptime(m.group(2), "%d/%b/%Y:%H:%M:%S").timestamp()
-                        except ValueError:
-                            continue
-                        file_max = ts if file_max is None else max(file_max, ts)
-                        if (lo is not None and ts < lo) or (hi is not None and ts > hi):
-                            continue
-                        self._events.append((ts, m.group(1)))
-                        kept += 1
-                        if kept >= 800000:                  # safety cap on the IN-RANGE events (a few days' worth)
-                            break
-            except OSError:
-                continue
+            events, file_max = self._parse_file(f)           # cached per (file, size, mtime) — unchanged files are free
+            for ts, ip in events:
+                if (lo is not None and ts < lo) or (hi is not None and ts > hi):
+                    continue
+                self._events.append((ts, ip))
+                kept += 1
+                if kept >= 800000:                          # safety cap on the IN-RANGE events (a few days' worth)
+                    break
             if kept >= 800000:
                 break
             if lo is not None and file_max is not None and file_max < lo:
@@ -429,7 +454,36 @@ def _header_index(con, settings, table):
     return idx
 
 
+_EDITS_CACHE = {}   # (data_version, args) -> result ; the Edits tab recomputes identically until the next sync
+
+
+def _edits_data_version(con):
+    try:
+        row = con.execute("SELECT MAX(synced_at) FROM sync_log").fetchone()
+        return (row[0] if row else None) or None
+    except Exception:
+        return None
+
+
 def list_edits(con, cfg, d0=None, d1=None, user=None, area=None, action=None, doc=None, limit=500):
+    """Cache the whole Edits-tab result per data version (it changes only on a sync) so a re-open or refresh in the
+    same 5-minute window is instant. A deep copy is returned so a caller can't mutate the cache. No sync_log -> no
+    cache (tests compute fresh)."""
+    import copy as _copy
+    ver = _edits_data_version(con)
+    key = (ver, str(d0), str(d1), str(user), str(area), str(action), str(doc), int(limit))
+    if ver is not None and key in _EDITS_CACHE:
+        return _copy.deepcopy(_EDITS_CACHE[key])
+    res = _list_edits(con, cfg, d0, d1, user, area, action, doc, limit)
+    if ver is not None:
+        _EDITS_CACHE[key] = res
+        if len(_EDITS_CACHE) > 24:
+            _EDITS_CACHE.pop(next(iter(_EDITS_CACHE)))
+        return _copy.deepcopy(res)
+    return res
+
+
+def _list_edits(con, cfg, d0=None, d1=None, user=None, area=None, action=None, doc=None, limit=500):
     """The Edits tab list, newest change first. Filters: date range on the CHANGE time (d0..d1), ERP user, area
     (ERP table_name), action (I/U/D), and a document-number search (doc_ref / row_key contains)."""
     if not installed(con):
@@ -597,7 +651,8 @@ def by_user(con, d0=None, d1=None, cfg=None):
     for table, act, usr, rk, pc, chost, osuser in rows:
         who, pcn = usr, pc
         if (not who or who.strip().upper() in s["generic"]) and (table in s["parent"] or str(table).upper() in s["parent"]):
-            headers.setdefault(table, _header_index(con, s, table))   # a detail line: borrow the header user/pc
+            if table not in headers:                        # build the header index once per table (setdefault rebuilt it per row)
+                headers[table] = _header_index(con, s, table)   # a detail line: borrow the header user/pc
             tn = _rowkey_field(rk, "TRANS_NO")
             hd = headers[table].get(tn) if tn else None
             if hd:

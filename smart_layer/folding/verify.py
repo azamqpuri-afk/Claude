@@ -55,7 +55,22 @@ def _cfg_fp(cfg):
         return None
 
 
+def _latest_prod_date(con):
+    """The newest ERP production date — the window production_status defaults to when called with no args. Resolving
+    it up front lets the default caller (_folding_line) and an explicit as_of caller (audit.prodverify) that ask for
+    the same latest day SHARE one cached result instead of each recomputing."""
+    try:
+        row = con.execute("SELECT MAX(prod_date) FROM fold_production WHERE prod_date IS NOT NULL").fetchone()
+        return str(row[0])[:10] if row and row[0] else None
+    except Exception:
+        return None
+
+
 def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
+    if as_of is None and d_from is None and d_to is None:   # normalise the default to the latest ERP day so the
+        latest = _latest_prod_date(con)                     # no-arg and explicit-latest callers share the cache entry
+        if latest:
+            as_of = latest
     ver = _data_version(con)
     fp = _cfg_fp(cfg)
     cacheable = ver is not None and fp is not None

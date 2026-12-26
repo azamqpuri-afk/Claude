@@ -194,7 +194,7 @@ def _build_scb_index(con):
             mon.setdefault(str(code), []).append((rd, shift, (m or 0), sec))
     except Exception:
         pass
-    return {"stops": stops, "mon": mon}
+    return {"stops": stops, "mon": mon, "win": {}, "seg": {}}   # win/seg: memo of window/segment results within the call
 
 
 @_ctxlib.contextmanager
@@ -301,6 +301,11 @@ def _window_meters(con, code, win_start, win_end):
     (window running sec in this shift) x that rate. Returns metres or None when no shift overlaps."""
     if win_end <= win_start:
         return None
+    ix = _idx(con)
+    if ix is not None:                                     # memo: the same (loom, window) recurs across sub-rolls
+        wk = (str(code), win_start, win_end)
+        if wk in ix["win"]:
+            return ix["win"][wk]
     lo_d = (win_start.date() - timedelta(days=1)).isoformat()
     hi_d = win_end.date().isoformat()
     rows = _monitor_rows(con, code, lo_d, hi_d)
@@ -330,7 +335,10 @@ def _window_meters(con, code, win_start, win_end):
         run_in_win = max(0.0, _overlap_sec(s0, s1, win_start, win_end)
                          - _stopped_sec(stops, max(s0, win_start), min(s1, win_end)))
         total += run_in_win * rate
-    return round(total, 1) if any_overlap else None
+    res = round(total, 1) if any_overlap else None
+    if ix is not None:
+        ix["win"][wk] = res
+    return res
 
 
 def _snap_cut(con, code, cut_dt, which):
@@ -373,6 +381,11 @@ def _running_segments(con, code, lo_dt, hi_dt):
     forward and find where a target number of metres is reached (cut-time inference)."""
     if hi_dt <= lo_dt:
         return []
+    ix = _idx(con)
+    if ix is not None:                                     # memo: cut-time inference revisits the same loom windows
+        sk = (str(code), lo_dt, hi_dt)
+        if sk in ix["seg"]:
+            return ix["seg"][sk]
     lo_d = (lo_dt.date() - timedelta(days=1)).isoformat()
     hi_d = hi_dt.date().isoformat()
     rows = _monitor_rows(con, code, lo_d, hi_d)
@@ -413,6 +426,8 @@ def _running_segments(con, code, lo_dt, hi_dt):
         for a0, a1 in cuts:
             segs.append((a0, a1, rate))
     segs.sort(key=lambda s: s[0])
+    if ix is not None:
+        ix["seg"][sk] = segs
     return segs
 
 
