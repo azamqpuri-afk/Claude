@@ -98,17 +98,18 @@ def _ensure(con, doc_type, erp_no, erp_date, urgent):
     return current(con, doc_type, erp_no)
 
 
-def mark_final(con, doc_type, erp_no, erp_date, who, urgent=False):
-    """The sender marks a doc Final (ready for the owner). Records the send time (for the urgent reminder). Refuses a
-    doc already signed or mid-approval: an approved doc must be withdrawn (or flip to 'changed' on an ERP edit) before
-    it can be re-sent, so the sender can never re-queue something already signed. Returns the row unchanged on refusal."""
+def mark_final(con, doc_type, erp_no, erp_date, who, urgent=False, sent_hash=None):
+    """The sender marks a doc Final (ready for the owner). Records the send time (for the urgent reminder) and, when
+    given, the ERP snapshot hash AT SEND (so approve() can refuse a doc whose ERP content changed afterwards). Refuses
+    a doc already signed or mid-approval; returns the row unchanged on refusal."""
     r = _ensure(con, doc_type, erp_no, erp_date, urgent)
     if r["state"] in ("approved", "pending_approve"):
         return r
     now = _now()
     with con:
         con.execute("UPDATE approvals SET state='final', sender=?, sent_at=?, urgent=?, reason=NULL, reminded_at=NULL, "
-                    "updated_at=? WHERE id=?", (who, now, 1 if urgent else 0, now, r["id"]))
+                    "sent_hash=?, updated_at=? WHERE id=?",
+                    (who, now, 1 if urgent else 0, sent_hash, now, r["id"]))
     return current(con, doc_type, erp_no)
 
 
@@ -251,12 +252,27 @@ def undo_approve(con, doc_type, erp_no):
     return current(con, doc_type, erp_no)
 
 
+def release_failed(con, doc_type, erp_no):
+    """After the retries are exhausted, return a stuck 'pending_approve' doc to 'final' (awaiting) but KEEP its error,
+    so the owner sees the failure on the card ('Signing failed: <reason> — tap Approve to retry') instead of a
+    permanent 'Approving…'. decided_at is cleared so finalize won't pick it up again until the owner re-approves."""
+    r = current(con, doc_type, erp_no)
+    if not r or r["state"] != "pending_approve":
+        return r
+    now = _now()
+    with con:
+        con.execute("UPDATE approvals SET state='final', decided_at=NULL, updated_at=? WHERE id=?", (now, r["id"]))
+    return current(con, doc_type, erp_no)
+
+
 def due_approvals(con, undo_seconds):
     """The (doc_type, erp_no, decided_by) of docs whose undo window has elapsed - ready for the real approve."""
     from datetime import timedelta
     cutoff = (datetime.now() - timedelta(seconds=int(undo_seconds or 0))).isoformat(sep=" ", timespec="seconds")
     cur = con.execute("SELECT doc_type, erp_no, decided_by FROM approvals WHERE state='pending_approve' "
-                      "AND decided_at IS NOT NULL AND decided_at <= ?", (cutoff,))
+                      "AND decided_at IS NOT NULL AND decided_at <= ? "
+                      "ORDER BY COALESCE(urgent,0) DESC, COALESCE(erp_date,'') ASC, decided_at ASC",  # urgent (outward) first
+                      (cutoff,))
     return [(r[0], r[1], r[2]) for r in cur.fetchall()]
 
 

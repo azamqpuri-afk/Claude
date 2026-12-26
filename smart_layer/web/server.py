@@ -347,12 +347,15 @@ class App:
         threading.Timer(secs + 0.5, self._approvals_finalize).start()
         return {"ok": True, "state": "pending_approve", "undo_seconds": secs}
 
-    def _approvals_finalize(self):
+    def _approvals_finalize(self, _retry=0):
         """Run the real approve for every undo window that has elapsed (the delayed job, and a restart backstop). The
         finalize lock serializes this so a bulk approve and any single approve never fetch/stamp/Drive in parallel
-        (the owner's rule, and it keeps rwservlet + the pdfium lock + Drive strictly one-at-a-time)."""
-        from ..approvals import flow
+        (the owner's rule, and it keeps rwservlet + the pdfium lock + Drive strictly one-at-a-time). A doc that fails
+        is retried a couple of times 60 s apart; if it still fails it is returned to 'awaiting' with the error visible
+        on the card, so the owner never sees a permanent 'Approving…'."""
+        from ..approvals import flow, engine
         from .. import outbox
+        failed = []
         with self._finalize_lock:
             con = self._astore()
             try:
@@ -362,10 +365,19 @@ class App:
                 for dt, no, ok, err in res or []:
                     if not ok:
                         print(f"[approvals] finalize {dt} {no} FAILED: {err}"[:200], flush=True)
+                        failed.append((dt, no))
+                if failed and _retry >= 2:                  # retries exhausted -> un-stick: back to awaiting, error shown
+                    for dt, no in failed:
+                        try:
+                            engine.release_failed(con, dt, no)
+                        except Exception:
+                            pass
             except Exception as e:
                 print(f"[approvals] finalize error {type(e).__name__}: {e}"[:200], flush=True)
             finally:
                 con.close()
+        if failed and _retry < 2:                           # retry outside the lock, 60 s apart (max 2 retries)
+            threading.Timer(60.0, lambda: self._approvals_finalize(_retry + 1)).start()
 
     def approvals_approve_batch(self, items, who):
         """0.25.10 (owner): bulk approve. Enter the undo window for all approvable docs now (fast), then one delayed
@@ -411,23 +423,26 @@ class App:
             return {"ok": True, "active": False}
         con = self._astore()
         try:
-            signed = pending = failed = 0
+            signed = pending = 0
+            failed_items = []
             for it in b["items"]:
-                r = engine.current(con, it["doc_type"], it["erp_no"])
-                st = (r or {}).get("state")
+                r = engine.current(con, it["doc_type"], it["erp_no"]) or {}
+                st = r.get("state")
+                err = r.get("error")
                 if st == "approved":
                     signed += 1
+                elif err:                                   # an error is recorded -> failed (still retrying, or released)
+                    failed_items.append({"doc_type": it["doc_type"], "erp_no": it["erp_no"], "reason": str(err)[:200]})
                 elif st == "pending_approve":
-                    pending += 1 if not (r or {}).get("error") else 0
-                    failed += 1 if (r or {}).get("error") else 0
-                elif st == "final":                         # undone
-                    pass
+                    pending += 1
+                # state 'final' with no error = undone by the owner; not counted
         finally:
             con.close()
         import time as _t
         total = b.get("total", len(b["items"]))
+        failed = len(failed_items)
         return {"ok": True, "active": True, "total": total, "signed": signed, "pending": pending,
-                "failed": failed, "done": (signed + failed) >= total,
+                "failed": failed, "failed_items": failed_items, "done": (signed + failed) >= total and pending == 0,
                 "undo_left": max(0, int(b["undo_until"] - _t.time()))}
 
     def approvals_undo(self, doc_type, erp_no):

@@ -386,7 +386,8 @@ def missing_line(con, cfg, as_of=None):
     """A morning info line when yesterday's (or an earlier due) attendance page has no photo."""
     if not gate_app.enabled(cfg):
         return ""
-    miss = missing_attendance(con, cfg, as_of, start=(date.today() - timedelta(days=3)).isoformat())
+    ref = as_of if hasattr(as_of, "isoformat") else (date.fromisoformat(str(as_of)[:10]) if as_of else date.today())
+    miss = missing_attendance(con, cfg, as_of, start=(ref - timedelta(days=3)).isoformat())   # look back FROM as_of, not today
     if not miss:
         return ""
     from .dates import dmy

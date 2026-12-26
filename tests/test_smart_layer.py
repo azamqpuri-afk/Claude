@@ -4516,6 +4516,40 @@ def test_v0259_approvals_bulk_approve():
     assert ap.current(con, "GP_YARN", k("704"))["state"] == "pending_approve"   # failed doc stays, retried next sweep
 
 
+def test_v0259_bulk_approve_changed_and_urgent():
+    # 0.25.10: a doc edited in the ERP AFTER it was sent is classified 'changed' (not approved) and approve() refuses
+    # to sign the new content; urgent (outward) docs are finalised first.
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, yarn_name, bags) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-02", "801", "IGP_YARN", "A", "34 PC", 10),       # inward -> not urgent
+                     ("2026-12-02", "802", "OGP_YARN", "B", "34 PC", 20)])      # outward -> urgent
+    con.commit()
+    cfg = config.Config({"approvals": {"undo_seconds": 10, "snapshot_round": 3}}, ROOT)
+    kk = lambda n: ("OGP_YARN-" if n == "802" else "IGP_YARN-") + n + "-20261202"
+    # send both through the real sender path so sent_hash is stored
+    flow.send_for_approval(con, cfg, m, "GP_YARN", kk("801"), "rauf", "accountant")
+    flow.send_for_approval(con, cfg, m, "GP_YARN", kk("802"), "rauf", "accountant")
+    # edit 801 in the ERP after it was sent -> snapshot changes
+    con.execute("UPDATE yarn_movements SET bags = 999 WHERE gatepass_no = '801'")
+    con.commit()
+    res = flow.request_approve_batch(con, cfg, m, [{"doc_type": "GP_YARN", "erp_no": kk("801")},
+                                                   {"doc_type": "GP_YARN", "erp_no": kk("802")}], "owner")
+    assert {x["erp_no"] for x in res["changed"]} == {kk("801")}          # the edited doc -> changed, not approved
+    assert {x["erp_no"] for x in res["requested"]} == {kk("802")}        # the unchanged one entered the window
+    # approve() itself refuses the changed doc (applies to single approve too)
+    ap.start_approve(con, "GP_YARN", kk("801"), "owner")
+    with pytest.raises(flow.ApprovalError):
+        flow.approve(con, cfg, m, "GP_YARN", kk("801"), "owner",
+                     fetch_fn=lambda dc, b, row: (b"%PDF-", "u"), drive_obj=object(), signature=b"x")
+    # urgent-first: 802 (outward, urgent) comes before any inward in the finalize order
+    con.execute("UPDATE approvals SET decided_at='2000-01-01 00:00:00' WHERE state='pending_approve'")
+    con.commit()
+    order = [no for _dt, no, _who in ap.due_approvals(con, 10)]
+    assert order and order[0] == kk("802")                               # urgent signed first
+
+
 def test_v0259_bulk_approve_is_owner_only(env):
     # 0.25.10: the bulk-approve endpoints are owner-only — a sender (reports) POST is rejected.
     from smart_layer import weblogin

@@ -110,7 +110,9 @@ def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True
         cur = engine.current(con, doc_type, erp_no)
         if cur and cur["state"] in ("approved", "pending_approve"):
             raise ApprovalError(f"{doc_type} {erp_no} is already approved - withdraw it first to re-send")
-        r = engine.mark_final(con, doc_type, erp_no, erp_date, who, urgent=urgent)
+        nd = int(cfg["approvals"].get("snapshot_round", 3) or 3)            # the ERP snapshot AT SEND, to catch later edits
+        sent_hash = engine.snapshot_hash(snapshot_fields(row), nd)
+        r = engine.mark_final(con, doc_type, erp_no, erp_date, who, urgent=urgent, sent_hash=sent_hash)
         if notify:
             notify_final(con, cfg, doc_type, erp_no, {**row, "urgent": urgent})   # push on the EFFECTIVE flag (sender-marked too)
         return r
@@ -214,6 +216,9 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
     snap_hash = engine.snapshot_hash(snap, nd)
     snap_json = engine.canon(snap, nd)
     erp_date = str(row.get("erp_date") or "")[:10]
+    sent_hash = cur.get("sent_hash")                       # 0.25.10: refuse to sign content that changed after it was sent
+    if sent_hash and sent_hash != snap_hash:
+        raise ApprovalError(f"{doc_type} {erp_no}: changed since sent — open it")
 
     # 1. the exact ERP print, read-only (whitelisted to this type's report + params); keep only the signed page(s)
     base = acfg.get("rwservlet_base") or ""
@@ -556,6 +561,14 @@ def request_approve_batch(con, cfg, mapping, items, who):
             if st == "changed":
                 changed.append({"doc_type": dt, "erp_no": no, "reason": "changed since sent — open it"})
                 continue
+            sh = (cur or {}).get("sent_hash")              # a 'final'/'pending' doc whose ERP changed since send
+            if sh:
+                row = find_row(con, reg.get(dt), no)
+                if row is not None:
+                    nd = int(cfg["approvals"].get("snapshot_round", 3) or 3)
+                    if engine.snapshot_hash(snapshot_fields(row), nd) != sh:
+                        changed.append({"doc_type": dt, "erp_no": no, "reason": "changed since sent — open it"})
+                        continue
             if st == "pending_approve":                    # already in the window -> count it, no-op
                 requested.append({"doc_type": dt, "erp_no": no})
                 by_type[name] = by_type.get(name, 0) + 1
