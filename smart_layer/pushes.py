@@ -302,24 +302,29 @@ def beam_sizer_alerts(cfg, con):
     return sent
 
 
-def _live_says_running(con, loom, dur_min):
+def _live_says_running(con, loom, dur_min, now, fresh_s):
     """Cross-check an OPEN (NULL-restart) loom_stops row against the live scoreboard poll (loom_monitor_live). The
     scoreboard sometimes leaves a stop open even though the loom kept running, so a NULL restart alone must not alert.
-    Returns True when the live row CONTRADICTS a still-open stop — i.e. the loom is actually running — by any of:
+    Returns True when a FRESH live row CONTRADICTS a still-open stop — i.e. the loom is actually running — by any of:
       • rpm > 0 (the loom is turning), or
       • stop_code = 99 (the monitor's 'running' code), or
-      • the shift's TOTAL stopped_sec is less than the claimed open-stop duration (one continuous stop that long is
-        impossible if the loom stopped less than that in the whole shift — catches the phantom-stop case).
-    Returns False when the live row agrees the loom is stopped, and None when there is no live data for the loom (then
-    the caller keeps its existing freshness-based behaviour, so a mill without loom_monitor_live is unaffected)."""
+      • stopped_sec is clearly below the part of the stop that falls inside the CURRENT shift. stopped_sec resets at
+        shift_start, so it is compared with min(dur, now - shift_start), not the whole stop — otherwise a stop that
+        spans a shift change looks 'too short' and a genuinely down loom would be silenced.
+    Returns False when the live row agrees the loom is stopped, and None when there is no USABLE live data — no row, or
+    a STALE row (updated_at older than fresh_s, e.g. the scoreboard PC is off / the copy is stuck) — so the caller
+    keeps its existing freshness-based behaviour and a stale/absent live board can never hide a real stop."""
     try:
-        row = con.execute("SELECT rpm, stop_code, stopped_sec FROM loom_monitor_live WHERE loom_code = ?",
-                          (str(loom),)).fetchone()
+        row = con.execute("SELECT rpm, stop_code, stopped_sec, shift_start, updated_at FROM loom_monitor_live "
+                          "WHERE loom_code = ?", (str(loom),)).fetchone()
     except Exception:
         return None                                         # table not present at this mill
     if row is None:
         return None
-    rpm, stop_code, stopped_sec = row
+    rpm, stop_code, stopped_sec, shift_start, updated_at = row
+    udt = _stop_dt(updated_at)                              # trust the live row only while it is fresh
+    if udt is None or (now - udt).total_seconds() > fresh_s:
+        return None
     try:
         if rpm is not None and float(rpm) > 0:
             return True
@@ -327,11 +332,14 @@ def _live_says_running(con, loom, dur_min):
         pass
     if str(stop_code).strip() in ("99", "99.0"):            # the monitor's running code
         return True
-    try:                                                    # a single stop can't be longer than the shift's total stop time
-        if stopped_sec is not None and float(stopped_sec) < dur_min * 60.0:
-            return True
-    except (TypeError, ValueError):
-        pass
+    sdt = _stop_dt(shift_start)                             # rule (c): bound to the current shift (stopped_sec resets at shift_start)
+    if stopped_sec is not None and sdt is not None:
+        try:
+            in_shift = min(dur_min * 60.0, (now - sdt).total_seconds())
+            if float(stopped_sec) < in_shift - 120.0:       # clearly below the in-shift stop time (120 s tolerance)
+                return True
+        except (TypeError, ValueError):
+            pass
     return False
 
 
@@ -369,8 +377,8 @@ def _stop_candidates(con, cfg, now, mins):
                 if i != len(eps) - 1 or not data_fresh:
                     continue
                 dur, is_open = (now - ep["start"]).total_seconds() / 60.0, True
-                if _live_says_running(con, loom, dur):      # the scoreboard left the stop open but the loom is running
-                    continue                                # -> never alert on a phantom open stop
+                if _live_says_running(con, loom, dur, now, fresh_s):   # scoreboard left it open but the loom is running
+                    continue                                # -> never alert on a phantom open stop (fresh live row only)
             else:
                 dur, is_open = (ep["end"] - ep["start"]).total_seconds() / 60.0, False
             if dur >= mins:

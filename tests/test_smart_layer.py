@@ -2514,22 +2514,55 @@ def test_v0257_long_stop_skips_loom_running_on_live_board():
     try:
         con = store.open_store(":memory:")
         con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
-                        [("35", "LOOM-35"), ("36", "LOOM-36"), ("37", "LOOM-37"), ("40", "LOOM-40")])
-        # each of 35/36/37 has a single OPEN stop 2h+ ago; loom 40's recent restart keeps the scoreboard copy fresh
+                        [("35", "LOOM-35"), ("36", "LOOM-36"), ("37", "LOOM-37"), ("38", "LOOM-38"), ("40", "LOOM-40")])
+        # 35/36/37/38 each have a single OPEN stop 2h+ ago; loom 40's recent restart keeps the scoreboard copy fresh
         con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
                         [("2026-12-26", "35", "2026-12-26 14:18:00", None),      # loom running -> rpm>0 : must NOT alert
-                         ("2026-12-26", "36", "2026-12-26 14:18:00", None),      # low total stopped_sec : must NOT alert
+                         ("2026-12-26", "36", "2026-12-26 14:18:00", None),      # low in-shift stopped_sec : must NOT alert
                          ("2026-12-26", "37", "2026-12-26 14:18:00", None),      # live says stopped : MUST alert
+                         ("2026-12-26", "38", "2026-12-26 14:18:00", None),      # STALE live row (rpm>0) : MUST alert
                          ("2026-12-26", "40", "2026-12-26 16:20:00", "2026-12-26 16:21:00")])  # keeps the copy fresh
-        con.executemany("INSERT INTO loom_monitor_live (loom_code, rpm, stop_code, stopped_sec) VALUES (?,?,?,?)",
-                        [("35", 170, "99", 1929),            # turning + running code -> running
-                         ("36", 0, "07", 1929),              # rpm 0 but only 1929 s stopped all shift << claimed 2h07m
-                         ("37", 0, "07", 9000)])             # genuinely stopped: 0 rpm, non-running code, long stopped_sec
+        # live board: shift_start 06:00; updated_at fresh (16:24) except loom 38 which is hours stale (12:00)
+        con.executemany("INSERT INTO loom_monitor_live (loom_code, rpm, stop_code, stopped_sec, shift_start, updated_at) "
+                        "VALUES (?,?,?,?,?,?)",
+                        [("35", 170, "99", 1929, "2026-12-26 06:00:00", "2026-12-26 16:24:00"),   # turning + running code
+                         ("36", 0, "07", 1929, "2026-12-26 06:00:00", "2026-12-26 16:24:00"),     # 1929 s << in-shift stop time
+                         ("37", 0, "07", 30000, "2026-12-26 06:00:00", "2026-12-26 16:24:00"),    # stopped_sec consistent w/ being down
+                         ("38", 300, "99", 0, "2026-12-26 06:00:00", "2026-12-26 12:00:00")])     # says running, but 4h STALE -> ignore
         con.commit()
+        # (A) the reported case, now 16:25
         n = P.long_stops(cfg, con, now=_dtm(2026, 12, 26, 16, 25, 0))
         titles = " ".join(t for t, _b, _k in sent)
         assert "LOOM-35" not in titles and "LOOM-36" not in titles    # phantom open stops on running looms suppressed
-        assert n == 1 and "LOOM-37" in titles                         # the real stop still alerts
+        assert "LOOM-37" in titles and "LOOM-38" in titles            # real stop + stale-row loom still alert
+    finally:
+        P.notify.send = orig
+
+
+def test_v0257_long_stop_shift_boundary_still_alerts():
+    # peer review of _live_says_running: rule (c) must not false-suppress a stop that spans a shift change (stopped_sec
+    # resets at shift_start), and a STALE live row must never hide a real stop.
+    from datetime import datetime as _dtm
+    import smart_layer.pushes as P
+    cfg = {"notify": {}, "monitor": {"long_stop_minutes": 120, "long_stop_lookback_days": 2,
+                                     "long_stop_fresh_minutes": 40, "long_stop_summary_over": 3, "long_stop_daily_cap": 10}}
+    sent = []
+    orig = P.notify.send
+    P.notify.send = lambda cfg, title, body, **k: sent.append((title, body, k))
+    try:
+        con = store.open_store(":memory:")
+        con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)", [("50", "LOOM-50"), ("51", "LOOM-51")])
+        # loom 50 stopped 05:00 and is still down at 07:00 (dur 120). The 06:00 shift's stopped_sec is only ~3600 s
+        # (the hour inside this shift), which is < the whole 7200 s stop — the OLD rule (c) wrongly suppressed it.
+        con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
+                        [("2026-12-26", "50", "2026-12-26 05:00:00", None),
+                         ("2026-12-26", "51", "2026-12-26 06:55:00", "2026-12-26 06:56:00")])     # keeps the copy fresh
+        con.execute("INSERT INTO loom_monitor_live (loom_code, rpm, stop_code, stopped_sec, shift_start, updated_at) "
+                    "VALUES (?,?,?,?,?,?)",
+                    ("50", 0, "07", 3600, "2026-12-26 06:00:00", "2026-12-26 06:59:00"))          # ~1h of stop this shift, still down
+        con.commit()
+        n = P.long_stops(cfg, con, now=_dtm(2026, 12, 26, 7, 0, 0))
+        assert n == 1 and any("LOOM-50" in t for t, _b, _k in sent)   # genuine cross-shift stop still alerts
     finally:
         P.notify.send = orig
 
