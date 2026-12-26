@@ -29,14 +29,10 @@ _PS_CACHE = {}
 
 
 def _data_version(con):
-    """The latest sync time — the cache invalidates when it changes. None (no sync_log yet, e.g. in tests) means DON'T
-    cache: compute fresh every call, so behaviour is identical to before the cache."""
-    try:
-        row = con.execute("SELECT MAX(synced_at) FROM sync_log").fetchone()
-        v = (row[0] if row else None)
-        return v or None
-    except Exception:
-        return None
+    """Store-scoped cache version = (db path, latest sync time). None for an in-memory DB (tests) or no sync_log yet:
+    then DON'T cache — compute fresh, identical to before the cache. Scoping by path stops two in-memory test stores
+    that share a sync time from reading each other's cached result."""
+    return _rolls._scb_data_ver(con)
 
 
 def _cfg_fp(cfg):

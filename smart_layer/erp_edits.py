@@ -458,9 +458,22 @@ _EDITS_CACHE = {}   # (data_version, args) -> result ; the Edits tab recomputes 
 
 
 def _edits_data_version(con):
+    # store-scoped (db path + latest sync time); None for an in-memory DB (tests) -> compute fresh, no cross-store reuse
+    def _path():
+        try:
+            for _seq, name, fname in con.execute("PRAGMA database_list"):
+                if name == "main":
+                    return fname or ""
+        except Exception:
+            return ""
+        return ""
+    path = _path()
+    if not path:
+        return None
     try:
         row = con.execute("SELECT MAX(synced_at) FROM sync_log").fetchone()
-        return (row[0] if row else None) or None
+        v = (row[0] if row else None) or None
+        return (path, v) if v else None
     except Exception:
         return None
 

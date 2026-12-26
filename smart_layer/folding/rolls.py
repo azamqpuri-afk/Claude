@@ -175,17 +175,31 @@ import contextlib as _ctxlib
 # turns ~226k SQL round-trips + datetime re-parses into in-memory list scans. The index is keyed by id(con) and lives
 # only inside a `with scb_index(con):` block; the low-level helpers use it when present and otherwise run the exact
 # same SQL as before, so any caller that does not opt in is byte-for-byte unchanged.
-_SCB_IDX = {}
+_SCB_IDX = {}          # id(con) -> the index active during one computation (for the low-level helpers)
+_SCB_BY_VER = {}       # data version -> built index, reused across requests until the next sync changes the version
+
+
+def _fast_dt(v):
+    """Parse a stored timestamp quickly (datetime.fromisoformat handles 'YYYY-MM-DD[ T]HH:MM:SS'), falling back to the
+    general _dt for odd formats. Building the index parses ~120k timestamps, so this matters."""
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v)[:19].replace("T", " "))
+    except ValueError:
+        return _dt(v)
 
 
 def _build_scb_index(con):
-    stops, mon = {}, {}
+    stops, sdts, mon = {}, {}, {}
     try:
         for code, st, rt in con.execute(
                 "SELECT loom_code, stop_time, restart_time FROM loom_stops ORDER BY loom_code, stop_time"):
-            sdt = _dt(st)
+            sdt = _fast_dt(st)
             if sdt is not None:
-                stops.setdefault(str(code), []).append((sdt, _dt(rt)))
+                c = str(code)
+                stops.setdefault(c, []).append((sdt, _fast_dt(rt)))
+                sdts.setdefault(c, []).append(sdt)          # parallel sorted start-times, for bisect in _loom_stops
     except Exception:
         pass
     try:
@@ -194,22 +208,57 @@ def _build_scb_index(con):
             mon.setdefault(str(code), []).append((rd, shift, (m or 0), sec))
     except Exception:
         pass
-    return {"stops": stops, "mon": mon, "win": {}, "seg": {}}   # win/seg: memo of window/segment results within the call
+    return {"stops": stops, "sdts": sdts, "mon": mon, "win": {}, "seg": {}}
+
+
+def _db_path(con):
+    """The main database file path, or '' for an in-memory DB. Cross-request caches key on it so two different stores
+    (e.g. separate in-memory test DBs) that happen to share a sync time can never read each other's cached result."""
+    try:
+        for _seq, name, fname in con.execute("PRAGMA database_list"):
+            if name == "main":
+                return fname or ""
+    except Exception:
+        return ""
+    return ""
+
+
+def _scb_data_ver(con):
+    # a stable per-store version: the main DB path + the latest sync time. '' path (in-memory) -> not cross-request
+    # cacheable (returns None), so tests always build/compute fresh and stay byte-identical.
+    path = _db_path(con)
+    if not path:
+        return None
+    try:
+        row = con.execute("SELECT MAX(synced_at) FROM sync_log").fetchone()
+        v = (row[0] if row else None) or None
+        return (path, v) if v else None
+    except Exception:
+        return None
 
 
 @_ctxlib.contextmanager
 def scb_index(con):
-    """Load loom_stops + loom_monitor once for a heavy scoreboard computation. Nested uses share one index; only the
-    outermost builds and clears it. Read-only snapshot, so results are identical to the per-call SQL."""
+    """Make a loom_stops + loom_monitor index available to the scoreboard helpers for the duration of the block. Built
+    ONCE per data version and reused across requests (cleared when the next sync changes the version); nested uses
+    share it. Read-only snapshot, so results are identical to the per-call SQL."""
     key = id(con)
-    outer = key not in _SCB_IDX
-    if outer:
-        _SCB_IDX[key] = _build_scb_index(con)
-    try:
+    if key in _SCB_IDX:                                    # nested: reuse the active index
         yield _SCB_IDX[key]
+        return
+    ver = _scb_data_ver(con)
+    if ver is not None and ver in _SCB_BY_VER:
+        idx = _SCB_BY_VER[ver]
+    else:
+        idx = _build_scb_index(con)
+        if ver is not None:
+            _SCB_BY_VER.clear()                            # one version at a time; the old snapshot is dead after a sync
+            _SCB_BY_VER[ver] = idx
+    _SCB_IDX[key] = idx
+    try:
+        yield idx
     finally:
-        if outer:
-            _SCB_IDX.pop(key, None)
+        _SCB_IDX.pop(key, None)                            # drop the per-computation handle; the ver cache lives on
 
 
 def _idx(con):
@@ -266,9 +315,17 @@ def _loom_stops(con, code, lo_dt, hi_dt):
     """loom_stops (stop_dt, restart_dt|None) that overlap [lo, hi], oldest first. An open stop (NULL restart) is kept
     so the caller can treat it as 0 running-seconds effect per the mill's rule."""
     ix = _idx(con)
-    if ix is not None:                                     # in-memory: the per-loom list is already parsed + sorted
-        return [(sdt, rdt) for sdt, rdt in ix["stops"].get(str(code), [])
-                if sdt <= hi_dt and (rdt is None or rdt >= lo_dt)]
+    if ix is not None:                                     # in-memory: bisect the sorted start-times, don't rescan all
+        c = str(code)
+        allst = ix["stops"].get(c, [])
+        sdts = ix["sdts"].get(c, [])
+        import bisect
+        hi_i = bisect.bisect_right(sdts, hi_dt)            # stops with start <= hi are allst[:hi_i]
+        # a stop overlaps [lo, hi] when restart >= lo (or it is open). Closed stops here are short, so one that reaches
+        # lo starts no earlier than lo - 2 days; scan from there. Open stops (restart None) are included too and are
+        # ignored by every caller's running-time math, so the exact lower cutoff for them does not change any result.
+        lo_i = bisect.bisect_left(sdts, lo_dt - timedelta(days=2))
+        return [(sdt, rdt) for sdt, rdt in allst[lo_i:hi_i] if rdt is None or rdt >= lo_dt]
     try:
         rows = con.execute(
             "SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? "
@@ -630,11 +687,41 @@ def date_review(con, cfg):
     return out
 
 
+_ASM_CACHE = {}        # (data version, cfg fingerprint, as_of) -> assembled rolls ; changes only on a sync
+
+
+def _asm_cfg_fp(cfg):
+    import json
+    def sect(name):
+        try:
+            s = cfg[name]
+            return dict(s) if hasattr(s, "items") else s
+        except Exception:
+            return None
+    try:
+        return json.dumps([sect("folding"), sect("prodcheck"), sect("prodverify")], sort_keys=True, default=str)
+    except Exception:
+        return None
+
+
 def assemble(con, cfg, as_of=None):
     """Group the readings into rolls and reconcile each against the ERP and scoreboard. Returns a list of roll dicts
-    (not yet persisted) - the testable core. Pairing, the 7 checks and the status all happen here."""
+    (not yet persisted) - the testable core. Pairing, the 7 checks and the status all happen here. Memoised per data
+    version (it changes only on a sync); a deep copy is returned so a caller can't corrupt the cache."""
+    import copy as _copy
+    ver = _scb_data_ver(con)
+    fp = _asm_cfg_fp(cfg)
+    key = (ver, fp, str(as_of))
+    if ver is not None and fp is not None and key in _ASM_CACHE:
+        return _copy.deepcopy(_ASM_CACHE[key])
     with scb_index(con):                                   # 0.25.9: load stops+monitor once (nested call reuses it)
-        return _assemble(con, cfg, as_of)
+        res = _assemble(con, cfg, as_of)
+    if ver is not None and fp is not None:
+        _ASM_CACHE[key] = res
+        if len(_ASM_CACHE) > 12:
+            _ASM_CACHE.pop(next(iter(_ASM_CACHE)))
+        return _copy.deepcopy(res)
+    return res
 
 
 def _assemble(con, cfg, as_of=None):

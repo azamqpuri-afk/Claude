@@ -3702,6 +3702,27 @@ def test_v0259_scoreboard_index_matches_sql_and_is_fast():
     assert _time.time() - t0 < 10.0                                   # ~22k window computations stay well under 10 s
 
 
+def test_v0259_caches_are_store_scoped(tmp_path):
+    # 0.25.9 (dashboard speed): the per-data-version caches (scb_index, production_status, assemble, list_edits) are
+    # reused across requests, so their key must be store-scoped — two different file stores that happen to share a
+    # sync time must never read each other's cached result. In-memory stores never cross-request-cache.
+    from smart_layer.folding import rolls, verify
+
+    def mk(p):
+        con = store.open_store(str(p))
+        con.execute("INSERT INTO sync_log (entity, synced_at, since, rows) VALUES ('e','2026-12-26 10:00:00','',1)")
+        con.commit()
+        return con
+    a, b = mk(tmp_path / "a.db"), mk(tmp_path / "b.db")
+    va, vb = rolls._scb_data_ver(a), rolls._scb_data_ver(b)
+    assert va and vb and va != vb                          # same sync time, different store -> distinct keys
+    assert verify._data_version(a) == va                   # verify + rolls agree on the version
+    mem = store.open_store(":memory:")
+    mem.execute("INSERT INTO sync_log (entity, synced_at, since, rows) VALUES ('e','2026-12-26 10:00:00','',1)")
+    mem.commit()
+    assert rolls._scb_data_ver(mem) is None                # in-memory -> not cross-request cached (compute fresh)
+
+
 def test_v0259_store_is_wal_with_busy_timeout(tmp_path):
     # 0.25.9 (dashboard speed): dashboard reads must not wait on the 5-minute sync's write lock. WAL lets readers run
     # during a write; busy_timeout keeps a brief contended read from erroring. Guard both so a future change can't
