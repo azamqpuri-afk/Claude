@@ -157,6 +157,45 @@ class App:
         self._syncing = False
         self._sync_info = {"running": False, "kind": None, "finished_at": None, "error": None}
         self._amap = None                                   # 0.25 Approvals: cached doctype-registry mapping
+        self._resp_cache = {}                               # 0.25.9: cached GET responses (/api/today,/api/data) per sync
+        self._resp_ver = None
+
+    def _store_ver(self, con):
+        """Store-scoped data version = (db path, latest sync time). None for an in-memory DB (no cross-request cache)."""
+        try:
+            path = ""
+            for _s, nm, fn in con.execute("PRAGMA database_list"):
+                if nm == "main":
+                    path = fn or ""
+            if not path:
+                return None
+            row = con.execute("SELECT MAX(synced_at) FROM sync_log").fetchone()
+            v = (row[0] if row else None) or None
+            return (path, v) if v else None
+        except Exception:
+            return None
+
+    def _resp_cached(self, con, name, variant, compute):
+        """Serve a heavy GET's JSON from a per-sync cache. The data changes only on a 5-minute sync, so a response is
+        reused until MAX(sync_log.synced_at) changes, then the whole cache is dropped. A deep copy is returned so a
+        caller can't mutate the cached object. No sync_log / in-memory DB -> computed fresh (tests unaffected). These
+        endpoints are pure reads (no pushes), so caching them has no side effects."""
+        import copy as _copy
+        ver = self._store_ver(con)
+        if ver is None:
+            return compute()
+        with self.lock:
+            if self._resp_ver != ver:                       # a new sync -> the old responses are stale, drop them all
+                self._resp_cache = {}
+                self._resp_ver = ver
+            hit = self._resp_cache.get((name, variant))
+        if hit is not None:
+            return _copy.deepcopy(hit)
+        res = compute()
+        with self.lock:
+            if self._resp_ver == ver:
+                self._resp_cache[(name, variant)] = res
+        return _copy.deepcopy(res)
 
     def login_blocked(self, ip):
         """True when `ip` has too many recent failed logins (brute-force guard)."""
@@ -514,7 +553,7 @@ class App:
     def data(self, day):
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
-            return data.build(con, self.cfg, day)
+            return self._resp_cached(con, "data", str(day), lambda: data.build(con, self.cfg, day))
         finally:
             con.close()
 
@@ -1240,7 +1279,8 @@ class App:
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
             d = _date.today() - _td(days=1)
-            return {"date": d.isoformat(), "lines": pushes.morning_lines(self.cfg, con, d)}
+            return self._resp_cached(con, "today", d.isoformat(),
+                                     lambda: {"date": d.isoformat(), "lines": pushes.morning_lines(self.cfg, con, d)})
         finally:
             con.close()
 
@@ -3130,6 +3170,27 @@ def serve(cfg):
         except Exception:
             pass
     threading.Thread(target=_warm_edits_log, daemon=True).start()
+    def _warm_responses():                               # 0.25.9: precompute /api/today + /api/data so the first
+        import time as _t                                #          sign-in after a restart or a sync is instant
+        last = None
+        while True:
+            try:
+                c = store.open_store(cfg.path(cfg["store"]["path"]))
+                try:
+                    ver = app._store_ver(c)
+                finally:
+                    c.close()
+                if ver is not None and ver != last:
+                    for warm in (lambda: app.today(), lambda: app.data(None)):
+                        try:
+                            warm()
+                        except Exception:
+                            pass
+                    last = ver
+            except Exception:
+                pass
+            _t.sleep(30)
+    threading.Thread(target=_warm_responses, daemon=True).start()
     app.approvals_sweep()                                # 0.25: finish any undo window left open by a restart
     _prune_thumb_cache(cfg)                              # 0.25.4: drop thumbnails older than 60 days (small C:)
     httpd = ThreadingHTTPServer((host, port), handler(app))

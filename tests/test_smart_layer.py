@@ -3702,6 +3702,42 @@ def test_v0259_scoreboard_index_matches_sql_and_is_fast():
     assert _time.time() - t0 < 10.0                                   # ~22k window computations stay well under 10 s
 
 
+def test_v0259_endpoint_response_cache(tmp_path):
+    # 0.25.9 (dashboard speed): the /api/today + /api/data GET responses are cached per sync. Serve from cache until
+    # MAX(sync_log.synced_at) changes, return a deep copy (caller can't corrupt it), and never cache an in-memory DB.
+    from smart_layer.web import server as ws
+    app = ws.App.__new__(ws.App)                           # skip full __init__ (needs a whole cfg); set what the cache uses
+    app._resp_cache, app._resp_ver, app.lock = {}, None, threading.Lock()
+    con = store.open_store(str(tmp_path / "s.db"))
+    con.execute("INSERT INTO sync_log (entity, synced_at, since, rows) VALUES ('e','2026-12-26 10:00:00','',1)")
+    con.commit()
+    calls = {"n": 0}
+    def compute():
+        calls["n"] += 1
+        return {"v": calls["n"]}
+    r1 = app._resp_cached(con, "today", "x", compute)
+    r2 = app._resp_cached(con, "today", "x", compute)
+    assert calls["n"] == 1 and r1 == r2 == {"v": 1}        # second call served from cache
+    r1["v"] = 999                                          # mutate the returned copy
+    assert app._resp_cached(con, "today", "x", compute) == {"v": 1}   # cache not corrupted (deep copy)
+    con.execute("UPDATE sync_log SET synced_at='2026-12-26 10:05:00'")
+    con.commit()
+    assert app._resp_cached(con, "today", "x", compute) == {"v": 2} and calls["n"] == 2   # new sync -> recompute
+
+    mem = store.open_store(":memory:")
+    mem.execute("INSERT INTO sync_log (entity, synced_at, since, rows) VALUES ('e','2026-12-26 10:00:00','',1)")
+    mem.commit()
+    app2 = ws.App.__new__(ws.App)
+    app2._resp_cache, app2._resp_ver, app2.lock = {}, None, threading.Lock()
+    mc = {"n": 0}
+    def mcompute():
+        mc["n"] += 1
+        return mc["n"]
+    app2._resp_cached(mem, "data", "x", mcompute)
+    app2._resp_cached(mem, "data", "x", mcompute)
+    assert mc["n"] == 2                                    # in-memory DB is never cross-request cached -> fresh each time
+
+
 def test_v0259_similar_in_stock_bucketed_equals_bruteforce():
     # 0.25.9 (dashboard speed): _in_stock_index now buckets by first token and _similar_in_stock scans only the
     # matching buckets. Guard that it returns EXACTLY what the old whole-list scan did (the list path is the brute
