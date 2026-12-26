@@ -89,13 +89,15 @@ def reminders(con, cfg):
     return n
 
 
-def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True, urgent=None):
+def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True, urgent=None, notify=True):
     """Sender action: mark a doc Final (ready for the owner) or Pending. Enforces the send role, carries the urgent
     flag, and on a Final of an urgent doc queues the owner push. Returns the approval row.
 
     urgent: the sender may tick "Urgent" when sending (owner's choice: urgent = type/row-urgent OR sender-marked). It
     is OR'd with the type/row flag, so a type-urgent doc can never be un-urgented by leaving the box unticked; passing
-    None (the default) just keeps the type/row flag."""
+    None (the default) just keeps the type/row flag.
+    notify: a single send pushes immediately (default); a bulk send passes notify=False and sends ONE combined push
+    for the whole batch instead of one per doc."""
     doctype_cfg = _doctype(mapping, doc_type)
     if not engine.can_send(doctype_cfg, role):
         raise ApprovalError(f"role {role!r} may not send {doc_type}")
@@ -109,9 +111,61 @@ def send_for_approval(con, cfg, mapping, doc_type, erp_no, who, role, final=True
         if cur and cur["state"] in ("approved", "pending_approve"):
             raise ApprovalError(f"{doc_type} {erp_no} is already approved - withdraw it first to re-send")
         r = engine.mark_final(con, doc_type, erp_no, erp_date, who, urgent=urgent)
-        notify_final(con, cfg, doc_type, erp_no, {**row, "urgent": urgent})   # push on the EFFECTIVE flag (sender-marked too)
+        if notify:
+            notify_final(con, cfg, doc_type, erp_no, {**row, "urgent": urgent})   # push on the EFFECTIVE flag (sender-marked too)
         return r
     return engine.mark_pending(con, doc_type, erp_no, erp_date, who, urgent=urgent)
+
+
+def send_batch(con, cfg, mapping, items, who, role, urgent=None):
+    """Bulk send: mark many docs Final in ONE server-side job, in order, each through the same send_for_approval path
+    (same role check, find_row, urgent OR, idempotency) as a single send — but with per-doc pushes suppressed and ONE
+    combined owner push at the end. items = [{doc_type|type, erp_no|no}, ...]. A doc already final/awaiting/approved is
+    SKIPPED (idempotent, so a double-click is a no-op); a doc that errors is recorded under 'failed' and never stops the
+    rest. Returns {ok, total, sent, skipped, failed:[{doc_type,erp_no,reason}], skipped_detail:[...], by_type:{name:n}}."""
+    sent, skipped, failed, by_type = [], [], [], {}
+    any_urgent = False
+    seen = set()
+    for it in items or []:
+        dt = str((it.get("doc_type") if isinstance(it, dict) else "") or (it.get("type") if isinstance(it, dict) else "")).strip()
+        no = str((it.get("erp_no") if isinstance(it, dict) else "") or (it.get("no") if isinstance(it, dict) else "")).strip()
+        key = dt + "|" + no
+        if not dt or not no or key in seen:                # ignore blanks and duplicate entries in the same request
+            continue
+        seen.add(key)
+        name = doctype_name((getattr(mapping, "approvals", {}) or {}).get(dt), dt)
+        try:
+            cur = engine.current(con, dt, no)
+            if cur and cur["state"] in ("final", "pending_approve", "approved"):
+                skipped.append({"doc_type": dt, "erp_no": no, "reason": "already sent"})
+                continue
+            r = send_for_approval(con, cfg, mapping, dt, no, who, role, final=True, urgent=urgent, notify=False)
+            sent.append({"doc_type": dt, "erp_no": no})
+            by_type[name] = by_type.get(name, 0) + 1
+            if r and r.get("urgent"):
+                any_urgent = True
+        except ApprovalError as e:
+            failed.append({"doc_type": dt, "erp_no": no, "reason": str(e)})
+        except Exception as e:                             # one bad doc never stops the batch
+            failed.append({"doc_type": dt, "erp_no": no, "reason": f"{type(e).__name__}: {e}"[:200]})
+    if sent:
+        _notify_batch(con, cfg, who, by_type, len(sent), any_urgent)
+    return {"ok": True, "total": len(seen), "sent": len(sent), "skipped": len(skipped),
+            "failed": failed, "skipped_detail": skipped, "by_type": by_type}
+
+
+def _notify_batch(con, cfg, who, by_type, n, any_urgent):
+    """ONE combined owner push for a bulk send: 'Rauf sent 30 documents for approval: 12 IGP Store, 10 Yarn Issue, …'.
+    Priority high when any doc in the batch is urgent. Each batch gets its own dedup key (a re-sent batch skips every
+    doc, so no second push fires)."""
+    from .. import outbox
+    parts = ", ".join(f"{c} {nm}" for nm, c in sorted(by_type.items(), key=lambda kv: -kv[1]))
+    sender = str(who or "").strip() or "A sender"
+    title = f"{sender} sent {n} document{'s' if n != 1 else ''} for approval"
+    body = (parts + " - tap to review and approve.") if parts else "Tap to review and approve."
+    key = "appr-batch-" + engine._now().replace(" ", "T").replace(":", "")   # per-batch, time-based
+    return outbox.queue(con, key, title, body,
+                        priority=("high" if any_urgent else "default"), click=_dash_url(cfg), tags="pencil")
 
 
 def snapshot_fields(row):

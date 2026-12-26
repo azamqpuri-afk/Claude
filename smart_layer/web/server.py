@@ -272,6 +272,22 @@ class App:
         finally:
             con.close()
 
+    def approvals_send_batch(self, items, who, role, urgent=None):
+        """Bulk send (item: owner's 'send all / tick & send together'). Runs the sends sequentially in one job and
+        returns the summary; a per-doc push is suppressed and ONE combined push is queued for the batch."""
+        from ..approvals import flow
+        from .. import outbox
+        con = self._astore()
+        try:
+            res = flow.send_batch(con, self.cfg, self._mapping(), items, who, role,
+                                  urgent=(None if urgent is None else bool(urgent)))
+            outbox.flush(con, self.cfg)
+            return res
+        except flow.ApprovalError as e:
+            return {"ok": False, "error": str(e)}
+        finally:
+            con.close()
+
     def approvals_approve(self, doc_type, erp_no, who, note=""):
         """Enter the undo window now; the real approve runs after undo_seconds via a server-side delayed job. An
         optional note is kept in the document's comment thread (NOT printed on the PDF)."""
@@ -2731,7 +2747,8 @@ def handler(app):
                     return self._send(400, {"error": msg})
                 return self._send(200, {"ok": True, "message": msg})
             _STOCK_WRITE = ("/api/stock-count/create", "/api/stock-count/save", "/api/stock-count/submit")
-            _APPR_SENDER = ("/api/approvals/send", "/api/approvals/comment")   # 0.25: sender (accountant/production) posts
+            _APPR_SENDER = ("/api/approvals/send", "/api/approvals/send-batch",   # 0.25: sender (accountant/production) posts
+                            "/api/approvals/comment")
             _APPR_OWNER = ("/api/approvals/approve", "/api/approvals/undo", "/api/approvals/withdraw",
                            "/api/approvals/sendback")                     # 0.25: owner-only actions
             _LOAD_WRITE = ("/api/loading/save", "/api/loading/state", "/api/loading/link")   # 0.25.6 item 14
@@ -2813,7 +2830,7 @@ def handler(app):
                 if not licence.status(app.cfg).allowed:
                     return self._send(403, {"error": "Licence: " + licence.status(app.cfg).message})
                 try:
-                    n = min(int(self.headers.get("Content-Length", 0)), 20000)
+                    n = min(int(self.headers.get("Content-Length", 0)), 200000)   # bulk send carries a list of docs
                     b = json.loads(self.rfile.read(n) or b"{}")
                     dt = str(b.get("type", ""))[:40]
                     no = str(b.get("no", ""))[:120]
@@ -2823,6 +2840,11 @@ def handler(app):
                     if self.path == "/api/approvals/send":
                         return self._send(200, app.approvals_send(dt, no, who, role, final=b.get("final", True),
                                                                   urgent=b.get("urgent", None)))
+                    if self.path == "/api/approvals/send-batch":          # bulk send (tick & send together)
+                        items = b.get("items") or []
+                        if not isinstance(items, list) or len(items) > 500:
+                            return self._send(400, {"error": "items must be a list of at most 500 documents"})
+                        return self._send(200, app.approvals_send_batch(items, who, role, urgent=b.get("urgent", None)))
                     if self.path == "/api/approvals/comment":             # sender reply / owner note (role-checked in flow)
                         return self._send(200, app.approvals_comment(dt, no, who, role, str(b.get("text", ""))[:2000]))
                     if role not in ("full", "owner"):                     # approve / undo / withdraw / send-back are the owner's

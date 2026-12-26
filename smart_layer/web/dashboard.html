@@ -579,6 +579,7 @@
       <input type="month" id="appr-month" title="Month (by document date)" style="padding:5px;border-radius:8px">
       <button class="btn ghost" id="appr-month-clear" style="padding:2px 10px">All months</button>
     </div>
+    <div id="appr-bulk" style="display:none;position:sticky;top:0;z-index:5;background:var(--card,#fff);border:1px solid var(--line,#e3e6ea);border-radius:10px;padding:8px 12px;margin-bottom:10px;gap:10px;align-items:center;flex-wrap:wrap"></div>
     <div id="appr-list"><p class="muted" style="margin:6px 2px">Loading…</p></div>
   </section>
 
@@ -4672,8 +4673,10 @@ function lvCell(i, w){
   return '<div class="lv-rowline" style="display:flex;gap:6px;align-items:center;margin-bottom:4px">'+
     '<span class="muted" style="width:26px;text-align:right">'+(i+1)+'</span>'+
     '<input class="lv-m" data-i="'+i+'" inputmode="decimal" placeholder="metres" style="width:90px">'+
-    (w?'<input class="lv-w" data-i="'+i+'" inputmode="decimal" placeholder="kg" style="width:70px">':'')+'</div>';
+    (w?'<input class="lv-w" data-i="'+i+'" inputmode="decimal" placeholder="kg" style="width:70px">'
+       + '<span class="lv-gm muted" data-i="'+i+'" style="width:64px;font-size:12px;text-align:right" title="grams per metre"></span>':'')+'</div>';
 }
+function lvGm(kg, m){ return (kg>0 && m>0) ? (Math.round(kg*1000/m*10)/10) : null; }   // g/m = kg x 1000 / metres (1 dp)
 function lvRenderGrid(){
   var w = $("#lv-weigh").checked;
   var cur = lvCollect();                                   // keep typed values across a re-render
@@ -4706,8 +4709,18 @@ function lvCollect(){
 }
 function lvTiles(){
   var ls=lvCollect(), th=ls.length, m=ls.reduce((a,x)=>a+x.metres,0), kg=ls.reduce((a,x)=>a+(x.weight_kg||0),0);
+  var weighed = ls.some(function(x){ return x.weight_kg!=null && x.weight_kg>0; });
+  // per-row g/m, live (blank when metres or kg missing/0)
+  $("#lv-grid").querySelectorAll(".lv-gm").forEach(function(sp){
+    var i=sp.dataset.i, mi=$("#lv-grid").querySelector('.lv-m[data-i="'+i+'"]'), ki=$("#lv-grid").querySelector('.lv-w[data-i="'+i+'"]');
+    var mv=mi?parseFloat(mi.value):NaN, kv=ki?parseFloat(ki.value):NaN;
+    var g=lvGm(isNaN(kv)?0:kv, isNaN(mv)?0:mv);
+    sp.textContent = g!=null ? (g+" g/m") : "";
+  });
+  var tgm = lvGm(kg, m);
   $("#lv-tiles").innerHTML = tile("Thaans", num(th), "")+tile("Metres", num(Math.round(m)), "")+
-    tile("Kg", kg?num(Math.round(kg)):"—", "")+tile("Avg m/thaan", th?num(Math.round(m/th)):"—","");
+    tile("Kg", kg?num(Math.round(kg)):"—", "")+tile("Avg m/thaan", th?num(Math.round(m/th)):"—","")+
+    (weighed?tile("g/m", tgm!=null?tgm:"—", ""):"");
 }
 async function initLoading(){
   if(STATIC_DATA){ $("#lv-msg").textContent="Open from the mill server to enter loadings."; return; }
@@ -4767,12 +4780,13 @@ async function lvLoadList(q){
     return (v.party_name||"").toLowerCase().indexOf(q)>=0||(v.quality||"").toLowerCase().indexOf(q)>=0||(v.serial||"").toLowerCase().indexOf(q)>=0;
   });
   if(!vs.length){ $("#lv-list").innerHTML='<p class="muted" style="padding:6px">No vouchers yet.</p>'; return; }
-  $("#lv-list").innerHTML='<table class="edtbl"><thead><tr><th>Serial</th><th>Date</th><th>Party</th><th>Quality</th><th>Lot</th><th class="num">Thaan</th><th class="num">Metres</th><th>State</th><th></th></tr></thead><tbody>'+
+  $("#lv-list").innerHTML='<table class="edtbl"><thead><tr><th>Serial</th><th>Date</th><th>Party</th><th>Quality</th><th>Lot</th><th class="num">Thaan</th><th class="num">Metres</th><th class="num">g/m</th><th>State</th><th></th></tr></thead><tbody>'+
     vs.map(function(v){
       var st={draft:'<span class="tag mid">draft</span>',saved:'<span class="tag ok">saved</span>',locked:'<span class="tag low">locked</span>',cancelled:'<span class="tag" style="opacity:.6">cancelled</span>'}[v.state]||v.state;
       var own=(v.made_by===LV.me)||LV.role==="full";
       return '<tr><td>'+esc(v.serial)+'</td><td class="muted">'+dshort(v.v_date)+'</td><td>'+esc(v.party_name||v.party_code)+'</td><td>'+esc(v.quality||"")+'</td><td>'+esc(v.lot_no||"")+'</td>'+
-        '<td class="num">'+num(v.totals.thaan)+'</td><td class="num">'+num(v.totals.metres)+'</td><td>'+st+'</td>'+
+        '<td class="num">'+num(v.totals.thaan)+'</td><td class="num">'+num(v.totals.metres)+'</td>'+
+        '<td class="num">'+(v.totals.gm!=null?v.totals.gm:"")+'</td><td>'+st+'</td>'+
         '<td><a href="api/loading/pdf?id='+v.id+'" target="_blank">PDF</a>'+(own&&v.state!=="cancelled"&&v.state!=="locked"?' · <a href="#" onclick="lvEdit('+v.id+');return false">edit</a>':'')+
         (LV.role==="full"&&v.state!=="cancelled"?' · <a href="#" onclick="lvLock('+v.id+');return false">lock</a> · <a href="#" onclick="lvCancel('+v.id+');return false">cancel</a>':'')+'</td></tr>';
     }).join("")+'</tbody></table>';
@@ -5255,6 +5269,10 @@ function renderApprList(){
   host.classList.toggle("appr-phone", APPR.state==="urgent");   // bigger, thumb-friendly buttons on the Urgent tab
   var rows = apprFilteredRows();
   var sub = document.getElementById("appr-sub"); if(sub) sub.textContent = rows.length + " document(s)";
+  // bulk send: the sendable rows in the CURRENT filter; prune the selection to them so a filtered-out doc is never sent
+  var sendable = rows.filter(apprSendable);
+  if(APPR.sel){ var live={}; sendable.forEach(function(r){ var k=apprSelKey(r); if(APPR.sel[k]) live[k]=APPR.sel[k]; }); APPR.sel = live; }
+  apprRenderBulkBar(sendable.length);
   if(!rows.length){ host.innerHTML = '<p class="cnote">Nothing here. Change the filters above.</p>'; return; }
   var shown = rows.slice(0, (APPR.page+1)*APPR_PAGE_SIZE);
   host.innerHTML = shown.map(apprCard).join("")
@@ -5263,9 +5281,83 @@ function renderApprList(){
   shown.forEach(function(r){ wireApprCard(r); });
   var more = document.getElementById("appr-more");
   if(more) more.onclick = function(){ APPR.page++; renderApprList(); };
+  apprUpdateBulkBar();
+}
+
+function apprRenderBulkBar(sendableCount){
+  var bar = document.getElementById("appr-bulk");
+  if(!bar){ return; }                                          // the pane markup owns the bar element
+  if(!sendableCount){ bar.style.display = "none"; return; }    // nothing a sender could tick in this filter
+  bar.style.display = "flex";
+  bar.innerHTML =
+    '<label style="display:flex;gap:8px;align-items:center;min-height:40px;cursor:pointer;font-size:14px">'
+    + '<input type="checkbox" id="appr-selall" style="width:22px;height:22px"> Select all shown ('+sendableCount+')</label>'
+    + '<span class="spacer" style="flex:1"></span>'
+    + '<button class="btn ghost" id="appr-selclear" style="min-height:40px">Clear</button>'
+    + '<button class="btn primary" id="appr-selsend" style="min-height:40px">Send selected (0)</button>';
+  document.getElementById("appr-selall").onclick = function(){ apprSelectAllShown(this.checked); };
+  document.getElementById("appr-selclear").onclick = function(){ apprSelClear(); renderApprList(); };
+  document.getElementById("appr-selsend").onclick = apprDoBulkSend;
+}
+
+function apprSelectAllShown(on){
+  if(!APPR.sel) APPR.sel = {};
+  var sendable = apprFilteredRows().filter(apprSendable);
+  if(on) sendable.forEach(function(r){ APPR.sel[apprSelKey(r)] = {type:r._type, no:r.erp_no, name:(r._tname||r._type), date:r.erp_date}; });
+  else apprSelClear();
+  renderApprList();
+}
+
+function apprUpdateBulkBar(){
+  var send = document.getElementById("appr-selsend"); if(!send) return;
+  var n = apprSelCount();
+  send.textContent = "Send selected (" + n + ")";
+  send.disabled = (n === 0);
+  var all = document.getElementById("appr-selall");
+  if(all){ var total = apprFilteredRows().filter(apprSendable).length; all.checked = (n > 0 && n === total); }
+}
+
+function apprDoBulkSend(){
+  var items = Object.keys(APPR.sel||{}).map(function(k){ return APPR.sel[k]; });
+  if(!items.length) return;
+  var byType = {}; items.forEach(function(it){ byType[it.name] = (byType[it.name]||0) + 1; });
+  var lines = Object.keys(byType).sort(function(a,b){ return byType[b]-byType[a]; })
+    .map(function(nm){ return '<li>'+byType[nm]+' '+esc(nm)+'</li>'; }).join("");
+  apprModal("Send " + items.length + " document" + (items.length>1?"s":"") + " for approval",
+    '<p style="margin:0 0 8px;font-size:14px">Send these to Azam for approval?</p>'
+    + '<ul style="margin:0 0 10px;padding-inline-start:20px;font-size:13px">' + lines + '</ul>'
+    + '<div id="appr-bulk-prog" class="muted" style="font-size:13px;min-height:18px"></div>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">'
+    + '<button class="btn ghost m-cancel">Cancel</button>'
+    + '<button class="btn primary m-ok" style="min-height:40px">Send '+items.length+'</button></div>',
+    function(body, close){
+      body.querySelector(".m-cancel").onclick = close;
+      body.querySelector(".m-ok").onclick = function(){
+        var btn = this; btn.disabled = true; btn.textContent = "Sending…";
+        body.querySelector("#appr-bulk-prog").textContent = "Sending " + items.length + " document(s)…";
+        apprPost("api/approvals/send-batch", {items: items}).then(function(j){
+          if(!j || j.ok===false){ body.querySelector("#appr-bulk-prog").textContent = (j&&j.error) || "Could not send."; btn.disabled=false; btn.textContent="Retry"; return; }
+          apprSelClear(); close();
+          var parts = ["✓ "+j.sent+" sent"];
+          if(j.skipped) parts.push(j.skipped+" skipped (already sent)");
+          if(j.failed && j.failed.length) parts.push(j.failed.length+" failed");
+          var detail = (j.failed && j.failed.length)
+            ? ("\n\nFailed:\n" + j.failed.slice(0,10).map(function(f){ return "• "+f.doc_type+" "+f.erp_no+": "+f.reason; }).join("\n")) : "";
+          alert(parts.join(" · ") + detail);
+          loadApprovals();
+        }).catch(function(){ body.querySelector("#appr-bulk-prog").textContent = "Could not reach the server."; btn.disabled=false; btn.textContent="Retry"; });
+      };
+    });
 }
 
 function apprCardId(r){ return "ac_" + String(r._type+"_"+r.erp_no).replace(/[^A-Za-z0-9_]/g,"_"); }
+
+// ---- bulk send (owner's "tick & send together") -------------------------------------------------
+function apprIsOwner(){ return APPR.role==="full" || APPR.role==="owner"; }
+function apprSendable(r){ return !apprIsOwner() && (r.state==="pending" || r.state==="sent_back"); }   // the rows a sender can send
+function apprSelKey(r){ return r._type + "|" + r.erp_no; }
+function apprSelClear(){ APPR.sel = {}; }
+function apprSelCount(){ return Object.keys(APPR.sel||{}).length; }
 
 // a thumbnail is one rwservlet report run, so only the small set of to-act-on cards gets one
 function apprWantsThumb(state){ return state==="final" || state==="pending" || state==="sent_back" || state==="pending_approve"; }
@@ -5292,7 +5384,13 @@ function apprCard(r){
     ? ('<img alt="" loading="lazy" src="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)
        + '" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onerror="this.style.display=\'none\'">')
     : '<div style="width:54px;height:72px;border:1px solid #e3e6ea;border-radius:6px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;color:#aab">📄</div>';
+  var tick = apprSendable(r)
+    ? ('<label class="appr-tickwrap" style="flex:0 0 auto;display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;cursor:pointer" title="Select to send">'
+       + '<input type="checkbox" class="appr-tick" style="width:22px;height:22px"'
+       + (APPR.sel && APPR.sel[apprSelKey(r)] ? ' checked' : '') + '></label>')
+    : '';
   return '<div class="card" id="'+id+'" style="margin-bottom:10px"><div class="pad" style="display:flex;gap:12px">'
+    + tick
     + '<div class="appr-thumb" style="cursor:pointer;flex:0 0 auto" title="Open the full PDF">' + thumb + '</div>'
     + '<div style="flex:1;min-width:0">'
     +   '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+badge+urgent
@@ -5312,6 +5410,13 @@ function apprBtn(label, cls){ return '<button class="btn '+(cls||"ghost")+'" sty
 
 function wireApprCard(r){
   var card = document.getElementById(apprCardId(r)); if(!card) return;
+  var tick = card.querySelector(".appr-tick");
+  if(tick) tick.onclick = function(ev){ ev.stopPropagation();
+    if(!APPR.sel) APPR.sel = {};
+    if(tick.checked) APPR.sel[apprSelKey(r)] = {type:r._type, no:r.erp_no, name:(r._tname||r._type), date:r.erp_date};
+    else delete APPR.sel[apprSelKey(r)];
+    apprUpdateBulkBar();
+  };
   var th = card.querySelector(".appr-thumb");            // tap the thumbnail to open the full PDF (phone-friendly)
   if(th) th.onclick = function(){ window.open("api/approvals/pdf?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank"); };
   var cam = card.querySelector(".appr-cam");             // 📷 opens the gate photos matched to this gate pass

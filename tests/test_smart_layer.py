@@ -3663,6 +3663,79 @@ def test_v0250_approvals_engine_state_hash_and_queue():
     assert ap.summary(q)["waiting"] == 1 and ap.summary(q)["pending"] == 1
 
 
+def test_v0257_loading_voucher_gm_column():
+    # 0.25.8 (owner): the loading-voucher weight check shows g/m (grams per metre = kg x 1000 / metres, 1 dp) on every
+    # row and the total, in every login and the PDF. Blank when metres or weight is missing/zero.
+    from smart_layer import loading
+    con = store.open_store(":memory:")
+    assert loading.gm(45, 100) == 450.0
+    assert loading.gm(0, 100) is None and loading.gm(45, 0) is None and loading.gm(None, 100) is None
+    # the total row carries g/m from total kg x 1000 / total metres; unweighed thaans drop out of the kg sum
+    t = loading.totals([{"metres": 100, "weight_kg": 45}, {"metres": 50, "weight_kg": 20}, {"metres": 30, "weight_kg": None}])
+    assert t["metres"] == 180 and t["kg"] == 65 and t["gm"] == round(65 * 1000 / 180, 1)
+    # per-line g/m comes straight off _lines_of, so every login's list/detail and the PDF get it
+    con.execute("INSERT INTO loading_vouchers (id, serial, v_date, party_code, quality, weigh, state, created_at, updated_at) "
+                "VALUES (1,'2026-0001','2026-12-26','P','Q',1,'saved','x','x')")
+    con.executemany("INSERT INTO loading_voucher_lines (voucher_id, seq, metres, weight_kg, grade) VALUES (?,?,?,?,?)",
+                    [(1, 1, 100, 45, ""), (1, 2, 50, None, "")])
+    con.commit()
+    ls = loading._lines_of(con, 1)
+    assert ls[0]["gm"] == 450.0 and ls[1]["gm"] is None     # weighed row shows g/m; the unweighed row is blank
+    # the quality's running g/m is attached to the voucher (shown next to the total as "expected g/m")
+    cfg = config.Config(copy.deepcopy(config.DEFAULTS), ROOT)
+    v = {"quality": "Q", "lines": ls}
+    loading._flag_weights(con, cfg, [v])
+    assert v["expected_gm"] == 450.0                        # one weighed voucher for Q -> average 450 g/m
+
+
+def test_v0257_approvals_bulk_send():
+    # 0.25.8 (owner): "tick & send together". send_batch marks many docs Final in one job — same role check,
+    # find_row and idempotency as a single send — with per-doc pushes suppressed and ONE combined push. A doc already
+    # sent is skipped; a doc that can't be sent (wrong role / not in the listing) is recorded and never stops the rest.
+    from smart_layer.approvals import engine as ap, flow
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, bags) VALUES (?,?,?,?,?)",
+                    [("2026-12-02", "100", "IGP_YARN", "A", 1), ("2026-12-02", "101", "IGP_YARN", "B", 2),
+                     ("2026-12-02", "102", "IGP_YARN", "D", 1), ("2026-12-02", "200", "YARN_FROM_LOOMS", "C", 3)])
+    con.commit()
+
+    class M:                                               # a minimal mapping: two types, two send roles
+        approvals = {
+            "GP_YARN": {"name": "Yarn GP", "send_role": "accountant",
+                        "list_sql": "SELECT 'IGP_YARN-'||gatepass_no AS erp_no, move_date AS erp_date, "
+                                    "0 AS urgent FROM yarn_movements WHERE tt='IGP_YARN'"},
+            "YARN_FROM_LOOMS": {"name": "Yarn from Looms", "send_role": "production",
+                                "list_sql": "SELECT 'YFL-'||gatepass_no AS erp_no, move_date AS erp_date, "
+                                            "0 AS urgent FROM yarn_movements WHERE tt='YARN_FROM_LOOMS'"}}
+    cfg = {"approvals": {}, "notify": {}, "serve": {}}
+
+    ap.mark_final(con, "GP_YARN", "IGP_YARN-100", "2026-12-02", "rauf")     # already sent -> must be SKIPPED
+    items = [{"doc_type": "GP_YARN", "erp_no": "IGP_YARN-100"},             # already final
+             {"doc_type": "GP_YARN", "erp_no": "IGP_YARN-101"},            # sends
+             {"doc_type": "GP_YARN", "erp_no": "IGP_YARN-999"},            # not in the ERP listing -> fails
+             {"doc_type": "YARN_FROM_LOOMS", "erp_no": "YFL-200"}]          # accountant may not send a production type -> fails
+    res = flow.send_batch(con, cfg, M(), items, "rauf", "accountant")
+    assert res["sent"] == 1 and res["skipped"] == 1 and len(res["failed"]) == 2
+    assert res["by_type"] == {"Yarn GP": 1}
+    assert ap.current(con, "GP_YARN", "IGP_YARN-101")["state"] == "final"   # the one good doc is now Final
+    reasons = " ".join(f["reason"] for f in res["failed"])
+    assert "not in the current ERP listing" in reasons and "may not send" in reasons   # a failure never stops the batch
+    # exactly ONE combined push for the whole batch (not one per doc)
+    assert con.execute("SELECT COUNT(*) FROM push_outbox WHERE dedup_key LIKE 'appr-batch-%'").fetchone()[0] == 1
+
+    # the production role cannot bulk-send an accountant type (a fresh, never-sent doc so it reaches the role check)
+    res2 = flow.send_batch(con, cfg, M(), [{"doc_type": "GP_YARN", "erp_no": "IGP_YARN-102"}], "tahir", "production")
+    assert res2["sent"] == 0 and len(res2["failed"]) == 1 and "may not send" in res2["failed"][0]["reason"]
+    # but the production role CAN bulk-send its OWN type (owner: bulk send is in the Production login too)
+    res_p = flow.send_batch(con, cfg, M(), [{"doc_type": "YARN_FROM_LOOMS", "erp_no": "YFL-200"}], "tahir", "production")
+    assert res_p["sent"] == 1 and res_p["by_type"] == {"Yarn from Looms": 1}
+
+    # a re-send of an already-sent batch is a no-op: all skipped, no second push
+    res3 = flow.send_batch(con, cfg, M(), [{"doc_type": "GP_YARN", "erp_no": "IGP_YARN-101"}], "rauf", "accountant")
+    assert res3["sent"] == 0 and res3["skipped"] == 1
+    assert con.execute("SELECT COUNT(*) FROM push_outbox WHERE dedup_key LIKE 'appr-batch-%'").fetchone()[0] == 1
+
+
 def test_v0250_approvals_list_runner_and_registry_fetch():
     # 0.25: the mapping registry's list SQL runs read-only over the synced store and yields doc rows; the report
     # fetch pulls its params from those columns. GP_YARN key = tt-tno (unique), printed/validated on the tno;

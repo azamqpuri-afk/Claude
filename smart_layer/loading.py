@@ -53,8 +53,18 @@ def _serial(con, yr):
     return f"{yr}-{n + 1:04d}"
 
 
+def gm(weight_kg, metres):
+    """Grams per metre = kg x 1000 / metres, to 1 decimal. None when either side is missing or zero (owner's rule:
+    leave the g/m cell blank then). Generic — used on every row, the total, and the PDF, in every login."""
+    w, m = _f(weight_kg), _f(metres)
+    if weight_kg in (None, "") or w <= 0 or m <= 0:
+        return None
+    return round(w * 1000.0 / m, 1)
+
+
 def _lines_of(con, vid):
-    return [{"seq": seq, "metres": _f(m), "weight_kg": (_f(w) if w is not None else None), "grade": g or ""}
+    return [{"seq": seq, "metres": _f(m), "weight_kg": (_f(w) if w is not None else None), "grade": g or "",
+             "gm": gm(w, m)}
             for seq, m, w, g in con.execute(
                 "SELECT seq, metres, weight_kg, grade FROM loading_voucher_lines WHERE voucher_id=? ORDER BY seq", (vid,))]
 
@@ -159,8 +169,9 @@ def set_state(con, cfg, vid, state, who="", role="full", reason=""):
 
 def totals(lines):
     th = len(lines)
-    return {"thaan": th, "metres": round(sum(_f(l["metres"]) for l in lines), 1),
-            "kg": round(sum(_f(l["weight_kg"]) for l in lines if l.get("weight_kg") not in (None, "")), 2)}
+    tm = round(sum(_f(l["metres"]) for l in lines), 1)
+    tkg = round(sum(_f(l["weight_kg"]) for l in lines if l.get("weight_kg") not in (None, "")), 2)
+    return {"thaan": th, "metres": tm, "kg": tkg, "gm": gm(tkg, tm)}   # total g/m = total kg x 1000 / total metres
 
 
 def _voucher_row(con, row, cols):
@@ -224,6 +235,7 @@ def _flag_weights(con, cfg, vouchers):
     avg = _quality_avg_kgm(con)
     for v in vouchers:
         a = avg.get(v.get("quality"))
+        v["expected_gm"] = round(a * 1000.0, 1) if a else None   # the quality's running g/m, shown next to the total
         for ln in v.get("lines", []):
             ln["weight_flag"] = False
             if a and ln.get("weight_kg") not in (None, "") and _f(ln["metres"]) > 0:
@@ -437,6 +449,8 @@ def pdf_slip(con, cfg, vid):
         if weigh:
             c.drawString(18 * mm, y, "  ".join(f"   {(_f(l['weight_kg']) if l.get('weight_kg') not in (None,'') else 0):g}" for l in chunk))
             y -= 5 * mm
+            c.drawString(18 * mm, y, "  ".join(f"   {(l.get('gm') if l.get('gm') is not None else '-')}" for l in chunk) + "   g/m")
+            y -= 5 * mm
         if y < 25 * mm:
             c.showPage()
             y = h - 20 * mm
@@ -444,7 +458,14 @@ def pdf_slip(con, cfg, vid):
     t = v["totals"]
     y -= 3 * mm
     c.setFont("Helvetica-Bold", 10)
-    c.drawString(18 * mm, y, f"Total thaan: {t['thaan']}    Total metres: {t['metres']:g}" + (f"    Total kg: {t['kg']:g}" if weigh else ""))
+    tot = f"Total thaan: {t['thaan']}    Total metres: {t['metres']:g}"
+    if weigh:
+        tot += f"    Total kg: {t['kg']:g}"
+        if t.get("gm") is not None:
+            tot += f"    g/m: {t['gm']}"
+        if v.get("expected_gm") is not None:
+            tot += f"    (expected g/m: {v['expected_gm']})"
+    c.drawString(18 * mm, y, tot)
     y -= 7 * mm
     c.setFont("Helvetica", 8)
     c.drawString(18 * mm, y, f"Made by: {v['made_by']}    Printed: {dmy(date.today().isoformat())} {datetime.now().strftime('%I:%M %p')}")
