@@ -4466,6 +4466,79 @@ def test_v0254_approvals_drive_naming_and_filing():
         dv.file_signed_pdf(d, root, "No Such Folder", b"%PDF", name, tail)
 
 
+def test_v0259_approvals_bulk_approve():
+    # 0.25.10 (owner): bulk approve. request_approve_batch classifies (requested / skipped / changed), undo_batch
+    # cancels the window, and finalize signs the batch sequentially — one doc failing never stops the rest.
+    from io import BytesIO
+    from reportlab.pdfgen import canvas
+    from PIL import Image
+    from smart_layer.approvals import engine as ap, flow
+    m = erp.Mapping(ROOT / "mappings" / "dost_textiles_oracle.toml")
+    con = store.open_store(":memory:")
+    con.executemany("INSERT INTO yarn_movements (move_date, gatepass_no, tt, party_name, yarn_name, bags) VALUES (?,?,?,?,?,?)",
+                    [("2026-12-02", "701", "IGP_YARN", "A", "34 PC", 10), ("2026-12-02", "702", "IGP_YARN", "B", "34 PC", 11),
+                     ("2026-12-02", "703", "IGP_YARN", "C", "34 PC", 12), ("2026-12-02", "704", "IGP_YARN", "D", "34 PC", 13)])
+    con.commit()
+    k = lambda n: f"IGP_YARN-{n}-20261202"
+    for n in ("701", "702", "703", "704"):
+        ap.mark_final(con, "GP_YARN", k(n), "2026-12-02", "rauf")
+    ap.record_approval(con, "GP_YARN", k("702"), "h", "{}", "fid", "nm", "{}", "owner")   # 702 already approved -> skipped
+    ap.start_approve(con, "GP_YARN", k("703"), "owner"); ap.undo_approve(con, "GP_YARN", k("703"))  # back to final (no-op)
+    con.execute("UPDATE approvals SET state='changed' WHERE erp_no=?", (k("703"),)); con.commit()   # 703 changed -> not approved
+    cfg = config.Config({"approvals": {"undo_seconds": 10, "snapshot_round": 3}}, ROOT)
+
+    res = flow.request_approve_batch(con, cfg, m, [{"doc_type": "GP_YARN", "erp_no": k(n)} for n in ("701", "702", "703", "704")], "owner")
+    assert {x["erp_no"] for x in res["requested"]} == {k("701"), k("704")}   # the two 'final' docs enter the window
+    assert res["skipped"] and res["skipped"][0]["erp_no"] == k("702")        # already approved -> skipped
+    assert res["changed"] and res["changed"][0]["erp_no"] == k("703")        # changed -> listed, not approved
+    assert ap.current(con, "GP_YARN", k("701"))["state"] == "pending_approve"
+
+    # undo cancels the whole batch -> the requested docs return to waiting
+    assert flow.undo_batch(con, res["requested"]) == 2
+    assert ap.current(con, "GP_YARN", k("701"))["state"] == "final"
+
+    # re-request, then finalize: 704's fetch fails, 701 still signs; the failure is recorded and never stops the rest
+    flow.request_approve_batch(con, cfg, m, [{"doc_type": "GP_YARN", "erp_no": k(n)} for n in ("701", "704")], "owner")
+    pbuf = BytesIO(); pc = canvas.Canvas(pbuf, pagesize=(612, 792)); pc.drawString(72, 700, "IGP"); pc.showPage(); pc.save()
+    sbuf = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sbuf, "PNG"); sig = sbuf.getvalue()
+    d = _FakeDrive(); d.create_folder("ROOT", "Yarn Received (Yarn From Party)")
+    cfg.data["approvals"]["approved_folder_id"] = "ROOT"
+    con.execute("UPDATE approvals SET decided_at='2000-01-01 00:00:00' WHERE state='pending_approve'")   # window elapsed
+    con.commit()
+    def fetch(dc, base, row):
+        if str(row.get("erp_no")) == k("704"):
+            raise RuntimeError("rwservlet down")
+        return (pbuf.getvalue(), "u")
+    res2 = flow.finalize_due(con, cfg, m, fetch_fn=fetch, drive_obj=d, signature=sig)
+    done = {no: ok for _dt, no, ok, _e in res2}
+    assert done.get(k("701")) is True and done.get(k("704")) is False       # one failed, the other still signed
+    assert ap.current(con, "GP_YARN", k("701"))["state"] == "approved"
+    assert ap.current(con, "GP_YARN", k("704"))["state"] == "pending_approve"   # failed doc stays, retried next sweep
+
+
+def test_v0259_bulk_approve_is_owner_only(env):
+    # 0.25.10: the bulk-approve endpoints are owner-only — a sender (reports) POST is rejected.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {kk: cfg.data.get(kk) for kk in ("serve", "logins")}
+    cfg.data["serve"] = {"login_max_per_window": 0}
+    cfg.data["logins"] = {"rep": {"role": "reports", "password": weblogin.hash_password("r")},
+                          "boss": {"role": "full", "password": weblogin.hash_password("b")}}
+    code, shutdown = _serve_code(cfg)
+    jp = lambda u, p: ({**_auth(u, p), "Content-Type": "application/json"}, b'{"items":[]}')
+    try:
+        h, b = jp("rep", "r")
+        assert code("/api/approvals/approve-batch", h, b) == 403          # a sender may not bulk-approve
+        assert code("/api/approvals/batch-status", _auth("rep", "r")) == 403
+        hb, bb = jp("boss", "b")
+        assert code("/api/approvals/approve-batch", hb, bb) != 403        # the owner may (gate open; empty list is fine)
+        assert code("/api/approvals/batch-status", _auth("boss", "b")) != 403
+    finally:
+        shutdown()
+        for kk, v in saved.items():
+            cfg.data.pop(kk, None) if v is None else cfg.data.__setitem__(kk, v)
+
+
 def test_v0250_approvals_approve_path_and_change_detection():
     # 0.25: the owner approve path end to end - fetch (faked) -> stamp (real) -> Drive (fake) -> record snapshot +
     # Drive ref; then an ERP edit after signing flips the doc to 'changed'.

@@ -5270,7 +5270,7 @@ function renderApprList(){
   var rows = apprFilteredRows();
   var sub = document.getElementById("appr-sub"); if(sub) sub.textContent = rows.length + " document(s)";
   // bulk send: the sendable rows in the CURRENT filter; prune the selection to them so a filtered-out doc is never sent
-  var sendable = rows.filter(apprSendable);
+  var sendable = rows.filter(apprTickable);
   if(APPR.sel){ var live={}; sendable.forEach(function(r){ var k=apprSelKey(r); if(APPR.sel[k]) live[k]=APPR.sel[k]; }); APPR.sel = live; }
   apprRenderBulkBar(sendable.length);
   if(!rows.length){ host.innerHTML = '<p class="cnote">Nothing here. Change the filters above.</p>'; return; }
@@ -5290,20 +5290,21 @@ function apprRenderBulkBar(sendableCount){
   if(!bar){ return; }                                          // the pane markup owns the bar element
   if(!sendableCount){ bar.style.display = "none"; return; }    // nothing a sender could tick in this filter
   bar.style.display = "flex";
+  var verb = apprIsOwner() ? "Approve" : "Send";
   bar.innerHTML =
     '<label style="display:flex;gap:8px;align-items:center;min-height:40px;cursor:pointer;font-size:14px">'
     + '<input type="checkbox" id="appr-selall" style="width:22px;height:22px"> Select all shown ('+sendableCount+')</label>'
     + '<span class="spacer" style="flex:1"></span>'
     + '<button class="btn ghost" id="appr-selclear" style="min-height:40px">Clear</button>'
-    + '<button class="btn primary" id="appr-selsend" style="min-height:40px">Send selected (0)</button>';
+    + '<button class="btn primary" id="appr-selsend" style="min-height:40px">'+verb+' selected (0)</button>';
   document.getElementById("appr-selall").onclick = function(){ apprSelectAllShown(this.checked); };
   document.getElementById("appr-selclear").onclick = function(){ apprSelClear(); renderApprList(); };
-  document.getElementById("appr-selsend").onclick = apprDoBulkSend;
+  document.getElementById("appr-selsend").onclick = apprIsOwner() ? apprDoBulkApprove : apprDoBulkSend;
 }
 
 function apprSelectAllShown(on){
   if(!APPR.sel) APPR.sel = {};
-  var sendable = apprFilteredRows().filter(apprSendable);
+  var sendable = apprFilteredRows().filter(apprTickable);
   if(on) sendable.forEach(function(r){ APPR.sel[apprSelKey(r)] = {type:r._type, no:r.erp_no, name:(r._tname||r._type), date:r.erp_date}; });
   else apprSelClear();
   renderApprList();
@@ -5312,10 +5313,10 @@ function apprSelectAllShown(on){
 function apprUpdateBulkBar(){
   var send = document.getElementById("appr-selsend"); if(!send) return;
   var n = apprSelCount();
-  send.textContent = "Send selected (" + n + ")";
+  send.textContent = (apprIsOwner() ? "Approve selected (" : "Send selected (") + n + ")";
   send.disabled = (n === 0);
   var all = document.getElementById("appr-selall");
-  if(all){ var total = apprFilteredRows().filter(apprSendable).length; all.checked = (n > 0 && n === total); }
+  if(all){ var total = apprFilteredRows().filter(apprTickable).length; all.checked = (n > 0 && n === total); }
 }
 
 function apprDoBulkSend(){
@@ -5351,6 +5352,65 @@ function apprDoBulkSend(){
     });
 }
 
+function apprDoBulkApprove(){
+  var items = Object.keys(APPR.sel||{}).map(function(k){ return APPR.sel[k]; });
+  if(!items.length) return;
+  var byType = {}; items.forEach(function(it){ byType[it.name] = (byType[it.name]||0) + 1; });
+  var lines = Object.keys(byType).sort(function(a,b){ return byType[b]-byType[a]; })
+    .map(function(nm){ return '<li>'+byType[nm]+' '+esc(nm)+'</li>'; }).join("");
+  apprModal("Approve " + items.length + " document" + (items.length>1?"s":"") + "?",
+    '<ul style="margin:0 0 10px;padding-inline-start:20px;font-size:13px">' + lines + '</ul>'
+    + '<div id="appr-ba-prog" class="muted" style="font-size:13px;min-height:20px"></div>'
+    + '<div id="appr-ba-act" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">'
+    + '<button class="btn ghost m-cancel">Cancel</button>'
+    + '<button class="btn primary m-ok" style="min-height:40px">Approve '+items.length+'</button></div>',
+    function(body, close){
+      body.querySelector(".m-cancel").onclick = close;
+      body.querySelector(".m-ok").onclick = function(){
+        apprPost("api/approvals/approve-batch", {items: items}).then(function(j){
+          if(!j || j.ok===false){ body.querySelector("#appr-ba-prog").textContent = (j&&j.error)||"Could not start."; return; }
+          apprSelClear();
+          var reqd = j.requested_count||0;
+          var notes = [];
+          if(j.changed && j.changed.length) notes.push(j.changed.length+" changed — open individually");
+          if(j.skipped && j.skipped.length) notes.push(j.skipped.length+" skipped");
+          if(j.failed && j.failed.length) notes.push(j.failed.length+" couldn't start");
+          if(!reqd){ body.querySelector("#appr-ba-prog").textContent = "Nothing to approve. " + notes.join(" · ");
+            body.querySelector("#appr-ba-act").innerHTML = '<button class="btn m-done">Close</button>';
+            body.querySelector(".m-done").onclick = function(){ close(); loadApprovals(); }; return; }
+          // undo window, then a live progress bar as the batch signs
+          var secs = j.undo_seconds||10, left = secs;
+          body.querySelector("#appr-ba-prog").innerHTML = 'Signing '+reqd+' document(s)…'+(notes.length?('<br><span class="muted">'+esc(notes.join(" · "))+'</span>'):'');
+          body.querySelector("#appr-ba-act").innerHTML = '<span class="muted" id="appr-ba-count" style="margin-right:auto"></span><button class="btn ghost m-undo">Undo ('+left+')</button>';
+          var undoBtn = body.querySelector(".m-undo");
+          var undone = false;
+          undoBtn.onclick = function(){ undone = true;
+            apprPost("api/approvals/approve-batch-undo", {}).then(function(u){
+              body.querySelector("#appr-ba-prog").textContent = "Cancelled — nothing was signed ("+((u&&u.undone)||0)+" returned to waiting).";
+              body.querySelector("#appr-ba-act").innerHTML = '<button class="btn m-done">Close</button>';
+              body.querySelector(".m-done").onclick = function(){ close(); loadApprovals(); };
+            });
+          };
+          var ctUndo = setInterval(function(){ left--; if(undoBtn && left>=0) undoBtn.textContent = "Undo ("+left+")";
+            if(left<=0){ clearInterval(ctUndo); if(undoBtn) undoBtn.remove(); } }, 1000);
+          var poll = setInterval(function(){
+            if(undone){ clearInterval(poll); return; }
+            fetch("api/approvals/batch-status").then(function(r){return r.json();}).then(function(s){
+              if(!s || !s.active){ return; }
+              var cnt = body.querySelector("#appr-ba-count");
+              if(cnt) cnt.textContent = (s.signed||0)+" / "+(s.total||reqd)+" signed"+(s.failed?(" · "+s.failed+" failed"):"");
+              if(s.done){ clearInterval(poll); clearInterval(ctUndo);
+                body.querySelector("#appr-ba-prog").textContent = "✓ "+(s.signed||0)+" signed"+(s.failed?(", "+s.failed+" failed (open them)"):"")+". ";
+                body.querySelector("#appr-ba-act").innerHTML = '<button class="btn m-done">Close</button>';
+                body.querySelector(".m-done").onclick = function(){ close(); loadApprovals(); };
+              }
+            }).catch(function(){});
+          }, 1500);
+        }).catch(function(){ body.querySelector("#appr-ba-prog").textContent = "Could not reach the server."; });
+      };
+    });
+}
+
 function apprCardId(r){ return "ac_" + String(r._type+"_"+r.erp_no).replace(/[^A-Za-z0-9_]/g,"_"); }
 
 // ---- thumbnails: lazy (only in view) + at most 3 in flight, so the list never waits on renders -----
@@ -5380,9 +5440,11 @@ function apprThumbPump(){
   }
 }
 
-// ---- bulk send (owner's "tick & send together") -------------------------------------------------
+// ---- bulk send (sender) / bulk approve (owner): tick & act together ------------------------------
 function apprIsOwner(){ return APPR.role==="full" || APPR.role==="owner"; }
-function apprSendable(r){ return !apprIsOwner() && (r.state==="pending" || r.state==="sent_back"); }   // the rows a sender can send
+function apprSendable(r){ return !apprIsOwner() && (r.state==="pending" || r.state==="sent_back"); }   // a sender can send these
+function apprApprovable(r){ return apprIsOwner() && (r.state==="final" || r.state==="pending_approve"); } // owner can approve these
+function apprTickable(r){ return apprSendable(r) || apprApprovable(r); }
 function apprSelKey(r){ return r._type + "|" + r.erp_no; }
 function apprSelClear(){ APPR.sel = {}; }
 function apprSelCount(){ return Object.keys(APPR.sel||{}).length; }
@@ -5415,7 +5477,7 @@ function apprCard(r){
   var thumb = apprWantsThumb(r.state)
     ? ('<span class="appr-th" data-url="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)+'">' + ph + '</span>')
     : ph;
-  var tick = apprSendable(r)
+  var tick = apprTickable(r)
     ? ('<label class="appr-tickwrap" style="flex:0 0 auto;display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;cursor:pointer" title="Select to send">'
        + '<input type="checkbox" class="appr-tick" style="width:22px;height:22px"'
        + (APPR.sel && APPR.sel[apprSelKey(r)] ? ' checked' : '') + '></label>')

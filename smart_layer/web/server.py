@@ -159,6 +159,8 @@ class App:
         self._amap = None                                   # 0.25 Approvals: cached doctype-registry mapping
         self._resp_cache = {}                               # 0.25.9: cached GET responses (/api/today,/api/data) per sync
         self._resp_ver = None
+        self._finalize_lock = threading.Lock()              # 0.25.10: serialize approve finalization (never parallel Drive)
+        self._appr_batch = None                             # 0.25.10: the current bulk-approve job {items, undo_until}
 
     def _store_ver(self, con):
         """Store-scoped data version = (db path, latest sync time). None for an in-memory DB (no cross-request cache)."""
@@ -346,21 +348,87 @@ class App:
         return {"ok": True, "state": "pending_approve", "undo_seconds": secs}
 
     def _approvals_finalize(self):
-        """Run the real approve for every undo window that has elapsed (the delayed job, and a restart backstop)."""
+        """Run the real approve for every undo window that has elapsed (the delayed job, and a restart backstop). The
+        finalize lock serializes this so a bulk approve and any single approve never fetch/stamp/Drive in parallel
+        (the owner's rule, and it keeps rwservlet + the pdfium lock + Drive strictly one-at-a-time)."""
         from ..approvals import flow
         from .. import outbox
+        with self._finalize_lock:
+            con = self._astore()
+            try:
+                res = flow.finalize_due(con, self.cfg, self._mapping())
+                if res:
+                    outbox.flush(con, self.cfg)
+                for dt, no, ok, err in res or []:
+                    if not ok:
+                        print(f"[approvals] finalize {dt} {no} FAILED: {err}"[:200], flush=True)
+            except Exception as e:
+                print(f"[approvals] finalize error {type(e).__name__}: {e}"[:200], flush=True)
+            finally:
+                con.close()
+
+    def approvals_approve_batch(self, items, who):
+        """0.25.10 (owner): bulk approve. Enter the undo window for all approvable docs now (fast), then one delayed
+        job signs them sequentially via _approvals_finalize. Returns the classification summary + undo_seconds."""
+        from ..approvals import flow
         con = self._astore()
         try:
-            res = flow.finalize_due(con, self.cfg, self._mapping())
-            if res:
-                outbox.flush(con, self.cfg)
-            for dt, no, ok, err in res or []:
-                if not ok:
-                    print(f"[approvals] finalize {dt} {no} FAILED: {err}"[:200], flush=True)
+            res = flow.request_approve_batch(con, self.cfg, self._mapping(), items, who)
         except Exception as e:
-            print(f"[approvals] finalize error {type(e).__name__}: {e}"[:200], flush=True)
+            con.close()
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
+        con.close()
+        secs = int(self.cfg["approvals"].get("undo_seconds", 10) or 10)
+        reqd = res.get("requested") or []
+        if reqd:
+            import time as _t
+            self._appr_batch = {"items": reqd, "undo_until": _t.time() + secs, "total": len(reqd)}
+            threading.Timer(secs + 0.5, self._approvals_finalize).start()   # ONE job finalizes the whole batch
+        res["undo_seconds"] = secs
+        res["requested_count"] = len(reqd)
+        return res
+
+    def approvals_approve_batch_undo(self):
+        """Cancel the current bulk approve during its undo window: every still-pending doc returns to waiting."""
+        from ..approvals import flow
+        b = self._appr_batch
+        if not b:
+            return {"ok": True, "undone": 0}
+        con = self._astore()
+        try:
+            n = flow.undo_batch(con, b["items"])
         finally:
             con.close()
+        self._appr_batch = None
+        return {"ok": True, "undone": n}
+
+    def approvals_batch_status(self):
+        """Progress of the current bulk approve, for the owner's progress bar. Counts the batch's docs by live state:
+        signed (approved), pending (still in the window / mid-sign), failed (an error was recorded)."""
+        from ..approvals import engine
+        b = self._appr_batch
+        if not b:
+            return {"ok": True, "active": False}
+        con = self._astore()
+        try:
+            signed = pending = failed = 0
+            for it in b["items"]:
+                r = engine.current(con, it["doc_type"], it["erp_no"])
+                st = (r or {}).get("state")
+                if st == "approved":
+                    signed += 1
+                elif st == "pending_approve":
+                    pending += 1 if not (r or {}).get("error") else 0
+                    failed += 1 if (r or {}).get("error") else 0
+                elif st == "final":                         # undone
+                    pass
+        finally:
+            con.close()
+        import time as _t
+        total = b.get("total", len(b["items"]))
+        return {"ok": True, "active": True, "total": total, "signed": signed, "pending": pending,
+                "failed": failed, "done": (signed + failed) >= total,
+                "undo_left": max(0, int(b["undo_until"] - _t.time()))}
 
     def approvals_undo(self, doc_type, erp_no):
         from ..approvals import flow
@@ -2673,6 +2741,10 @@ def handler(app):
                 return self._emit(200, data, "application/pdf", {"Content-Disposition": "inline"})
             if path == "/api/approvals/board":                          # 0.25: role-aware sender / owner board
                 return self._emit(200, app.approvals_board(role), "application/json; charset=utf-8", {})
+            if path == "/api/approvals/batch-status":                   # 0.25.10: bulk-approve progress (owner only)
+                if role not in ("full", "owner"):
+                    return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
+                return self._emit(200, app.approvals_batch_status(), "application/json; charset=utf-8", {})
             if path == "/api/approvals/pdf":                            # 0.25: the exact ERP print, inline, for preview
                 prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
                 data = app.approvals_pdf(prm.get("type", ""), prm.get("no", ""))
@@ -2807,7 +2879,8 @@ def handler(app):
             _APPR_SENDER = ("/api/approvals/send", "/api/approvals/send-batch",   # 0.25: sender (accountant/production) posts
                             "/api/approvals/comment")
             _APPR_OWNER = ("/api/approvals/approve", "/api/approvals/undo", "/api/approvals/withdraw",
-                           "/api/approvals/sendback")                     # 0.25: owner-only actions
+                           "/api/approvals/sendback",                     # 0.25: owner-only actions
+                           "/api/approvals/approve-batch", "/api/approvals/approve-batch-undo")   # 0.25.10 bulk approve
             _LOAD_WRITE = ("/api/loading/save", "/api/loading/state", "/api/loading/link")   # 0.25.6 item 14
             _LOAD_MAKER = ("/api/loading/save",)                              # save is open to the entry roles
             _GATEAPP_WRITE = ("/api/gate-app/save", "/api/gate-app/state", "/api/gate-app/photo",   # 0.25.6 item 20
@@ -2906,6 +2979,13 @@ def handler(app):
                         return self._send(200, app.approvals_comment(dt, no, who, role, str(b.get("text", ""))[:2000]))
                     if role not in ("full", "owner"):                     # approve / undo / withdraw / send-back are the owner's
                         return self._send(403, {"error": "only the owner can decide"})
+                    if self.path == "/api/approvals/approve-batch":       # 0.25.10 bulk approve (owner only)
+                        items = b.get("items") or []
+                        if not isinstance(items, list) or len(items) > 500:
+                            return self._send(400, {"error": "items must be a list of at most 500 documents"})
+                        return self._send(200, app.approvals_approve_batch(items, who))
+                    if self.path == "/api/approvals/approve-batch-undo":
+                        return self._send(200, app.approvals_approve_batch_undo())
                     if self.path == "/api/approvals/approve":
                         return self._send(200, app.approvals_approve(dt, no, who, note=str(b.get("note", ""))[:2000]))
                     if self.path == "/api/approvals/undo":

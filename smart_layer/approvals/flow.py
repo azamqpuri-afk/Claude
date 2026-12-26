@@ -528,6 +528,68 @@ def undo(con, doc_type, erp_no):
     return engine.undo_approve(con, doc_type, erp_no)
 
 
+def request_approve_batch(con, cfg, mapping, items, who):
+    """0.25.10 (owner): bulk approve. Enter the undo window for many awaiting docs at once. Each goes through the same
+    start_approve path as a single tap (the heavy fetch/stamp/Drive still happens later, once, per doc, in
+    finalize_due). Rules: an already approved / sent_back / withdrawn doc is skipped; a 'changed' doc is NOT approved
+    and is listed for the owner to open individually; a doc already in the window (pending_approve) counts as
+    requested. Returns {ok, requested:[...], skipped, changed, failed, by_type} — all fast DB updates, no Drive."""
+    reg = getattr(mapping, "approvals", {}) or {}
+    requested, skipped, changed, failed, by_type = [], [], [], [], {}
+    seen = set()
+    for it in items or []:
+        dt = str((it.get("doc_type") if isinstance(it, dict) else "") or (it.get("type") if isinstance(it, dict) else "")).strip()
+        no = str((it.get("erp_no") if isinstance(it, dict) else "") or (it.get("no") if isinstance(it, dict) else "")).strip()
+        k = dt + "|" + no
+        if not dt or not no or k in seen:
+            continue
+        seen.add(k)
+        name = doctype_name(reg.get(dt), dt)
+        try:
+            if dt not in reg:
+                raise ApprovalError(f"unknown doc type {dt!r}")
+            cur = engine.current(con, dt, no)
+            st = (cur or {}).get("state")
+            if st in ("approved", "sent_back", "withdrawn"):
+                skipped.append({"doc_type": dt, "erp_no": no, "reason": "already " + st})
+                continue
+            if st == "changed":
+                changed.append({"doc_type": dt, "erp_no": no, "reason": "changed since sent — open it"})
+                continue
+            if st == "pending_approve":                    # already in the window -> count it, no-op
+                requested.append({"doc_type": dt, "erp_no": no})
+                by_type[name] = by_type.get(name, 0) + 1
+                continue
+            r = engine.start_approve(con, dt, no, who)
+            if not r:
+                failed.append({"doc_type": dt, "erp_no": no, "reason": "not in a state that can be approved"})
+                continue
+            requested.append({"doc_type": dt, "erp_no": no})
+            by_type[name] = by_type.get(name, 0) + 1
+        except ApprovalError as e:
+            failed.append({"doc_type": dt, "erp_no": no, "reason": str(e)})
+        except Exception as e:
+            failed.append({"doc_type": dt, "erp_no": no, "reason": f"{type(e).__name__}: {e}"[:200]})
+    return {"ok": True, "requested": requested, "skipped": skipped, "changed": changed,
+            "failed": failed, "by_type": by_type}
+
+
+def undo_batch(con, items):
+    """Cancel a bulk approve during the undo window: every still-pending_approve doc in the list returns to waiting.
+    Returns the number actually undone (docs already finalised can't be undone and are left alone)."""
+    n = 0
+    for it in items or []:
+        dt = str((it.get("doc_type") if isinstance(it, dict) else "") or (it.get("type") if isinstance(it, dict) else "")).strip()
+        no = str((it.get("erp_no") if isinstance(it, dict) else "") or (it.get("no") if isinstance(it, dict) else "")).strip()
+        if not dt or not no:
+            continue
+        r = engine.current(con, dt, no)
+        if r and r.get("state") == "pending_approve":
+            engine.undo_approve(con, dt, no)
+            n += 1
+    return n
+
+
 def finalize_due(con, cfg, mapping, **hooks):
     """Run the real approve() for every doc whose undo window has elapsed. Returns [(doc_type, erp_no, ok, error)].
     Used both by the server's delayed job and by a sweep on start (so a restart within the window still completes)."""
