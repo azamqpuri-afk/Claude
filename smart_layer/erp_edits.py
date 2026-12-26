@@ -186,6 +186,7 @@ class _WebLogicLog:
         self.hi = hi
         self.enabled = bool(self.path)
         self._events = None                                 # sorted [(epoch, ip)] of lservlet POSTs, parsed lazily
+        self._pc_cache = {}                                 # (at[:19], window) -> resolved PC; edits in a burst share a second
 
     def _parse(self):
         import glob
@@ -245,14 +246,19 @@ class _WebLogicLog:
             window = self.window
         if not self.enabled:
             return None
+        ckey = (str(at)[:19], window)                       # cache: many edits in a burst share the same second
+        if ckey in self._pc_cache:
+            return self._pc_cache[ckey]
         if self._events is None:
             self._parse()
         if not self._events:
+            self._pc_cache[ckey] = None
             return None
         from datetime import datetime as _dt
         try:
             t = _dt.fromisoformat(str(at)[:19]).timestamp()
         except (ValueError, TypeError):
+            self._pc_cache[ckey] = None
             return None
         import bisect
         times = self._times if hasattr(self, "_times") else [e[0] for e in self._events]
@@ -270,11 +276,14 @@ class _WebLogicLog:
                 break
             s = stats.setdefault(self._events[j][1], [0, d]); s[0] += 1; s[1] = min(s[1], d)
         if not stats:
+            self._pc_cache[ckey] = None
             return None
         clients = {ip: v for ip, v in stats.items() if ip not in self.server_ips}
         pool = clients or stats                             # ignore the server heartbeat unless it is all there is
         best = min(pool, key=lambda ip: (-pool[ip][0], pool[ip][1]))   # most hits, then nearest in time
-        return self.ip_names.get(best, best)
+        out = self.ip_names.get(best, best)
+        self._pc_cache[ckey] = out
+        return out
 
 
 def _log_bounds(ats, s):
@@ -455,8 +464,9 @@ def list_edits(con, cfg, d0=None, d1=None, user=None, area=None, action=None, do
         # resolve the document, date, user and PC - for a detail line, from its header (event or live document)
         doc_txt, doc_date, who, pcn = dref, ddt, usr, pc
         if table in s["parent"] or str(table).upper() in s["parent"]:
-            headers.setdefault(table, _header_index(con, s, table))
-            tn = _rowkey_field(rk, "TRANS_NO")
+            if table not in headers:                        # build the header index ONCE per table, not per row
+                headers[table] = _header_index(con, s, table)   # (setdefault would rebuild it every row — its default
+            tn = _rowkey_field(rk, "TRANS_NO")                  #  arg is evaluated unconditionally)
             hd = headers[table].get(tn) if tn else None
             if hd:
                 doc_txt = f"{hd['doc']} · {dref}" if (dref and hd["doc"]) else (hd["doc"] or dref)

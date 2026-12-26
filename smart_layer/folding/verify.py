@@ -14,10 +14,62 @@ different sr_no - merging them gives the right scoreboard window). The scoreboar
 ERP date for the loom) up to this one. Reuses the folding engine - nothing here re-implements the pairing/checks.
 """
 
+import copy as _copy
 from collections import Counter
 from datetime import date, datetime, timedelta
 
 from . import rolls as _rolls
+
+
+# 0.25.9 (dashboard speed): production_status is the dashboard's heaviest query and is called 2-3x per sign-in
+# (/api/today twice via the morning lines, /api/data via the audit). The data only changes every 5-minute sync, so
+# memoise the result per data version (the latest sync time) — the 2nd/3rd caller in a window reuses it instead of
+# recomputing. A deep copy is returned so a caller can never mutate the cached result.
+_PS_CACHE = {}
+
+
+def _data_version(con):
+    """The latest sync time — the cache invalidates when it changes. None (no sync_log yet, e.g. in tests) means DON'T
+    cache: compute fresh every call, so behaviour is identical to before the cache."""
+    try:
+        row = con.execute("SELECT MAX(synced_at) FROM sync_log").fetchone()
+        v = (row[0] if row else None)
+        return v or None
+    except Exception:
+        return None
+
+
+def _cfg_fp(cfg):
+    """A fingerprint of the cfg sections production_status depends on, so the cache never returns a result computed
+    under different folding/prodcheck settings (e.g. month-end shift on vs off)."""
+    import json
+    def sect(name):
+        try:
+            s = cfg[name]
+            return dict(s) if hasattr(s, "items") else s
+        except Exception:
+            return None
+    try:
+        return json.dumps([sect("folding"), sect("prodcheck")], sort_keys=True, default=str)
+    except Exception:
+        return None
+
+
+def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
+    ver = _data_version(con)
+    fp = _cfg_fp(cfg)
+    cacheable = ver is not None and fp is not None
+    key = (ver, fp, str(as_of), str(d_from), str(d_to))
+    if cacheable and key in _PS_CACHE:
+        return _copy.deepcopy(_PS_CACHE[key])
+    with _rolls.scb_index(con):                            # load loom_stops + loom_monitor once for this whole call
+        res = _production_status(con, cfg, as_of=as_of, d_from=d_from, d_to=d_to)
+    if cacheable:
+        _PS_CACHE[key] = res
+        if len(_PS_CACHE) > 16:                            # keep only a handful of (version, cfg, window) results
+            _PS_CACHE.pop(next(iter(_PS_CACHE)))
+        return _copy.deepcopy(res)
+    return res
 from ..dates import dmy, dmy_time
 
 STATUS = ("verified", "estimate", "missing", "off")          # kept for back-compat
@@ -122,7 +174,7 @@ def _infer_window(con, code_map, loom, code, prev_cut_dt, erp_m, ds):
     return m, ((win + " (inferred cut)") if win else win), inferred
 
 
-def production_status(con, cfg, as_of=None, d_from=None, d_to=None):
+def _production_status(con, cfg, as_of=None, d_from=None, d_to=None):
     """Per ERP production roll (loom + ERP date, merged) in a window - a From/To range, else a single day, else the
     latest ERP production date. Each row: loom, ERP date, ERP m, scoreboard m (previous cut -> this cut), folding m
     (when folding on and a form exists, else None), diff m / %, running diff m (cumulative ERP - scoreboard per loom

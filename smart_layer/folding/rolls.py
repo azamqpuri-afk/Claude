@@ -135,10 +135,15 @@ def _scoreboard_between(con, code_map, loom_no, d_from, d_to):
     if code is None or d_to is None:
         return None
     lo = (d_from.isoformat() if d_from else "0000-00-00")
+    hi = d_to.isoformat()
+    ix = _idx(con)
+    if ix is not None:                                     # SUM(meters) for read_date in (lo, hi]; None when no rows
+        ms = [m for (rd, _sh, m, _sec) in ix["mon"].get(str(code), []) if lo < rd <= hi]
+        return round(sum(ms), 1) if ms else None
     try:
         row = con.execute(
             "SELECT SUM(meters) FROM loom_monitor WHERE loom_code = ? AND read_date > ? AND read_date <= ?",
-            (code, lo, d_to.isoformat())).fetchone()
+            (code, lo, hi)).fetchone()
     except Exception:
         return None
     return round(row[0], 1) if row and row[0] is not None else None
@@ -160,6 +165,68 @@ def _dt(v):
         except ValueError:
             continue
     return None
+
+
+import contextlib as _ctxlib
+
+# ---- per-request scoreboard index (perf) ---------------------------------------------------------
+# production_status / assemble call _loom_stops and the loom_monitor query hundreds of thousands of times over the
+# SAME small tables. Loading loom_stops + loom_monitor ONCE for the duration of such a call and filtering in memory
+# turns ~226k SQL round-trips + datetime re-parses into in-memory list scans. The index is keyed by id(con) and lives
+# only inside a `with scb_index(con):` block; the low-level helpers use it when present and otherwise run the exact
+# same SQL as before, so any caller that does not opt in is byte-for-byte unchanged.
+_SCB_IDX = {}
+
+
+def _build_scb_index(con):
+    stops, mon = {}, {}
+    try:
+        for code, st, rt in con.execute(
+                "SELECT loom_code, stop_time, restart_time FROM loom_stops ORDER BY loom_code, stop_time"):
+            sdt = _dt(st)
+            if sdt is not None:
+                stops.setdefault(str(code), []).append((sdt, _dt(rt)))
+    except Exception:
+        pass
+    try:
+        for code, rd, shift, m, sec in con.execute(
+                "SELECT loom_code, read_date, shift, COALESCE(meters,0), shift_sec FROM loom_monitor"):
+            mon.setdefault(str(code), []).append((rd, shift, (m or 0), sec))
+    except Exception:
+        pass
+    return {"stops": stops, "mon": mon}
+
+
+@_ctxlib.contextmanager
+def scb_index(con):
+    """Load loom_stops + loom_monitor once for a heavy scoreboard computation. Nested uses share one index; only the
+    outermost builds and clears it. Read-only snapshot, so results are identical to the per-call SQL."""
+    key = id(con)
+    outer = key not in _SCB_IDX
+    if outer:
+        _SCB_IDX[key] = _build_scb_index(con)
+    try:
+        yield _SCB_IDX[key]
+    finally:
+        if outer:
+            _SCB_IDX.pop(key, None)
+
+
+def _idx(con):
+    return _SCB_IDX.get(id(con))
+
+
+def _monitor_rows(con, code, lo_d, hi_d):
+    """loom_monitor (read_date, shift, meters, shift_sec) for a loom in [lo_d, hi_d] (ISO date strings) — from the
+    index when loaded, else the same single query as before."""
+    ix = _idx(con)
+    if ix is not None:
+        return [(rd, sh, m, sec) for (rd, sh, m, sec) in ix["mon"].get(str(code), []) if lo_d <= rd <= hi_d]
+    try:
+        return con.execute("SELECT read_date, shift, COALESCE(meters,0), shift_sec FROM loom_monitor "
+                           "WHERE loom_code = ? AND read_date >= ? AND read_date <= ?", (code, lo_d, hi_d)).fetchall()
+    except Exception:
+        return []
 
 
 def _cut_dt(date_iso, time_str):
@@ -198,6 +265,10 @@ def _overlap_sec(a0, a1, b0, b1):
 def _loom_stops(con, code, lo_dt, hi_dt):
     """loom_stops (stop_dt, restart_dt|None) that overlap [lo, hi], oldest first. An open stop (NULL restart) is kept
     so the caller can treat it as 0 running-seconds effect per the mill's rule."""
+    ix = _idx(con)
+    if ix is not None:                                     # in-memory: the per-loom list is already parsed + sorted
+        return [(sdt, rdt) for sdt, rdt in ix["stops"].get(str(code), [])
+                if sdt <= hi_dt and (rdt is None or rdt >= lo_dt)]
     try:
         rows = con.execute(
             "SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? "
@@ -232,12 +303,7 @@ def _window_meters(con, code, win_start, win_end):
         return None
     lo_d = (win_start.date() - timedelta(days=1)).isoformat()
     hi_d = win_end.date().isoformat()
-    try:
-        rows = con.execute(
-            "SELECT read_date, shift, COALESCE(meters, 0), shift_sec FROM loom_monitor "
-            "WHERE loom_code = ? AND read_date >= ? AND read_date <= ?", (code, lo_d, hi_d)).fetchall()
-    except Exception:
-        return None
+    rows = _monitor_rows(con, code, lo_d, hi_d)
     # the scoreboard can SPLIT one shift into several records (e.g. a PC restart). Aggregate meters + shift_sec per
     # (read_date, shift) first, so the shift's stops are counted ONCE against its own total time, not per split record.
     agg = {}
@@ -271,16 +337,22 @@ def _snap_cut(con, code, cut_dt, which):
     """Snap a cut to the loom stop (>= 60 s) whose START is within +/-10 min of it. which='start' -> the stop's RESTART
     (the window begins when weaving resumed after the previous cut); which='end' -> the stop's START (the window ends
     when the loom stopped for this cut). Returns a datetime, or None when no such stop is near."""
-    lo = (cut_dt - timedelta(minutes=10)).isoformat(sep=" ")
-    hi = (cut_dt + timedelta(minutes=10)).isoformat(sep=" ")
-    try:
-        rows = con.execute("SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? AND stop_time >= ? "
-                           "AND stop_time <= ?", (code, lo, hi)).fetchall()
-    except Exception:
-        return None
+    lo_dt = cut_dt - timedelta(minutes=10)
+    hi_dt = cut_dt + timedelta(minutes=10)
+    ix = _idx(con)
+    if ix is not None:
+        rows = [(s, r) for s, r in ix["stops"].get(str(code), []) if lo_dt <= s <= hi_dt]
+    else:
+        lo = lo_dt.isoformat(sep=" ")
+        hi = hi_dt.isoformat(sep=" ")
+        try:
+            rows = con.execute("SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? AND stop_time >= ? "
+                               "AND stop_time <= ?", (code, lo, hi)).fetchall()
+        except Exception:
+            return None
+        rows = [(_dt(st), _dt(rt)) for st, rt in rows]
     best = None
-    for st, rt in rows:
-        sdt, rdt = _dt(st), _dt(rt)
+    for sdt, rdt in rows:
         if sdt is None:
             continue
         dur = (rdt - sdt).total_seconds() if rdt else 0.0
@@ -303,11 +375,7 @@ def _running_segments(con, code, lo_dt, hi_dt):
         return []
     lo_d = (lo_dt.date() - timedelta(days=1)).isoformat()
     hi_d = hi_dt.date().isoformat()
-    try:
-        rows = con.execute("SELECT read_date, shift, COALESCE(meters,0), shift_sec FROM loom_monitor "
-                           "WHERE loom_code = ? AND read_date >= ? AND read_date <= ?", (code, lo_d, hi_d)).fetchall()
-    except Exception:
-        return []
+    rows = _monitor_rows(con, code, lo_d, hi_d)
     agg = {}
     for rd, shift, meters, shift_sec in rows:
         a = agg.setdefault((rd, shift), {"m": 0.0, "sec": 0.0, "has_sec": False})
@@ -367,16 +435,22 @@ def _infer_cut_time(con, code, start_dt, target_m, hi_bound):
     if cross is None:
         return None
     # snap to the nearest 60-300 s stop whose start is within +/-60 min of the crossing
-    lo = (cross - timedelta(minutes=60)).isoformat(sep=" ")
-    hi = (cross + timedelta(minutes=60)).isoformat(sep=" ")
-    try:
-        rows = con.execute("SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? AND stop_time >= ? "
-                           "AND stop_time <= ?", (code, lo, hi)).fetchall()
-    except Exception:
-        rows = []
+    lo_dt = cross - timedelta(minutes=60)
+    hi_dt = cross + timedelta(minutes=60)
+    ix = _idx(con)
+    if ix is not None:
+        rows = [(s, r) for s, r in ix["stops"].get(str(code), []) if lo_dt <= s <= hi_dt]
+    else:
+        lo = lo_dt.isoformat(sep=" ")
+        hi = hi_dt.isoformat(sep=" ")
+        try:
+            rows = con.execute("SELECT stop_time, restart_time FROM loom_stops WHERE loom_code = ? AND stop_time >= ? "
+                               "AND stop_time <= ?", (code, lo, hi)).fetchall()
+        except Exception:
+            rows = []
+        rows = [(_dt(st), _dt(rt)) for st, rt in rows]
     best = None
-    for st, rt in rows:
-        sdt, rdt = _dt(st), _dt(rt)
+    for sdt, rdt in rows:
         if sdt is None:
             continue
         dur = (rdt - sdt).total_seconds() if rdt else 0.0
@@ -544,6 +618,11 @@ def date_review(con, cfg):
 def assemble(con, cfg, as_of=None):
     """Group the readings into rolls and reconcile each against the ERP and scoreboard. Returns a list of roll dicts
     (not yet persisted) - the testable core. Pairing, the 7 checks and the status all happen here."""
+    with scb_index(con):                                   # 0.25.9: load stops+monitor once (nested call reuses it)
+        return _assemble(con, cfg, as_of)
+
+
+def _assemble(con, cfg, as_of=None):
     as_of = as_of or date.today()
     g = cfg["folding"]
     base = int(g.get("fraction_base", 16) or 16)

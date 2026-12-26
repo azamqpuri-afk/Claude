@@ -3663,6 +3663,45 @@ def test_v0250_approvals_engine_state_hash_and_queue():
     assert ap.summary(q)["waiting"] == 1 and ap.summary(q)["pending"] == 1
 
 
+def test_v0259_scoreboard_index_matches_sql_and_is_fast():
+    # 0.25.9 (dashboard speed): the per-request scoreboard index (scb_index) must give IDENTICAL cut-to-cut metres to
+    # the per-call SQL, and keep a heavy run (many window computations over a 60-day loom) fast — guarding against a
+    # return to the ~226k-query storm that made /api/today take ~28 s.
+    import time as _time
+    from datetime import date as _date, datetime as _dtm, timedelta as _td
+    from smart_layer.folding import rolls
+    con = store.open_store(":memory:")
+    base = _date(2026, 10, 1)
+    mon, stops = [], []
+    for i in range(60):
+        d = (base + _td(days=i)).isoformat()
+        mon.append(("L1", d, "A", 1000.0, 43200.0)); mon.append(("L1", d, "B", 1000.0, 43200.0))
+        stops.append((d, "L1", d + " 10:00:00", d + " 10:05:00"))      # a 5-min stop each day
+    con.executemany("INSERT INTO loom_monitor (loom_code, read_date, shift, meters, shift_sec) VALUES (?,?,?,?,?)", mon)
+    con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)", stops)
+    con.commit()
+    cmap = {1: "L1"}
+    wins = []                                                          # cut-to-cut windows spanning several days each
+    for i in range(0, 55, 3):
+        c1 = _dtm.combine(base + _td(days=i), _dtm.min.time()) + _td(hours=9)
+        c2 = c1 + _td(days=3, hours=2)
+        wins.append((c1, c2))
+
+    def run():
+        return [rolls.cut_to_cut_meters(con, cmap, 1, c2, c1, c1.date(), c2.date()) for c1, c2 in wins]
+    sql_res = run()                                                    # no index -> per-call SQL
+    with rolls.scb_index(con):
+        idx_res = run()                                               # index -> in-memory
+    assert idx_res == sql_res                                          # the index is behaviour-identical
+    assert any(m is not None for (m, _w, _a) in idx_res)              # and it actually computed windows
+
+    t0 = _time.time()
+    with rolls.scb_index(con):
+        for _ in range(400):
+            run()
+    assert _time.time() - t0 < 10.0                                   # ~22k window computations stay well under 10 s
+
+
 def test_v0259_store_is_wal_with_busy_timeout(tmp_path):
     # 0.25.9 (dashboard speed): dashboard reads must not wait on the 5-minute sync's write lock. WAL lets readers run
     # during a write; busy_timeout keeps a brief contended read from erroring. Guard both so a future change can't
