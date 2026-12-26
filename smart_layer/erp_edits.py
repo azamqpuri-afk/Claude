@@ -37,6 +37,28 @@ ACCOUNT_WORDS = ("account", "acno", "acc", "acode", "ac", "head", "party", "cust
 ITEM_WORDS = ("item", "itm", "ic", "article", "product", "prod")
 
 
+def warm_log_cache(cfg):
+    """Pre-parse the WebLogic access-log files into _LOG_FILE_CACHE so the first Edits-tab open after a restart is
+    fast (the parse is ~20 s for 15x5 MB). Called in a background thread at serve start. Returns the file count."""
+    import glob
+    try:
+        wl = _WebLogicLog(_settings(cfg))
+    except Exception:
+        return 0
+    if not wl.enabled:
+        return 0
+    try:
+        files = glob.glob(wl.path)
+    except Exception:
+        files = []
+    for f in files:
+        try:
+            wl._parse_file(f)                              # populates the module-wide cache, keyed by (path,size,mtime)
+        except Exception:
+            pass
+    return len(files)
+
+
 def installed(con):
     """True once the change-history layer has been synced at least once (so the Edits tab should show). A mill
     without the AUDIT_HIST tables never syncs these entities, so this stays False and the tab stays hidden."""

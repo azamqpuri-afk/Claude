@@ -51,20 +51,36 @@ def _locations(con):
 
 
 def _in_stock_index(con):
-    """Every item that currently has stock > 0, with its name/code tokens, to match near-identical names against."""
-    pos = []
+    """Every item with stock > 0, with its name/code tokens, PLUS a bucket index by first token. Every _strict_similar
+    match requires the two names' (or codes') FIRST token to be equal, so a query only needs to be compared against
+    items sharing its first name-token or first code-token — not the whole list. That turns the out/low report's
+    O(items x stock) name-similarity scan (observed ~218k comparisons) into a few per item, with identical results."""
+    items, by_tok = [], {}
     for code, name, qty, unit in con.execute("""
             SELECT st.item_code, COALESCE(i.item_name, st.item_code), st.qty, i.unit
             FROM (SELECT item_code, SUM(qty) AS qty FROM stock_balances GROUP BY item_code) st
             LEFT JOIN items i ON i.item_code = st.item_code WHERE st.qty > 0"""):
-        pos.append((code, name, qty, unit or "", _tokens(name), _tokens(code)))
-    return pos
+        nt, ct = _tokens(name), _tokens(code)
+        e = (code, name, qty, unit or "", nt, ct)
+        items.append(e)
+        for tok in {t for t in (nt[:1] + ct[:1])}:         # bucket under first name-token and first code-token
+            by_tok.setdefault(tok, []).append(e)
+    return {"items": items, "by_tok": by_tok}
 
 
-def _similar_in_stock(pos, code, name, limit=3):
-    """Items with stock whose name OR code is strictly similar to this one (excluding the item itself)."""
-    nt, ct = _tokens(name), _tokens(code)
-    out = [(pname, pcode, qty, unit) for pcode, pname, qty, unit, pnt, pct in pos
+def _similar_in_stock(idx, code, name, limit=3):
+    """Items with stock whose name OR code is strictly similar to this one (excluding the item itself). Only the
+    first-token buckets are scanned (see _in_stock_index); the exact _strict_similar test is unchanged."""
+    if isinstance(idx, dict):
+        by_tok, nt, ct = idx["by_tok"], _tokens(name), _tokens(code)
+        cands, seen = [], set()
+        for tok in {t for t in (nt[:1] + ct[:1])}:
+            for e in by_tok.get(tok, []):
+                if e[0] not in seen:
+                    seen.add(e[0]); cands.append(e)
+    else:                                                  # tolerate a plain list (older callers / direct tests)
+        cands, nt, ct = idx, _tokens(name), _tokens(code)
+    out = [(pname, pcode, qty, unit) for pcode, pname, qty, unit, pnt, pct in cands
            if pcode != code and (_strict_similar(nt, pnt) or _strict_similar(ct, pct))]
     out.sort(key=lambda x: -x[2])
     return [f"{pname} [{pcode}]: {qty:g}{(' ' + unit) if unit else ''}" for pname, pcode, qty, unit in out[:limit]]

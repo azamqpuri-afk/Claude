@@ -3123,6 +3123,13 @@ def serve(cfg):
     if host not in ("127.0.0.1", "localhost") and not app.password:
         raise SystemExit("Set [serve] password before opening the dashboard to the network (host is not 127.0.0.1).")
     threading.Thread(target=_stale_watchdog, args=(cfg,), daemon=True).start()
+    def _warm_edits_log():                               # 0.25.9: pre-parse the WebLogic logs so the first Edits open is fast
+        try:
+            from .. import erp_edits
+            erp_edits.warm_log_cache(cfg)
+        except Exception:
+            pass
+    threading.Thread(target=_warm_edits_log, daemon=True).start()
     app.approvals_sweep()                                # 0.25: finish any undo window left open by a restart
     _prune_thumb_cache(cfg)                              # 0.25.4: drop thumbnails older than 60 days (small C:)
     httpd = ThreadingHTTPServer((host, port), handler(app))

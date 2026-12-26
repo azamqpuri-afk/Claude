@@ -55,7 +55,58 @@ def _code_to_label(con):
     return out
 
 
+_POS_CACHE = {}        # (store version, cfg fingerprint, as_of) -> positions ; changes only on a sync
+
+
+def _pos_data_ver(con):
+    # store-scoped (db path + latest sync time); None for an in-memory DB -> not cached (tests compute fresh)
+    try:
+        path = ""
+        for _seq, name, fname in con.execute("PRAGMA database_list"):
+            if name == "main":
+                path = fname or ""
+        if not path:
+            return None
+        row = con.execute("SELECT MAX(synced_at) FROM sync_log").fetchone()
+        v = (row[0] if row else None) or None
+        return (path, v) if v else None
+    except Exception:
+        return None
+
+
+def _pos_cfg_fp(cfg):
+    import json
+    def sect(name):
+        try:
+            s = cfg[name]
+            return dict(s) if hasattr(s, "items") else s
+        except Exception:
+            return None
+    try:
+        return json.dumps([sect("weft_stock"), sect("gully"), sect("weft_check")], sort_keys=True, default=str)
+    except Exception:
+        return None
+
+
 def positions(con, cfg, as_of=None):
+    """Memoised per data version (it changes only on a sync); a deep copy is returned so a caller can't corrupt the
+    cache. No sync_log / in-memory DB -> computed fresh."""
+    import copy as _copy
+    ver = _pos_data_ver(con)
+    fp = _pos_cfg_fp(cfg)
+    key = (ver, fp, str(as_of))
+    if ver is not None and fp is not None and key in _POS_CACHE:
+        return _copy.deepcopy(_POS_CACHE[key])
+    res = _positions(con, cfg, as_of=as_of)
+    if ver is not None and fp is not None:
+        _POS_CACHE[key] = res
+        if len(_POS_CACHE) > 16:
+            _POS_CACHE.pop(next(iter(_POS_CACHE)))
+        return _copy.deepcopy(res)
+    return res
+
+
+def _positions(con, cfg, as_of=None):
     """Per weft count: opening, receipts, outs, consumption, pool, floor, godown-by-production, ERP godown (kg,
     converted) and the diff; plus an `alert` flag. Counts are grouped case/space-insensitively. Only WEFT counts are
     shown - those with an opening or any to_looms since the opening date; warp-only counts (to_sizer only) are left

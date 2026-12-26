@@ -3702,6 +3702,24 @@ def test_v0259_scoreboard_index_matches_sql_and_is_fast():
     assert _time.time() - t0 < 10.0                                   # ~22k window computations stay well under 10 s
 
 
+def test_v0259_similar_in_stock_bucketed_equals_bruteforce():
+    # 0.25.9 (dashboard speed): _in_stock_index now buckets by first token and _similar_in_stock scans only the
+    # matching buckets. Guard that it returns EXACTLY what the old whole-list scan did (the list path is the brute
+    # force), so the optimisation can't silently change the out/low report's "similar in stock" column.
+    from smart_layer.reports import stock
+    con = store.open_store(":memory:")
+    rows = [("6202", "6202 BEARING", 5), ("6202SKF", "6202 SKF", 3), ("6203", "6203 BEARING", 2),
+            ("BELT1", "BELT", 4), ("BELTG", "BELT GUARD", 1), ("OIL", "OIL 68", 9), ("OIL2", "OIL 68 HD", 7),
+            ("V6202", "BEARING 6202", 6)]
+    con.executemany("INSERT INTO items (item_code, item_name) VALUES (?,?)", [(c, n) for c, n, _ in rows])
+    con.executemany("INSERT INTO stock_balances (item_code, qty) VALUES (?,?)", [(c, q) for c, _, q in rows])
+    con.commit()
+    idx = stock._in_stock_index(con)
+    flat = idx["items"]                                    # the list path is the exhaustive brute-force scan
+    for code, name, _q in rows + [("9999", "NEW PUMP", 0)]:
+        assert stock._similar_in_stock(idx, code, name) == stock._similar_in_stock(flat, code, name)
+
+
 def test_v0259_caches_are_store_scoped(tmp_path):
     # 0.25.9 (dashboard speed): the per-data-version caches (scb_index, production_status, assemble, list_edits) are
     # reused across requests, so their key must be store-scoped — two different file stores that happen to share a
