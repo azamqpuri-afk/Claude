@@ -2500,6 +2500,40 @@ def test_v0256_veriflog_sheets_disabled_message():
         P.notify.send = orig
 
 
+def test_v0257_long_stop_skips_loom_running_on_live_board():
+    # 0.25.7 bug: the scoreboard sometimes leaves a stop OPEN (NULL restart) even though the loom kept running, and the
+    # long-stop alert trusted it (live-mill false alarm "LOOM 35 stopped 2h07m" while loom 35 was running). An open
+    # stop must be cross-checked against loom_monitor_live and suppressed when the loom is actually running.
+    from datetime import datetime as _dtm
+    import smart_layer.pushes as P
+    cfg = {"notify": {}, "monitor": {"long_stop_minutes": 120, "long_stop_lookback_days": 2,
+                                     "long_stop_fresh_minutes": 40, "long_stop_summary_over": 3, "long_stop_daily_cap": 10}}
+    sent = []
+    orig = P.notify.send
+    P.notify.send = lambda cfg, title, body, **k: sent.append((title, body, k))
+    try:
+        con = store.open_store(":memory:")
+        con.executemany("INSERT INTO looms (loom_code, loom_name) VALUES (?,?)",
+                        [("35", "LOOM-35"), ("36", "LOOM-36"), ("37", "LOOM-37"), ("40", "LOOM-40")])
+        # each of 35/36/37 has a single OPEN stop 2h+ ago; loom 40's recent restart keeps the scoreboard copy fresh
+        con.executemany("INSERT INTO loom_stops (stop_date, loom_code, stop_time, restart_time) VALUES (?,?,?,?)",
+                        [("2026-12-26", "35", "2026-12-26 14:18:00", None),      # loom running -> rpm>0 : must NOT alert
+                         ("2026-12-26", "36", "2026-12-26 14:18:00", None),      # low total stopped_sec : must NOT alert
+                         ("2026-12-26", "37", "2026-12-26 14:18:00", None),      # live says stopped : MUST alert
+                         ("2026-12-26", "40", "2026-12-26 16:20:00", "2026-12-26 16:21:00")])  # keeps the copy fresh
+        con.executemany("INSERT INTO loom_monitor_live (loom_code, rpm, stop_code, stopped_sec) VALUES (?,?,?,?)",
+                        [("35", 170, "99", 1929),            # turning + running code -> running
+                         ("36", 0, "07", 1929),              # rpm 0 but only 1929 s stopped all shift << claimed 2h07m
+                         ("37", 0, "07", 9000)])             # genuinely stopped: 0 rpm, non-running code, long stopped_sec
+        con.commit()
+        n = P.long_stops(cfg, con, now=_dtm(2026, 12, 26, 16, 25, 0))
+        titles = " ".join(t for t, _b, _k in sent)
+        assert "LOOM-35" not in titles and "LOOM-36" not in titles    # phantom open stops on running looms suppressed
+        assert n == 1 and "LOOM-37" in titles                         # the real stop still alerts
+    finally:
+        P.notify.send = orig
+
+
 def test_urgent_alerts_are_a_subset_and_pushed_once(env):
     cfg, con = env
     store.set_state(con, "audit_pushed", [])
