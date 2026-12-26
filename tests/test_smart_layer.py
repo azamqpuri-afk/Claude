@@ -3663,6 +3663,39 @@ def test_v0250_approvals_engine_state_hash_and_queue():
     assert ap.summary(q)["waiting"] == 1 and ap.summary(q)["pending"] == 1
 
 
+def test_v0259_approvals_report_rw_key():
+    # 0.25.9 (owner: sign daily attendance + salary): the rwservlet cgicmd key is per-doctype. Default 'dt'; payroll
+    # reports need a different key ('payroll'); a bad key is rejected (at build and at mapping load).
+    from smart_layer.approvals import reports as rp
+    base = "http://erp/rwservlet"
+    # default key stays 'dt'
+    assert rp.build_url(base, "X.rep").startswith(base + "?dt&report=X.rep")
+    # a payroll doc type runs under its own key
+    assert rp.build_url(base, "SALARY.rep", rw_key="payroll").startswith(base + "?payroll&report=SALARY.rep")
+    # fetch_for_doctype carries the type's rw_key through to the URL
+    captured = {}
+    def _get(url, timeout): captured["url"] = url; return b"%PDF-1.4 SALARY 7"
+    dc = {"report": "SALARY.rep", "params": ["P_MONTH"], "rw_key": "payroll"}
+    rp.fetch_for_doctype(dc, base, {"erp_no": "7", "expect": "7", "P_MONTH": "202612"},
+                         _get=_get, _text=lambda b: "SALARY SHEET 7")
+    assert captured["url"].startswith(base + "?payroll&report=SALARY.rep") and "P_MONTH=202612" in captured["url"]
+    # a bad key is refused at build time
+    import pytest as _pytest
+    with _pytest.raises(rp.ReportError):
+        rp.build_url(base, "X.rep", rw_key="dt&evil=1")
+
+    # and rejected at mapping load
+    import tempfile, os
+    from smart_layer import erp as _erp
+    toml = ('[mapping]\nname="t"\n[approvals.doctypes.SALARY_SHEET]\nreport="S.rep"\nrw_key="pay roll"\n')
+    fd, p = tempfile.mkstemp(suffix=".toml"); os.write(fd, toml.encode()); os.close(fd)
+    try:
+        with _pytest.raises(_erp.MappingError):
+            _erp.Mapping(p)
+    finally:
+        os.unlink(p)
+
+
 def test_v0257_loading_voucher_gm_column():
     # 0.25.8 (owner): the loading-voucher weight check shows g/m (grams per metre = kg x 1000 / metres, 1 dp) on every
     # row and the total, in every login and the PDF. Blank when metres or weight is missing/zero.

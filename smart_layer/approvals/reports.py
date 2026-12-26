@@ -18,12 +18,22 @@ class ReportError(Exception):
     pass
 
 
-def build_url(base, report, params=None, const_params=None):
+import re as _re
+_RW_KEY = _re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def build_url(base, report, params=None, const_params=None, rw_key="dt"):
     """Assemble the rwservlet URL. Values are passed literally (they are mill-registry constants and synced doc
-    numbers/dates, never free user text), matching the verified working URLs; only spaces are escaped."""
+    numbers/dates, never free user text), matching the verified working URLs; only spaces are escaped.
+
+    rw_key is the cgicmd.dat key (default 'dt'); a mill's payroll reports run under a different key (e.g. 'payroll').
+    It is a cgicmd key, so still NO credentials in the URL. Must be [A-Za-z0-9_] only (the mapping validates it too)."""
+    rw_key = str(rw_key or "dt")
+    if not _RW_KEY.match(rw_key):
+        raise ReportError(f"invalid rw_key {rw_key!r}: only letters, digits and underscore are allowed")
     def enc(v):
         return str(v).replace(" ", "%20")
-    q = ["dt", "report=" + enc(report)] + [f"{k}={v}" for k, v in _FIXED]
+    q = [rw_key, "report=" + enc(report)] + [f"{k}={v}" for k, v in _FIXED]
     for k, v in (params or {}).items():
         q.append(f"{enc(k)}={enc(v)}")
     for k, v in (const_params or {}).items():
@@ -47,14 +57,14 @@ def _extract_text(pdf_bytes):
 
 
 def fetch_pdf(base, report, params=None, const_params=None, expect_text=None, timeout=90,
-              retries=1, retry_wait=5, _get=None, _text=None):
+              retries=1, retry_wait=5, _get=None, _text=None, rw_key="dt"):
     """GET the report PDF and validate it. Returns (pdf_bytes, url). Raises ReportError on a non-PDF or when
     expect_text (the doc number) is not found in the text, so a wrong/blank print never reaches the owner. The ERP
     Reports server can be briefly busy, so a GET that errors or times out is retried `retries` time(s) after
-    retry_wait seconds before giving up."""
+    retry_wait seconds before giving up. rw_key is the cgicmd key (default 'dt')."""
     if not base:
         raise ReportError("no rwservlet base URL configured")
-    url = build_url(base, report, params, const_params)
+    url = build_url(base, report, params, const_params, rw_key=rw_key)
     getter = _get or _http_get
     import time
     attempt = 0
@@ -97,4 +107,5 @@ def fetch_for_doctype(doctype_cfg, base, row, timeout=90, retries=1, retry_wait=
     # tt-tno but printed with just the tno).
     expect = row.get("expect") if row.get("expect") not in (None, "") else row.get("erp_no")
     return fetch_pdf(base, report, params, dc.get("const_params"), expect_text=expect,
-                     timeout=timeout, retries=retries, retry_wait=retry_wait, _get=_get, _text=_text)
+                     timeout=timeout, retries=retries, retry_wait=retry_wait, _get=_get, _text=_text,
+                     rw_key=dc.get("rw_key", "dt"))

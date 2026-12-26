@@ -49,6 +49,12 @@ class Mapping:
         # 0.25 Approvals: the per-doc-type registry (list SQL, Oracle Reports .rep + params, send role, urgent, stamp)
         # is mill/ERP-specific, so it lives here in the mapping, not in code. {} when the mill has not set it up.
         self.approvals = data.get("approvals", {}).get("doctypes", {}) if isinstance(data.get("approvals"), dict) else {}
+        import re as _re
+        for _dt, _dc in self.approvals.items():          # 0.25.9: validate the optional per-doctype rwservlet key
+            _rk = (_dc or {}).get("rw_key")
+            if _rk is not None and not _re.match(r"^[A-Za-z0-9_]+$", str(_rk)):
+                raise MappingError(f"{self.path.name}: approvals doctype '{_dt}' has an invalid rw_key "
+                                   f"{_rk!r} (only letters, digits and underscore are allowed)")
         self.entities = {}
         self.source = {}                             # entity -> source name ("erp" = the main ERP connection)
         for name, spec in data.get("entities", {}).items():
