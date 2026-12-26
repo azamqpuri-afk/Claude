@@ -3663,6 +3663,18 @@ def test_v0250_approvals_engine_state_hash_and_queue():
     assert ap.summary(q)["waiting"] == 1 and ap.summary(q)["pending"] == 1
 
 
+def test_v0259_store_is_wal_with_busy_timeout(tmp_path):
+    # 0.25.9 (dashboard speed): dashboard reads must not wait on the 5-minute sync's write lock. WAL lets readers run
+    # during a write; busy_timeout keeps a brief contended read from erroring. Guard both so a future change can't
+    # silently drop them.
+    con = store.open_store(str(tmp_path / "s.db"))
+    try:
+        assert con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert int(con.execute("PRAGMA busy_timeout").fetchone()[0]) >= 5000
+    finally:
+        con.close()
+
+
 def test_v0259_approvals_report_rw_key():
     # 0.25.9 (owner: sign daily attendance + salary): the rwservlet cgicmd key is per-doctype. Default 'dt'; payroll
     # reports need a different key ('payroll'); a bad key is rejected (at build and at mapping load).

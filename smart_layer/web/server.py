@@ -2504,6 +2504,23 @@ def handler(app):
                     return ""
             return ""
 
+        def handle_one_request(self):
+            # 0.25.9: log any request that takes over 2 s (path + ms + role, no query string / secrets) to help the
+            # owner see what is slow. Best-effort; never affects the response.
+            import time as _t
+            t0 = _t.time()
+            try:
+                super().handle_one_request()
+            finally:
+                dt = (_t.time() - t0) * 1000.0
+                if dt > 2000 and getattr(self, "path", None):
+                    try:
+                        role = self._role()
+                    except Exception:
+                        role = "?"
+                    print(f"[slow] {int(dt)} ms {getattr(self, 'command', '?')} "
+                          f"{self.path.partition('?')[0]} role={role}", flush=True)
+
         def do_GET(self):
             p0 = self.path.partition("?")[0]
             # 0.25.6: the anonymous /verify page is dropped. The QR now points at a standalone public Apps Script page

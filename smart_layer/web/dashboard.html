@@ -5282,6 +5282,7 @@ function renderApprList(){
   var more = document.getElementById("appr-more");
   if(more) more.onclick = function(){ APPR.page++; renderApprList(); };
   apprUpdateBulkBar();
+  apprObserveThumbs();                                      // load thumbnails lazily, in view, max 3 at a time
 }
 
 function apprRenderBulkBar(sendableCount){
@@ -5352,6 +5353,33 @@ function apprDoBulkSend(){
 
 function apprCardId(r){ return "ac_" + String(r._type+"_"+r.erp_no).replace(/[^A-Za-z0-9_]/g,"_"); }
 
+// ---- thumbnails: lazy (only in view) + at most 3 in flight, so the list never waits on renders -----
+var APPR_TH = {obs:null, q:[], active:0, max:3};
+function apprObserveThumbs(){
+  if(!("IntersectionObserver" in window)){                 // old browser: just load them all (still capped to 3)
+    document.querySelectorAll(".appr-th[data-url]").forEach(apprThumbQueue); apprThumbPump(); return;
+  }
+  if(APPR_TH.obs) APPR_TH.obs.disconnect();
+  APPR_TH.q = []; APPR_TH.obs = new IntersectionObserver(function(entries){
+    entries.forEach(function(e){ if(e.isIntersecting){ APPR_TH.obs.unobserve(e.target); apprThumbQueue(e.target); } });
+    apprThumbPump();
+  }, {rootMargin:"200px"});                                // start a touch before it scrolls into view
+  document.querySelectorAll(".appr-th[data-url]").forEach(function(el){ APPR_TH.obs.observe(el); });
+}
+function apprThumbQueue(el){ if(el && el.getAttribute("data-url")) APPR_TH.q.push(el); }
+function apprThumbPump(){
+  while(APPR_TH.active < APPR_TH.max && APPR_TH.q.length){
+    var el = APPR_TH.q.shift(); var url = el.getAttribute("data-url"); if(!url) continue;
+    el.removeAttribute("data-url"); APPR_TH.active++;
+    (function(host){
+      fetch(url).then(function(r){ return r.ok ? r.blob() : null; }).then(function(b){
+        if(b){ var u = URL.createObjectURL(b);
+          host.innerHTML = '<img alt="" src="'+u+'" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onload="URL.revokeObjectURL(this.src)">'; }
+      }).catch(function(){}).then(function(){ APPR_TH.active--; apprThumbPump(); });
+    })(el);
+  }
+}
+
 // ---- bulk send (owner's "tick & send together") -------------------------------------------------
 function apprIsOwner(){ return APPR.role==="full" || APPR.role==="owner"; }
 function apprSendable(r){ return !apprIsOwner() && (r.state==="pending" || r.state==="sent_back"); }   // the rows a sender can send
@@ -5380,10 +5408,13 @@ function apprCard(r){
   // the next live sync retries, so this is "will retry", not a dead end.
   var enote = r.error ? ('<div style="margin-top:4px;font-size:12px;color:#b42318">⚠ '
       + esc(String(r.error)).slice(0,200) + ' <span class="muted">(will retry on the next sync)</span></div>') : '';
+  // 0.25.9: don't point <img src> straight at the thumb endpoint — many unsigned cards would saturate the browser's
+  // ~6 connections and stall the whole list behind serialized pdfium renders. Show the placeholder box at once and
+  // load each thumbnail via a concurrency-limited, in-view-only fetch (apprThumbLoad / IntersectionObserver).
+  var ph = '<div style="width:54px;height:72px;border:1px solid #e3e6ea;border-radius:6px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;color:#aab">📄</div>';
   var thumb = apprWantsThumb(r.state)
-    ? ('<img alt="" loading="lazy" src="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)
-       + '" style="width:54px;height:72px;object-fit:cover;border:1px solid #ddd;border-radius:6px;background:#f3f4f6" onerror="this.style.display=\'none\'">')
-    : '<div style="width:54px;height:72px;border:1px solid #e3e6ea;border-radius:6px;background:#f3f4f6;display:flex;align-items:center;justify-content:center;color:#aab">📄</div>';
+    ? ('<span class="appr-th" data-url="api/approvals/thumb?type='+encodeURIComponent(r._type)+'&no='+encodeURIComponent(r.erp_no)+'">' + ph + '</span>')
+    : ph;
   var tick = apprSendable(r)
     ? ('<label class="appr-tickwrap" style="flex:0 0 auto;display:flex;align-items:center;justify-content:center;min-width:40px;min-height:40px;cursor:pointer" title="Select to send">'
        + '<input type="checkbox" class="appr-tick" style="width:22px;height:22px"'
