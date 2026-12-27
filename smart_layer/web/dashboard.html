@@ -5501,6 +5501,43 @@ function apprCard(r){
 
 function apprBtn(label, cls){ return '<button class="btn '+(cls||"ghost")+'" style="padding:3px 12px">'+esc(label)+'</button>'; }
 
+// 0.25.11: open a document in a full-screen IN-APP viewer (an overlay with an iframe), never by navigating the tab to
+// the raw PDF — on an iPhone (especially the home-screen web app, which has no Safari toolbar) that left the owner
+// with no way back. A fixed top bar gives Back/Close and, for an awaiting doc, Approve + Comment right there. Closing
+// just removes the overlay, so the list keeps its exact scroll position and filters (nothing was navigated).
+function apprOpenPreview(r, signed){
+  var url = "api/approvals/" + (signed ? "signed" : "pdf")
+    + "?type=" + encodeURIComponent(r._type) + "&no=" + encodeURIComponent(r.erp_no);
+  var owner = apprIsOwner();
+  var canApprove = !signed && owner && (r.state==="final" || r.state==="pending_approve");
+  var y = window.scrollY || window.pageYOffset || 0;
+  var ov = document.createElement("div");
+  ov.className = "appr-preview-ov";
+  ov.style.cssText = "position:fixed;inset:0;z-index:10000;background:var(--card,#fff);display:flex;flex-direction:column";
+  ov.innerHTML =
+    '<div style="display:flex;align-items:center;gap:6px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top));'
+      + 'border-bottom:1px solid var(--line,#e3e6ea);background:var(--card,#fff)">'
+    + '<button class="btn ghost" id="pv-back" style="min-height:40px">‹ Back</button>'
+    + '<span style="flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'
+      + esc(r.title || (r._tname + " " + r.erp_no)) + (signed ? ' <span class="muted">(signed)</span>' : '') + '</span>'
+    + (canApprove ? '<button class="btn primary" id="pv-approve" style="min-height:40px">Approve</button>' : '')
+    + '<button class="btn ghost" id="pv-comment" style="min-height:40px">Comment</button>'
+    + '<button class="btn ghost" id="pv-x" title="Close" aria-label="Close" style="min-height:40px">✕</button>'
+    + '</div>'
+    + '<iframe src="' + esc(url) + '" title="document" style="flex:1;width:100%;border:0;background:#f3f4f6"></iframe>'
+    + '<div style="padding:6px 12px;border-top:1px solid var(--line,#eee);font-size:12px" class="muted">'
+      + '<a href="' + esc(url) + '" target="_blank" rel="noopener">Open the full PDF in a new tab</a></div>';
+  document.body.appendChild(ov);
+  document.body.style.overflow = "hidden";                 // stop the list scrolling behind the overlay
+  function close(){ ov.remove(); document.body.style.overflow = ""; window.scrollTo(0, y); }   // restore scroll; filters untouched
+  ov.querySelector("#pv-back").onclick = close;
+  ov.querySelector("#pv-x").onclick = close;
+  var toCard = function(){ var c = document.getElementById(apprCardId(r)); if(c){ c.scrollIntoView({block:"center"}); } return document.getElementById(apprCardId(r)); };
+  var ap = ov.querySelector("#pv-approve");
+  if(ap) ap.onclick = function(){ close(); var c = toCard(); if(c) apprApprove(r, c); };
+  ov.querySelector("#pv-comment").onclick = function(){ close(); var c = toCard(); if(c) apprToggleThread(r, c); };
+}
+
 function wireApprCard(r){
   var card = document.getElementById(apprCardId(r)); if(!card) return;
   var tick = card.querySelector(".appr-tick");
@@ -5510,8 +5547,8 @@ function wireApprCard(r){
     else delete APPR.sel[apprSelKey(r)];
     apprUpdateBulkBar();
   };
-  var th = card.querySelector(".appr-thumb");            // tap the thumbnail to open the full PDF (phone-friendly)
-  if(th) th.onclick = function(){ window.open("api/approvals/pdf?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank"); };
+  var th = card.querySelector(".appr-thumb");            // tap the thumbnail to open the in-app preview (phone-friendly)
+  if(th) th.onclick = function(){ apprOpenPreview(r, false); };
   var cam = card.querySelector(".appr-cam");             // 📷 opens the gate photos matched to this gate pass
   if(cam) cam.onclick = function(){ gatePhotoBox(apprPhotosFor(r.erp_no)); };
   var act = card.querySelector(".appr-actions"), owner = (APPR.role==="full"||APPR.role==="owner");
@@ -5532,8 +5569,8 @@ function wireApprCard(r){
   act.querySelectorAll("button").forEach(function(b){
     var t = b.textContent;
     b.onclick = function(){
-      if(t==="Preview") window.open("api/approvals/pdf?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank");
-      else if(t==="View signed") window.open("api/approvals/signed?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no), "_blank");
+      if(t==="Preview") apprOpenPreview(r, false);
+      else if(t==="View signed") apprOpenPreview(r, true);
       else if(t.indexOf("Comment")===0) apprToggleThread(r, card);
       else if(t==="Approve") apprApprove(r, card);
       else if(t==="Send back") apprSendBack(r);
