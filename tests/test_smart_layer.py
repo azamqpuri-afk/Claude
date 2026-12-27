@@ -3703,39 +3703,50 @@ def test_v0259_scoreboard_index_matches_sql_and_is_fast():
 
 
 def test_v0259_endpoint_response_cache(tmp_path):
-    # 0.25.9 (dashboard speed): the /api/today + /api/data GET responses are cached per sync. Serve from cache until
-    # MAX(sync_log.synced_at) changes, return a deep copy (caller can't corrupt it), and never cache an in-memory DB.
+    # 0.25.9/0.25.11 (dashboard speed): the /api/today + /api/data responses are cached per sync, STALE-WHILE-
+    # REVALIDATE — a version change serves the previous (stale) response at once and refreshes in the background, so
+    # the owner never waits; a deep copy is returned; an in-memory DB is never cross-request cached.
+    import time as _time
     from smart_layer.web import server as ws
+    dbp = str(tmp_path / "s.db")
     app = ws.App.__new__(ws.App)                           # skip full __init__ (needs a whole cfg); set what the cache uses
-    app._resp_cache, app._resp_ver, app.lock = {}, None, threading.Lock()
-    con = store.open_store(str(tmp_path / "s.db"))
+    app._resp_cache, app._resp_inflight, app.lock = {}, set(), threading.Lock()
+    app._astore = lambda: store.open_store(dbp)            # a fresh connection per call, like production
+    con = store.open_store(dbp)
     con.execute("INSERT INTO sync_log (entity, synced_at, since, rows) VALUES ('e','2026-12-26 10:00:00','',1)")
     con.commit()
     calls = {"n": 0}
-    def compute():
+    def build():
         calls["n"] += 1
         return {"v": calls["n"]}
-    r1 = app._resp_cached(con, "today", "x", compute)
-    r2 = app._resp_cached(con, "today", "x", compute)
-    assert calls["n"] == 1 and r1 == r2 == {"v": 1}        # second call served from cache
-    r1["v"] = 999                                          # mutate the returned copy
-    assert app._resp_cached(con, "today", "x", compute) == {"v": 1}   # cache not corrupted (deep copy)
-    con.execute("UPDATE sync_log SET synced_at='2026-12-26 10:05:00'")
-    con.commit()
-    assert app._resp_cached(con, "today", "x", compute) == {"v": 2} and calls["n"] == 2   # new sync -> recompute
+    r1 = app._resp_cached("today", "x", build)
+    r2 = app._resp_cached("today", "x", build)
+    assert calls["n"] == 1 and r1 == r2 == {"v": 1}        # cold miss computes once; second call is a fresh hit
+    r1["v"] = 999
+    assert app._resp_cached("today", "x", build) == {"v": 1}   # deep copy: caller mutation didn't corrupt the cache
 
-    mem = store.open_store(":memory:")
-    mem.execute("INSERT INTO sync_log (entity, synced_at, since, rows) VALUES ('e','2026-12-26 10:00:00','',1)")
-    mem.commit()
+    con.execute("UPDATE sync_log SET synced_at='2026-12-26 10:05:00'")   # a new sync -> stale
+    con.commit()
+    stale = app._resp_cached("today", "x", build)          # served STALE immediately, refresh kicked off in background
+    assert stale == {"v": 1}
+    for _ in range(100):                                   # wait for the background revalidate to swap in the fresh one
+        if not app._resp_inflight:
+            break
+        _time.sleep(0.02)
+    assert app._resp_cached("today", "x", build) == {"v": 2} and calls["n"] == 2   # now fresh
+
+    mem_dir = tmp_path / "mem"
     app2 = ws.App.__new__(ws.App)
-    app2._resp_cache, app2._resp_ver, app2.lock = {}, None, threading.Lock()
+    app2._resp_cache, app2._resp_inflight, app2.lock = {}, set(), threading.Lock()
+    memcon = store.open_store(":memory:")
+    app2._astore = lambda: memcon                          # in-memory -> _store_ver is None -> never cross-request cached
     mc = {"n": 0}
-    def mcompute():
+    def mbuild():
         mc["n"] += 1
         return mc["n"]
-    app2._resp_cached(mem, "data", "x", mcompute)
-    app2._resp_cached(mem, "data", "x", mcompute)
-    assert mc["n"] == 2                                    # in-memory DB is never cross-request cached -> fresh each time
+    app2._resp_cached("data", "x", mbuild)
+    app2._resp_cached("data", "x", mbuild)
+    assert mc["n"] == 2                                    # computed fresh each time
 
 
 def test_v0259_similar_in_stock_bucketed_equals_bruteforce():

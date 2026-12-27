@@ -158,7 +158,7 @@ class App:
         self._sync_info = {"running": False, "kind": None, "finished_at": None, "error": None}
         self._amap = None                                   # 0.25 Approvals: cached doctype-registry mapping
         self._resp_cache = {}                               # 0.25.9: cached GET responses (/api/today,/api/data) per sync
-        self._resp_ver = None
+        self._resp_inflight = set()                         # 0.25.11: keys whose stale-while-revalidate refresh is running
         self._finalize_lock = threading.Lock()              # 0.25.10: serialize approve finalization (never parallel Drive)
         self._appr_batch = None                             # 0.25.10: the current bulk-approve job {items, undo_until}
 
@@ -177,26 +177,48 @@ class App:
         except Exception:
             return None
 
-    def _resp_cached(self, con, name, variant, compute):
-        """Serve a heavy GET's JSON from a per-sync cache. The data changes only on a 5-minute sync, so a response is
-        reused until MAX(sync_log.synced_at) changes, then the whole cache is dropped. A deep copy is returned so a
-        caller can't mutate the cached object. No sync_log / in-memory DB -> computed fresh (tests unaffected). These
-        endpoints are pure reads (no pushes), so caching them has no side effects."""
+    def _resp_cached(self, name, variant, build):
+        """Serve a heavy GET's JSON from a per-sync cache, STALE-WHILE-REVALIDATE: when a 5-minute sync changes the
+        data version, keep serving the previous response and recompute the fresh one in the background, swapping it in
+        when ready — so the owner never waits on the post-sync recompute. `build()` opens its OWN store connection,
+        computes, and returns the response (safe to call from the background thread). Only a genuine COLD miss (no
+        cached value at all, e.g. just after a restart before the warm thread fills it) computes on the request. A
+        deep copy is returned. No sync_log / in-memory DB -> computed fresh (tests unaffected). These endpoints are
+        pure reads (no pushes), so caching them has no side effects."""
         import copy as _copy
-        ver = self._store_ver(con)
+        con = self._astore()
+        try:
+            ver = self._store_ver(con)
+        finally:
+            con.close()
         if ver is None:
-            return compute()
+            return build()
+        key = (name, variant)
         with self.lock:
-            if self._resp_ver != ver:                       # a new sync -> the old responses are stale, drop them all
-                self._resp_cache = {}
-                self._resp_ver = ver
-            hit = self._resp_cache.get((name, variant))
-        if hit is not None:
-            return _copy.deepcopy(hit)
-        res = compute()
+            entry = self._resp_cache.get(key)
+            fresh = entry is not None and entry.get("ver") == ver
+            start_bg = entry is not None and not fresh and key not in self._resp_inflight
+            if start_bg:
+                self._resp_inflight.add(key)
+        if entry is not None:
+            if start_bg:                                    # stale -> refresh in the background, serve the stale copy now
+                def _bg():
+                    try:
+                        data_ = build()
+                        with self.lock:
+                            self._resp_cache[key] = {"ver": ver, "data": data_}
+                    except Exception:
+                        pass
+                    finally:
+                        with self.lock:
+                            self._resp_inflight.discard(key)
+                threading.Thread(target=_bg, daemon=True).start()
+            return _copy.deepcopy(entry["data"])
+        res = build()                                       # cold miss: nothing cached yet -> compute on the request once
         with self.lock:
-            if self._resp_ver == ver:
-                self._resp_cache[(name, variant)] = res
+            self._resp_cache[key] = {"ver": ver, "data": res}
+            if len(self._resp_cache) > 24:
+                self._resp_cache.pop(next(iter(self._resp_cache)))
         return _copy.deepcopy(res)
 
     def login_blocked(self, ip):
@@ -634,11 +656,13 @@ class App:
                 self._syncing = False
 
     def data(self, day):
-        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
-        try:
-            return self._resp_cached(con, "data", str(day), lambda: data.build(con, self.cfg, day))
-        finally:
-            con.close()
+        def build():
+            con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+            try:
+                return data.build(con, self.cfg, day)
+            finally:
+                con.close()
+        return self._resp_cached("data", str(day), build)
 
     def changes(self, since):
         """What changed since the client's last refresh (for the Overview animations)."""
@@ -1359,13 +1383,14 @@ class App:
         """0.25.6 item 8: the consolidated morning summary as a list for the dashboard 'Today' card."""
         from .. import pushes
         from datetime import date as _date, timedelta as _td
-        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
-        try:
-            d = _date.today() - _td(days=1)
-            return self._resp_cached(con, "today", d.isoformat(),
-                                     lambda: {"date": d.isoformat(), "lines": pushes.morning_lines(self.cfg, con, d)})
-        finally:
-            con.close()
+        d = _date.today() - _td(days=1)
+        def build():
+            con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+            try:
+                return {"date": d.isoformat(), "lines": pushes.morning_lines(self.cfg, con, d)}
+            finally:
+                con.close()
+        return self._resp_cached("today", d.isoformat(), build)
 
     def search(self, text, role):
         from .. import search
