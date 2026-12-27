@@ -5505,9 +5505,36 @@ function apprBtn(label, cls){ return '<button class="btn '+(cls||"ghost")+'" sty
 // the raw PDF — on an iPhone (especially the home-screen web app, which has no Safari toolbar) that left the owner
 // with no way back. A fixed top bar gives Back/Close and, for an awaiting doc, Approve + Comment right there. Closing
 // just removes the overlay, so the list keeps its exact scroll position and filters (nothing was navigated).
+// Lazily load the stacked page images: start one only when it nears the viewport, at most 2 fetches in flight
+// (same discipline as the card thumbnails). Falls back to loading all in order where IntersectionObserver is absent.
+function apprLazyPages(root){
+  var imgs = [].slice.call(root.querySelectorAll("img.pv-pg[data-src]"));
+  if(!imgs.length) return;
+  var inflight = 0, MAX = 2, queue = [];
+  function pump(){
+    while(inflight < MAX && queue.length){
+      (function(img){
+        inflight++;
+        img.onload = img.onerror = function(){ inflight--; pump(); };
+        img.src = img.getAttribute("data-src"); img.removeAttribute("data-src");
+      })(queue.shift());
+    }
+  }
+  if(!("IntersectionObserver" in window)){ queue = imgs.slice(); pump(); return; }
+  var io = new IntersectionObserver(function(ents){
+    ents.forEach(function(e){
+      if(e.isIntersecting){ io.unobserve(e.target); if(e.target.getAttribute("data-src")) queue.push(e.target); }
+    });
+    pump();
+  }, {root: root, rootMargin: "400px 0px"});
+  imgs.forEach(function(img){ io.observe(img); });
+}
+
 function apprOpenPreview(r, signed){
-  var url = "api/approvals/" + (signed ? "signed" : "pdf")
-    + "?type=" + encodeURIComponent(r._type) + "&no=" + encodeURIComponent(r.erp_no);
+  // iOS Safari shows only page 1 of a PDF in an <iframe> (blank in standalone), so the body is page IMAGES, stacked.
+  var sq = "type=" + encodeURIComponent(r._type) + "&no=" + encodeURIComponent(r.erp_no) + (signed ? "&signed=1" : "");
+  var full = "api/approvals/" + (signed ? "signed" : "pdf")
+    + "?type=" + encodeURIComponent(r._type) + "&no=" + encodeURIComponent(r.erp_no);   // the "open full PDF" fallback
   var owner = apprIsOwner();
   var canApprove = !signed && owner && (r.state==="final" || r.state==="pending_approve");
   var y = window.scrollY || window.pageYOffset || 0;
@@ -5524,11 +5551,29 @@ function apprOpenPreview(r, signed){
     + '<button class="btn ghost" id="pv-comment" style="min-height:40px">Comment</button>'
     + '<button class="btn ghost" id="pv-x" title="Close" aria-label="Close" style="min-height:40px">✕</button>'
     + '</div>'
-    + '<iframe src="' + esc(url) + '" title="document" style="flex:1;width:100%;border:0;background:#f3f4f6"></iframe>'
+    + '<div id="pv-body" style="flex:1;overflow:auto;-webkit-overflow-scrolling:touch;background:#f3f4f6;text-align:center">'
+      + '<p class="muted" id="pv-loading" style="padding:28px 16px">Loading…</p></div>'
     + '<div style="padding:6px 12px;border-top:1px solid var(--line,#eee);font-size:12px" class="muted">'
-      + '<a href="' + esc(url) + '" target="_blank" rel="noopener">Open the full PDF in a new tab</a></div>';
+      + '<a href="' + esc(full) + '" target="_blank" rel="noopener">Open the full PDF in a new tab</a></div>';
   document.body.appendChild(ov);
   document.body.style.overflow = "hidden";                 // stop the list scrolling behind the overlay
+  var body = ov.querySelector("#pv-body");
+  var failMsg = function(msg){ body.innerHTML = '<p class="muted" style="padding:28px 16px">' + msg
+    + ' <a href="' + esc(full) + '" target="_blank" rel="noopener">Open the full PDF</a>.</p>'; };
+  fetch("api/approvals/pages?" + sq).then(function(x){ return x.json(); }).then(function(j){
+    if(!ov.isConnected) return;                            // user closed it before the count came back
+    var n = (j && j.pages) || 0;
+    if(!n){ failMsg("Couldn\u2019t render the pages."); return; }
+    var frag = "";
+    for(var p=1; p<=n; p++){
+      frag += '<div style="padding:8px 0 0;color:#889;font-size:12px">Page ' + p + ' of ' + n + '</div>'
+        + '<img class="pv-pg" data-src="api/approvals/page?' + sq + '&p=' + p + '" alt="Page ' + p + '" '
+        + 'style="display:block;margin:4px auto 14px;max-width:100%;width:760px;height:auto;background:#fff;'
+        + 'box-shadow:0 1px 6px rgba(0,0,0,.15)">';
+    }
+    body.innerHTML = frag;
+    apprLazyPages(body);                                   // pinch-zoom is allowed (page viewport sets no maximum-scale)
+  }).catch(function(){ if(ov.isConnected) failMsg("Couldn\u2019t load the document."); });
   function close(){ ov.remove(); document.body.style.overflow = ""; window.scrollTo(0, y); }   // restore scroll; filters untouched
   ov.querySelector("#pv-back").onclick = close;
   ov.querySelector("#pv-x").onclick = close;

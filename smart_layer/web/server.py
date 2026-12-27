@@ -66,6 +66,62 @@ def _render_thumb(pdf_bytes, max_w=240):
         return None
 
 
+def _render_page(pdf_bytes, page_index, scale=1.6):
+    """Render ONE page (0-based) of a PDF to a phone-readable PNG at `scale`× (72dpi base). None if it can't render.
+    iOS Safari shows only page 1 of a PDF in an <iframe> (and is blank in standalone), so the in-app viewer stacks
+    these page images instead. Same pdfium_lock discipline as _render_thumb (PDFium is not thread-safe)."""
+    if not pdf_bytes:
+        return None
+    try:
+        import io
+        import pypdfium2 as pdfium       # type: ignore
+        from ..approvals.sign import pdfium_lock
+        with pdfium_lock:
+            doc = page = bitmap = None
+            try:
+                doc = pdfium.PdfDocument(pdf_bytes)
+                if page_index < 0 or page_index >= len(doc):
+                    return None
+                page = doc[page_index]
+                bitmap = page.render(scale=max(0.5, min(3.0, float(scale))))
+                pil = bitmap.to_pil().convert("RGB")
+            finally:
+                for obj in (bitmap, page, doc):
+                    try:
+                        if obj is not None:
+                            obj.close()
+                    except Exception:
+                        pass
+        buf = io.BytesIO()
+        pil.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[approvals] page render failed: {type(e).__name__}: {e}"[:160], flush=True)
+        return None
+
+
+def _pdf_page_count(pdf_bytes):
+    """Number of pages in a PDF (0 if it can't be opened). Serialized on the pdfium lock like every other native call."""
+    if not pdf_bytes:
+        return 0
+    try:
+        import pypdfium2 as pdfium       # type: ignore
+        from ..approvals.sign import pdfium_lock
+        with pdfium_lock:
+            doc = None
+            try:
+                doc = pdfium.PdfDocument(pdf_bytes)
+                return len(doc)
+            finally:
+                try:
+                    if doc is not None:
+                        doc.close()
+                except Exception:
+                    pass
+    except Exception:
+        return 0
+
+
 def _prune_thumb_cache(cfg, max_age_days=60):
     """Delete thumbnail PNGs older than max_age_days (C: is small). Best-effort; never raises."""
     import time as _t
@@ -611,6 +667,90 @@ class App:
         except Exception as e:
             print(f"[approvals] signed view failed: {type(e).__name__}: {e}"[:200], flush=True)
             return None
+
+    def _approvals_pdf_bytes(self, doc_type, erp_no, signed, role):
+        """Fetch the preview PDF ONCE and disk-cache the bytes, so the page count and every page render reuse a single
+        rwservlet run / Drive download (the fetch is the slow part). Role-checked like the thumb. Returns bytes|None."""
+        import hashlib
+        import time as _t
+        from pathlib import Path
+        from ..approvals import engine
+        dc = self._mapping().approvals.get(doc_type)
+        if not dc or (role not in ("full", "owner") and not engine.can_send(dc, role)):
+            return None
+        con = self._astore()
+        try:
+            cur = engine.current(con, doc_type, erp_no)
+        finally:
+            con.close()
+        marker = (cur or {}).get("snapshot_hash") or "live"
+        tag = "signed" if signed else "pdf"
+        key = hashlib.sha1(f"{doc_type}|{erp_no}|{marker}|{tag}".encode()).hexdigest()[:20]
+        fp = None
+        try:
+            cdir = Path(self.cfg.path(self.cfg["store"]["path"])).parent / "thumb_cache"
+            cdir.mkdir(parents=True, exist_ok=True)
+            fp = cdir / f"{key}.pdf"
+            fresh_for = 3600 if marker == "live" else None     # a signed doc never changes; an unsigned one TTLs
+            if fp.exists() and (fresh_for is None or (_t.time() - fp.stat().st_mtime) < fresh_for):
+                return fp.read_bytes()
+        except Exception:
+            fp = None
+        pdf = self.approvals_signed_view(doc_type, erp_no, role) if signed else self.approvals_pdf(doc_type, erp_no)
+        if pdf and fp is not None:
+            try:
+                fp.write_bytes(pdf)
+            except Exception:
+                pass
+        return pdf
+
+    def approvals_pages(self, doc_type, erp_no, role, signed=False):
+        """How many pages the in-app viewer should stack. One cached fetch; 0 when unavailable / not permitted."""
+        pdf = self._approvals_pdf_bytes(doc_type, erp_no, signed, role)
+        return _pdf_page_count(pdf) if pdf else 0
+
+    def approvals_page(self, doc_type, erp_no, page, role, signed=False):
+        """A phone-readable PNG of page `page` (1-based) at ~1.6×, for the in-app viewer. Disk-cached per
+        (doc, snapshot, signed, page) under the same thumb_cache + pdfium lock as thumbnails. None when unavailable."""
+        import hashlib
+        import time as _t
+        from pathlib import Path
+        from ..approvals import engine
+        dc = self._mapping().approvals.get(doc_type)
+        if not dc or (role not in ("full", "owner") and not engine.can_send(dc, role)):
+            return None
+        try:
+            p = int(page)
+        except Exception:
+            return None
+        if p < 1:
+            return None
+        con = self._astore()
+        try:
+            cur = engine.current(con, doc_type, erp_no)
+        finally:
+            con.close()
+        marker = (cur or {}).get("snapshot_hash") or "live"
+        tag = "signed" if signed else "pdf"
+        key = hashlib.sha1(f"{doc_type}|{erp_no}|{marker}|{tag}|p{p}|s16".encode()).hexdigest()[:20]
+        fp = None
+        try:
+            cdir = Path(self.cfg.path(self.cfg["store"]["path"])).parent / "thumb_cache"
+            cdir.mkdir(parents=True, exist_ok=True)
+            fp = cdir / f"{key}.png"
+            fresh_for = 3600 if marker == "live" else None
+            if fp.exists() and (fresh_for is None or (_t.time() - fp.stat().st_mtime) < fresh_for):
+                return fp.read_bytes()
+        except Exception:
+            fp = None
+        pdf = self._approvals_pdf_bytes(doc_type, erp_no, signed, role)
+        png = _render_page(pdf, p - 1, 1.6) if pdf else None
+        if png is not None and fp is not None:
+            try:
+                fp.write_bytes(png)
+            except Exception:
+                pass
+        return png
 
     def approvals_sweep(self):
         """On server start: complete any undo window left open by a restart."""
@@ -2791,6 +2931,17 @@ def handler(app):
                 if data is None:
                     return self._emit(404, {"error": "preview unavailable"}, "application/json; charset=utf-8", {})
                 return self._emit(200, data, "application/pdf", {"Content-Disposition": "inline"})
+            if path == "/api/approvals/pages":                          # 0.25.11: page count for the in-app page viewer
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                n = app.approvals_pages(prm.get("type", ""), prm.get("no", ""), role, signed=prm.get("signed") == "1")
+                return self._emit(200, {"pages": n}, "application/json; charset=utf-8", {})
+            if path == "/api/approvals/page":                           # 0.25.11: PNG of one page (iOS-safe preview body)
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                data = app.approvals_page(prm.get("type", ""), prm.get("no", ""), prm.get("p", "1"), role,
+                                          signed=prm.get("signed") == "1")
+                if data is None:
+                    return self._emit(404, {"error": "page unavailable"}, "application/json; charset=utf-8", {})
+                return self._emit(200, data, "image/png", {"Cache-Control": "max-age=300"})
             if path in ("/api/folding/forms", "/api/folding/reading", "/api/folding/photo"):   # 0.25.4: owner edit screen
                 if role not in ("full", "owner"):                       # editing a reading is the owner's alone
                     return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})

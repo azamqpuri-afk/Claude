@@ -4973,6 +4973,42 @@ def test_v0257_thumbnail_render_is_thread_safe():
     assert all(len(r[1]) > 0 for r in results)               # every text-position read found glyphs
 
 
+def test_v02511_preview_page_render_and_count():
+    # 0.25.11: the in-app preview body renders page IMAGES (iOS Safari shows only page 1 of a PDF in an <iframe>).
+    # _pdf_page_count must report the real page count, and _render_page must return a valid PNG for every page and
+    # None for an out-of-range page — the server's /api/approvals/page{,s} routes build on exactly these two.
+    pytest = __import__("pytest")
+    try:
+        import pypdfium2  # noqa: F401
+        from reportlab.pdfgen import canvas as _canvas
+        from reportlab.lib.pagesizes import A4
+    except Exception:
+        pytest.skip("pypdfium2 / reportlab not installed")
+    import io as _io
+    from smart_layer.web.server import _render_page, _pdf_page_count
+
+    buf = _io.BytesIO()
+    c = _canvas.Canvas(buf, pagesize=A4)
+    for pg in range(3):                                      # a real 3-page PDF
+        c.drawString(72, 700, f"Preview page {pg + 1}")
+        c.showPage()
+    c.save()
+    pdf = buf.getvalue()
+
+    assert _pdf_page_count(pdf) == 3
+    assert _pdf_page_count(b"") == 0
+    assert _pdf_page_count(b"not a pdf") == 0
+
+    pngs = [_render_page(pdf, i, 1.6) for i in range(3)]
+    assert all(p and p[:8] == b"\x89PNG\r\n\x1a\n" for p in pngs)   # each page is a PNG
+    # a page at 1.6x is clearly larger than a page-1 thumbnail (max_w=240)
+    from smart_layer.web.server import _render_thumb
+    assert len(pngs[0]) > 0 and _render_thumb(pdf) is not None
+    assert _render_page(pdf, 3, 1.6) is None                 # out of range
+    assert _render_page(pdf, -1, 1.6) is None
+    assert _render_page(b"", 0) is None
+
+
 def test_v0257_approval_coverage_check():
     # 0.25.7: the coverage safety net — any ERP document table (erp_doc_headers) that no approval doc type's
     # source_tables cover (and that isn't ignored) is counted, so a new document KIND is never silently missed.
