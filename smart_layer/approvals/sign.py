@@ -127,50 +127,55 @@ def search_clear(positions, anchors, w, h, page_w, page_h, step=6.0, margin=12.0
     return (best[1], best[2], w, h), True
 
 
-def choose_placement(stamp, positions, page_w, page_h):
+def choose_placement(stamp, positions, page_w, page_h, obstacles=None):
     """Decide where the stamp goes. Returns (box, how): box = (x, y, w, h) in page points, how = 'configured' |
-    'above_label' | 'alt' | 'searched' | 'shrunk' | 'overlap'. Tries the configured box; if text sits on it, moves
+    'above_label' | 'alt' | 'searched' | 'shrunk' | 'overlap'. Tries the configured box; if it is occupied, moves
     just above the type's label (when it has one), then an explicit `alt` box from the registry. If all three are
     covered, SEARCHES for the nearest clear box of the same size, then shrinks the box to 70% and searches again, so a
     tight/crowded page still gets a clean signature. Only when the whole page is covered does it fall back to the old
     blind nudge, recorded as 'overlap' so the owner/UI can flag "signature may overlap text — check". Always kept
-    inside the page."""
+    inside the page.
+
+    `positions` is the text glyph boxes and is used to LOCATE the label. `obstacles` (when given) is what the stamp
+    must stay clear of — the text boxes PLUS the drawn graphics (table lines, boxes, images) from page_graphics — so a
+    blank cell inside a ruled table counts as occupied. When omitted it defaults to `positions` (text-only)."""
     x = float(stamp.get("x", 0)); y = float(stamp.get("y", 0))
     w = float(stamp.get("box_w", 120)); h = float(stamp.get("box_h", 40))
     label = stamp.get("label")
     gap = 4.0
+    obst = positions if obstacles is None else obstacles
 
     def clamp(bx, by, bw=w, bh=h):
         return (max(0.0, min(bx, page_w - bw)), max(0.0, min(by, page_h - bh)), bw, bh)
 
     box = clamp(x, y)
-    if positions is None or box_clear(positions, box):
+    if obst is None or box_clear(obst, box):
         return box, "configured"
     anchors = [(x, y)]
-    lab = find_label(positions, label)
+    lab = find_label(positions, label)                    # the label is TEXT, so look for it in positions, not obst
     if lab:
         cand = clamp(lab[0], lab[1] + gap)                 # stamp sits ABOVE the label line
-        if box_clear(positions, cand):
+        if box_clear(obst, cand):
             return cand, "above_label"
         anchors.append((lab[0], lab[1] + gap))
     alt = stamp.get("alt")
     if isinstance(alt, dict):                              # an explicit alternate spot (e.g. a page with no label)
         ax, ay = float(alt.get("x", x)), float(alt.get("y", y))
         cand = clamp(ax, ay, float(alt.get("box_w", w)), float(alt.get("box_h", h)))
-        if box_clear(positions, cand):
+        if box_clear(obst, cand):
             return cand, "alt"
         anchors.append((ax, ay))
 
     # All known spots are covered — search for the nearest clear box, at full size, then shrinking toward 70%, so a
     # crowded page still gets a clean (if smaller) signature before we ever risk overlapping printed figures.
     search_anchors = anchors + [(page_w - w - 12.0, 12.0), (12.0, 12.0)]   # ... then the blank bottom-right / -left
-    found, ok = search_clear(positions, search_anchors, w, h, page_w, page_h)
+    found, ok = search_clear(obst, search_anchors, w, h, page_w, page_h)
     if ok:
         return found, "searched"
     for shrink in (0.85, 0.7):
         sw, sh = w * shrink, h * shrink
         sa = anchors + [(page_w - sw - 12.0, 12.0), (12.0, 12.0)]
-        found, ok = search_clear(positions, sa, sw, sh, page_w, page_h)
+        found, ok = search_clear(obst, sa, sw, sh, page_w, page_h)
         if ok:
             return found, "shrunk"
     return clamp(x, y + h + gap), "overlap"                # whole page covered: blind nudge, flagged for a human check
@@ -260,6 +265,91 @@ def page_text_positions(pdf_bytes, page_index=0):
                     pass
 
 
+def page_graphics(pdf_bytes, page_index=0):
+    """Obstacle rectangles (l, b, r, t) for the DRAWN graphics on a page — table grid lines, rule lines, boxes and
+    images — in PDF points (origin bottom-left). Returned alongside the text glyph boxes so the stamp-placement search
+    treats a blank TABLE CELL as occupied: box_clear only looked at text, so it would drop the signature into an empty
+    Mess/Adv/Loan cell between a salary sheet's ruled rows. Best-effort: [] when pypdfium2 is absent.
+
+    A path's STROKED segments become thin rects (so a table OUTLINE blocks only its four edges, never the clear cells
+    inside it), while a FILLED path with a non-white fill blocks its whole bounding box (a shaded header band). Each
+    segment point is mapped through the object's matrix into page space, exactly like the text boxes."""
+    try:
+        import ctypes
+        import pypdfium2 as pdfium
+        import pypdfium2.raw as c
+    except Exception:
+        return []
+
+    def _near_white(r, g, b, a):
+        return a < 24 or (r > 238 and g > 238 and b > 238)      # invisible or ~white fill isn't a real obstacle
+
+    pdf = page = None
+    out = []
+    with pdfium_lock:                                          # PDFium is not thread-safe — one native call at a time
+        try:
+            pdf = pdfium.PdfDocument(pdf_bytes)
+            page = pdf[page_index]
+            for obj in page.get_objects():
+                try:
+                    t = c.FPDFPageObj_GetType(obj.raw)
+                    if t == c.FPDF_PAGEOBJ_IMAGE:
+                        l, b, r, tp = (ctypes.c_float() for _ in range(4))
+                        if c.FPDFPageObj_GetBounds(obj.raw, *[ctypes.byref(v) for v in (l, b, r, tp)]):
+                            out.append((float(l.value), float(b.value), float(r.value), float(tp.value)))
+                        continue
+                    if t != c.FPDF_PAGEOBJ_PATH:
+                        continue
+                    m = c.FS_MATRIX()
+                    c.FPDFPageObj_GetMatrix(obj.raw, ctypes.byref(m))
+                    sw = ctypes.c_float()
+                    c.FPDFPageObj_GetStrokeWidth(obj.raw, ctypes.byref(sw))
+                    pad = max(float(sw.value) / 2.0, 0.4)       # give a hairline real thickness so a crossing box hits it
+                    fill = ctypes.c_int()                   # FPDFPath_GetDrawMode wants c_int pointers (not c_uint)
+                    stroke = ctypes.c_int()
+                    filled = False
+                    if c.FPDFPath_GetDrawMode(obj.raw, ctypes.byref(fill), ctypes.byref(stroke)):
+                        filled = fill.value != c.FPDF_FILLMODE_NONE
+                    if filled:
+                        fr, fg, fb, fa = (ctypes.c_uint() for _ in range(4))
+                        if (c.FPDFPageObj_GetFillColor(obj.raw, *[ctypes.byref(v) for v in (fr, fg, fb, fa)])
+                                and _near_white(fr.value, fg.value, fb.value, fa.value)):
+                            filled = False                      # a white / transparent fill is not ink
+                    n = c.FPDFPath_CountSegments(obj.raw)
+                    pts = []
+                    for i in range(n):
+                        seg = c.FPDFPath_GetPathSegment(obj.raw, i)
+                        x, y = ctypes.c_float(), ctypes.c_float()
+                        c.FPDFPathSegment_GetPoint(seg, ctypes.byref(x), ctypes.byref(y))
+                        st = c.FPDFPathSegment_GetType(seg)
+                        px = m.a * x.value + m.c * y.value + m.e      # object space -> page space
+                        py = m.b * x.value + m.d * y.value + m.f
+                        pts.append((st, px, py))
+                    if filled and pts:                          # a solid shape blocks its whole area
+                        xs = [p[1] for p in pts]; ys = [p[2] for p in pts]
+                        out.append((min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad))
+                    prev = None
+                    for st, px, py in pts:                       # stroked edges / grid lines -> one thin rect each
+                        if st == c.FPDF_SEGMENT_MOVETO or prev is None:
+                            prev = (px, py)
+                            continue
+                        x0, y0 = prev
+                        out.append((min(x0, px) - pad, min(y0, py) - pad, max(x0, px) + pad, max(y0, py) + pad))
+                        prev = (px, py)
+                except Exception:
+                    continue                                    # skip any object we can't read; never fail the stamp
+            return out
+        except Exception:
+            return []
+        finally:
+            for obj in (page, pdf):
+                try:
+                    if obj is not None:
+                        obj.close()
+                except Exception:
+                    pass
+
+
 def _page_count(pdf_bytes):
     """Number of pages in a PDF (0 if it can't be read). Used to resolve a negative stamp page to a real index."""
     try:
@@ -336,10 +426,13 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
 
     page_index = resolve_page(stamp, pdf_bytes)            # normalise a negative page (e.g. -1 = last) ONCE, up front
     pw, ph = _page_size(pdf_bytes, page_index, stamp.get("page_w", 612), stamp.get("page_h", 792))
+    obstacles = None
     if positions is None:
         positions = page_text_positions(pdf_bytes, page_index)
+        graphics = page_graphics(pdf_bytes, page_index)    # table lines/boxes/images, so a blank ruled cell isn't "clear"
+        obstacles = positions + [("#", l, b, r, t) for (l, b, r, t) in graphics]
 
-    (bx, by, bw, bh), how = choose_placement(stamp, positions, pw, ph)
+    (bx, by, bw, bh), how = choose_placement(stamp, positions, pw, ph, obstacles=obstacles)
 
     try:
         sig = prepare_signature(signature_png, near_white=near_white)

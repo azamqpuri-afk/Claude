@@ -249,6 +249,7 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
         pdf, signature, payload, dict(doctype_cfg.get("stamp") or {}),
         signer=str(acfg.get("signer_name") or ""), approved_at=stamp_time, ref=tail,
         qr_content=(veriflog.verify_url(cfg, vcode) or None))
+    _sign_how = (_placement or {}).get("how") if isinstance(_placement, dict) else None
 
     # 3. file into the owner's Drive
     dv = drive_obj
@@ -267,7 +268,8 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
 
     # 4. record the snapshot + Drive ref + the verify code, finalise this version (qr_payload keeps the full JSON)
     r = engine.record_approval(con, doc_type, erp_no, snap_hash, snap_json,
-                               res["file_id"], res["name"], sign.qr_text(payload), who, verify_code=vcode)
+                               res["file_id"], res["name"], sign.qr_text(payload), who, verify_code=vcode,
+                               sign_how=_sign_how)
     # 5. best-effort: append a row to the public Verification Log sheet. A failure MUST NOT undo the approve (the doc
     #    is signed + filed); sync_pending() retries unlogged rows on the next sync.
     _log_verification(con, cfg, doc_type, erp_no, display, printed, erp_date, who, stamp_time, vcode, "APPROVED")

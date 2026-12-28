@@ -129,9 +129,10 @@ def new_verify_code():
 
 
 def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, who,
-                    verify_code=None):
+                    verify_code=None, sign_how=None):
     """The owner signed: finalise this version, store the ERP snapshot (to detect a later edit), the signed PDF ref and
-    the public verify code (generated here when not supplied, so every approved version always has one)."""
+    the public verify code (generated here when not supplied, so every approved version always has one). sign_how is
+    where the signature landed (configured/above_label/alt/searched/shrunk/overlap) so the UI can flag a risky stamp."""
     r = current(con, doc_type, erp_no)
     if not r:
         return None
@@ -139,9 +140,9 @@ def record_approval(con, doc_type, erp_no, snap_hash, snap_json, pdf_drive_id, p
     code = str(verify_code or "").strip() or new_verify_code()
     with con:
         con.execute("UPDATE approvals SET state='approved', finalised=1, decided_by=?, decided_at=?, snapshot_hash=?, "
-                    "snapshot_json=?, pdf_drive_id=?, pdf_name=?, qr_payload=?, verify_code=?, reason=NULL, error=NULL, "
-                    "updated_at=? WHERE id=?",
-                    (who, now, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, code, now, r["id"]))
+                    "snapshot_json=?, pdf_drive_id=?, pdf_name=?, qr_payload=?, verify_code=?, sign_how=?, "
+                    "reason=NULL, error=NULL, updated_at=? WHERE id=?",
+                    (who, now, snap_hash, snap_json, pdf_drive_id, pdf_name, qr_payload, code, sign_how, now, r["id"]))
     return current(con, doc_type, erp_no)
 
 
@@ -341,6 +342,7 @@ def queue(con, acfg, doc_type, docs, doctype_cfg=None):
                     "type_urgent": bool(d.get("urgent")) or urgent_default,
                     "pre_start": bool(start and erp_date and erp_date < start),
                     "signed_at": (r["decided_at"] if r else None), "pdf_name": (r["pdf_name"] if r else None),
+                    "sign_how": (r["sign_how"] if r else None),   # 0.25.12: where the signature landed (UI overlap flag)
                     "reason": (r["reason"] if r else None), "error": (r["error"] if r else None), "live": live})
     return out
 

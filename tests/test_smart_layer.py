@@ -3642,9 +3642,12 @@ def test_v0250_approvals_engine_state_hash_and_queue():
     r = ap.current(con, "GP_YARN", "622")
     assert r["state"] == "final" and r["sender"] == "acct1" and r["version"] == 1
     snap = {"bags": 10, "party": "Haroon", "kg": 453.6}
-    ap.record_approval(con, "GP_YARN", "622", ap.snapshot_hash(snap), ap.canon(snap), "drvID", "GP.pdf", "qr", "owner")
+    ap.record_approval(con, "GP_YARN", "622", ap.snapshot_hash(snap), ap.canon(snap), "drvID", "GP.pdf", "qr", "owner",
+                       sign_how="overlap")                    # 0.25.12: where the signature landed is persisted
     r = ap.current(con, "GP_YARN", "622")
     assert r["state"] == "approved" and r["finalised"] == 1 and r["pdf_drive_id"] == "drvID"
+    assert r["sign_how"] == "overlap"
+    assert ap.queue(con, {}, "GP_YARN", [{"erp_no": "622", "erp_date": "2026-12-02"}], gp)[0]["sign_how"] == "overlap"
     assert ap.detect_change(con, "GP_YARN", "622", ap.snapshot_hash(snap))["state"] == "approved"      # unchanged
     assert ap.detect_change(con, "GP_YARN", "622", ap.snapshot_hash({**snap, "bags": 11}))["state"] == "changed"  # ERP edited
     assert ap.new_version(con, "GP_YARN", "622", "2026-12-02", "acct1")["version"] == 2                # re-send
@@ -4236,6 +4239,52 @@ def test_v02512_placement_searches_for_clear_space():
     full = [("#", gx, gy, gx + 6, gy + 6) for gx in range(0, 180, 3) for gy in range(0, 120, 3)]
     box3, how3 = sg.choose_placement(tight, full, 180, 120)
     assert how3 == "overlap"                                        # flagged so the UI can warn "may overlap — check"
+
+
+def test_v02512_placement_avoids_table_cells():
+    # 0.25.12: box_clear only saw TEXT, so a blank cell in a ruled table (salary sheet) counted as "clear" and the
+    # stamp landed between rows, over the grid lines. page_graphics now returns the drawn lines/boxes/images as
+    # obstacles, so the stamp must come down on a spot clear of BOTH text and graphics.
+    pytest = __import__("pytest")
+    try:
+        import pypdfium2  # noqa: F401
+        from reportlab.pdfgen import canvas
+        from PIL import Image
+    except Exception:
+        pytest.skip("pypdfium2 / reportlab / pillow not installed")
+    from io import BytesIO
+    from smart_layer.approvals import sign as sg
+
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=(792, 612))                 # landscape, like the salary sheet
+    c.setFont("Helvetica-Bold", 14); c.drawString(40, 580, "SALARY SHEET")
+    for gy in range(60, 561, 20):                               # a dense ruled table, y 60..560
+        c.line(40, gy, 752, gy)
+    for gx in range(40, 753, 60):
+        c.line(gx, 60, gx, 560)
+    c.setFont("Helvetica", 7)
+    for gy in range(66, 560, 20):
+        for gx in range(44, 752, 60):
+            c.drawString(gx, gy, "123")
+    c.showPage(); c.save()
+    pdf = buf.getvalue()
+
+    graphics = sg.page_graphics(pdf, 0)
+    assert len(graphics) > 20                                   # the grid lines are picked up as obstacle rects
+    # a filled TABLE OUTLINE blocks only its edges, not the clear interior: a box well inside an empty rectangle is OK
+    b2 = BytesIO(); c2 = canvas.Canvas(b2, pagesize=(300, 300)); c2.rect(20, 20, 260, 260); c2.showPage(); c2.save()
+    inside = sg.page_graphics(b2.getvalue(), 0)
+    assert sg.box_clear([("#", *r) for r in inside], (120, 120, 60, 40))   # interior of the outline is clear
+
+    sb = BytesIO(); Image.new("RGBA", (60, 20), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
+    payload = sg.build_qr_payload("SALARY_SHEET", "2026-12", "2026-12-01", 1, "h")
+    # configured spot sits INSIDE the table and there is no label/alt -> it must search/shrink to a clear spot
+    stamp = {"page": 0, "x": 300, "y": 300, "box_w": 150, "box_h": 48, "label": "Approved By"}
+    signed, place = sg.stamp_pdf(pdf, sig, payload, stamp)
+    assert place["how"] in ("searched", "shrunk")              # not "configured" — the table blocked it
+    assert signed[:5] == b"%PDF-"
+    obst = sg.page_text_positions(pdf, 0) + [("#", *r) for r in sg.page_graphics(pdf, 0)]
+    assert sg.box_clear(obst, (place["x"], place["y"], place["w"], place["h"]))   # the chosen spot clears text + lines
 
 
 def test_v02512_stamp_negative_page_last():

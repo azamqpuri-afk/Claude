@@ -5470,6 +5470,10 @@ function apprCard(r){
   // the next live sync retries, so this is "will retry", not a dead end.
   var enote = r.error ? ('<div style="margin-top:4px;font-size:12px;color:#b42318">⚠ '
       + esc(String(r.error)).slice(0,200) + ' <span class="muted">(will retry on the next sync)</span></div>') : '';
+  // 0.25.12: a signed doc whose signature could not find a clear spot (whole page covered) is flagged so the owner
+  // opens it and checks the stamp didn't land on figures.
+  var onote = (r.state==="approved" && r.sign_how==="overlap")
+    ? '<div style="margin-top:4px;font-size:12px;color:#b54708;font-weight:600">⚠ signature may overlap text — check</div>' : '';
   // 0.25.9: don't point <img src> straight at the thumb endpoint — many unsigned cards would saturate the browser's
   // ~6 connections and stall the whole list behind serialized pdfium renders. Show the placeholder box at once and
   // load each thumbnail via a concurrency-limited, in-view-only fetch (apprThumbLoad / IntersectionObserver).
@@ -5492,6 +5496,7 @@ function apprCard(r){
     +     (apprPhotosFor(r.erp_no).length ? ' <span class="appr-cam tag ok" style="cursor:pointer;font-size:11px" title="gate photos">📷 '+apprPhotosFor(r.erp_no).length+'</span>' : '')+'</div>'
     +   rnote
     +   enote
+    +   onote
     +   cline
     +   '<div class="appr-actions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"></div>'
     +   '<div class="appr-undo" style="display:none;margin-top:8px"></div>'
@@ -5538,6 +5543,17 @@ function apprOpenPreview(r, signed){
   var owner = apprIsOwner();
   var canApprove = !signed && owner && (r.state==="final" || r.state==="pending_approve");
   var y = window.scrollY || window.pageYOffset || 0;
+  // 0.25.12: note where the signature landed. "overlap" (no clear spot found) is a real warning; "shrunk"/"searched"
+  // are quiet, informational — shown only on the signed copy / an approved doc.
+  var how = r.sign_how, pvnote = '';
+  if((signed || r.state==="approved") && how){
+    if(how==="overlap") pvnote = '<div style="padding:7px 12px;background:#fef3e8;color:#b54708;font-size:12px;'
+      + 'font-weight:600;border-bottom:1px solid var(--line,#eee)">⚠ signature may overlap text — check this page</div>';
+    else if(how==="shrunk") pvnote = '<div style="padding:6px 12px;background:#f3f4f6;color:#667;font-size:11px;'
+      + 'border-bottom:1px solid var(--line,#eee)">Signature was shrunk to fit a clear space.</div>';
+    else if(how==="searched") pvnote = '<div style="padding:6px 12px;background:#f3f4f6;color:#667;font-size:11px;'
+      + 'border-bottom:1px solid var(--line,#eee)">Signature placed in a clear area away from the usual spot.</div>';
+  }
   var ov = document.createElement("div");
   ov.className = "appr-preview-ov";
   ov.style.cssText = "position:fixed;inset:0;z-index:10000;background:var(--card,#fff);display:flex;flex-direction:column";
@@ -5551,6 +5567,7 @@ function apprOpenPreview(r, signed){
     + '<button class="btn ghost" id="pv-comment" style="min-height:40px">Comment</button>'
     + '<button class="btn ghost" id="pv-x" title="Close" aria-label="Close" style="min-height:40px">✕</button>'
     + '</div>'
+    + pvnote
     + '<div id="pv-body" style="flex:1;overflow:auto;-webkit-overflow-scrolling:touch;background:#f3f4f6;text-align:center">'
       + '<p class="muted" id="pv-loading" style="padding:28px 16px">Loading…</p></div>'
     + '<div style="padding:6px 12px;border-top:1px solid var(--line,#eee);font-size:12px" class="muted">'

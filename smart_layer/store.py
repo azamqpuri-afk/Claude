@@ -349,6 +349,8 @@ def create(con):
         con.execute("ALTER TABLE approvals ADD COLUMN verify_no TEXT")
     if "sent_hash" not in _appr_cols:                               # 0.25.10: the ERP snapshot hash AT SEND, so approve
         con.execute("ALTER TABLE approvals ADD COLUMN sent_hash TEXT")   # can refuse a doc whose ERP changed since it was sent
+    if "sign_how" not in _appr_cols:                                # 0.25.12: where the signature landed (configured/
+        con.execute("ALTER TABLE approvals ADD COLUMN sign_how TEXT")    # above_label/alt/searched/shrunk/overlap) -> UI flag
     # 0.25.4: a permanent comment thread per document (send-back correction/question, approve notes, sender replies).
     # Kept across re-approval versions and withdrawals - never deleted - so it is keyed by (doc_type, erp_no), not version.
     con.execute("CREATE TABLE IF NOT EXISTS approval_comments "
