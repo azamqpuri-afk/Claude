@@ -194,6 +194,32 @@ def page_text_positions(pdf_bytes, page_index=0):
                     pass
 
 
+def _page_count(pdf_bytes):
+    """Number of pages in a PDF (0 if it can't be read). Used to resolve a negative stamp page to a real index."""
+    try:
+        from pypdf import PdfReader
+        return len(PdfReader(io.BytesIO(pdf_bytes)).pages)
+    except Exception:
+        return 0
+
+
+def resolve_page(stamp, pdf_bytes):
+    """Turn the configured stamp page into a real 0-based index for THIS PDF, once. A negative page counts from the
+    end (page = -1 -> the last page), so a document whose page count varies (e.g. a salary sheet) can always be signed
+    on its last page over 'Approved By'. An out-of-range index falls back to the last page. Every pdfium/pypf access
+    (positions, _page_size, the merge, and the stored placement) must use THIS index - pdfium's pdf[-1] raises, which
+    silently emptied the glyph positions and skipped box_clear/above_label."""
+    raw = int(stamp.get("page", 0))
+    n = _page_count(pdf_bytes)
+    idx = raw + n if raw < 0 else raw                      # -1 -> last page
+    if n:
+        if idx < 0 or idx >= n:
+            idx = n - 1                                    # out of range -> last page (safe default)
+    elif idx < 0:
+        idx = 0                                            # page count unknown: never hand a negative index onward
+    return idx
+
+
 def _page_size(pdf_bytes, page_index, fallback_w, fallback_h):
     try:
         from pypdf import PdfReader
@@ -242,7 +268,7 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfbase.pdfmetrics import stringWidth
 
-    page_index = int(stamp.get("page", 0))
+    page_index = resolve_page(stamp, pdf_bytes)            # normalise a negative page (e.g. -1 = last) ONCE, up front
     pw, ph = _page_size(pdf_bytes, page_index, stamp.get("page_w", 612), stamp.get("page_h", 792))
     if positions is None:
         positions = page_text_positions(pdf_bytes, page_index)

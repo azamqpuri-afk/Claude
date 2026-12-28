@@ -4206,6 +4206,50 @@ def test_v0250_approvals_stamp_pdf_end_to_end():
     assert '"snapshot_hash":"abc123def456"' in place["qr_text"] and '"version":1' in place["qr_text"]
 
 
+def test_v02512_stamp_negative_page_last():
+    # 0.25.12: a stamp page of -1 means "the last page" (the salary sheet varies in length and is signed over the
+    # "Approved By" on its final page). resolve_page must turn -1 into the real index for THIS PDF, so positions,
+    # the merge and the stored placement all use it — pdfium's pdf[-1] raises, which used to empty the glyph
+    # positions and silently skip the box_clear / above_label logic.
+    pytest = __import__("pytest")
+    try:
+        import pypdfium2  # noqa: F401
+        from reportlab.pdfgen import canvas
+        from PIL import Image
+        from pypdf import PdfReader
+    except Exception:
+        pytest.skip("pypdfium2 / reportlab / pillow not installed")
+    from io import BytesIO
+    from smart_layer.approvals import sign as sg
+
+    # a real 3-page PDF; only the LAST page carries the "Approved By" label (plus text sitting on the configured box,
+    # so placement must fall back to just above that label — which only works if the right page's glyphs were read)
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=(612, 792))
+    c.drawString(72, 700, "page 1"); c.showPage()
+    c.drawString(72, 700, "page 2"); c.showPage()
+    c.drawString(60, 405, "XXXXXXXXXXXX")                        # text ON the configured box (forces the fallback)
+    c.drawString(60, 60, "Approved By"); c.showPage()
+    c.save()
+    src = buf.getvalue()
+
+    assert sg._page_count(src) == 3
+    assert sg.resolve_page({"page": -1}, src) == 2               # -1 -> last page index
+    assert sg.resolve_page({"page": -9}, src) == 2               # out of range -> last page
+    assert sg.resolve_page({"page": 7}, src) == 2                # out of range (too high) -> last page
+    assert sg.resolve_page({"page": 1}, src) == 1                # a normal page is untouched
+
+    sb = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
+    payload = sg.build_qr_payload("SALARY_SHEET", "2026-12", "2026-12-01", 1, "hashhashhash")
+    stamp = {"page": -1, "page_w": 792, "page_h": 612, "x": 60, "y": 400, "box_w": 150, "box_h": 48,
+             "label": "Approved By"}
+    signed, place = sg.stamp_pdf(src, sig, payload, stamp)       # real positions read from the resolved last page
+    assert signed[:5] == b"%PDF-"
+    assert len(PdfReader(BytesIO(signed)).pages) == 3            # page count preserved
+    assert place["page"] == 2                                    # placement records the REAL (last) index, not -1
+    assert place["how"] == "above_label"                        # the label on page 3 was found -> fallback worked
+
+
 def test_v0256_stamp_caption_text():
     # 0.25.6: the stamp draws a caption under the signature/QR — "<signer>  |  <dd/mm/yyyy hh:mm AM/PM>" and
     # "Ref: <tail>" — inside the box (the box never grows), font auto-shrinks, short box collapses to one line.
