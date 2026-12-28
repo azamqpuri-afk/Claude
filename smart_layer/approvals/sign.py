@@ -80,11 +80,61 @@ def find_label(positions, label):
     return (min(float(c[1]) for c in chars), max(float(c[4]) for c in chars))
 
 
+def _frange(lo, hi, step):
+    """Grid coordinates from lo to hi (inclusive of hi) at `step` points. Always yields at least lo."""
+    out, v = [], float(lo)
+    if hi < lo:
+        return [float(lo)]
+    while v < hi:
+        out.append(v)
+        v += step
+    out.append(float(hi))
+    return out
+
+
+def search_clear(positions, anchors, w, h, page_w, page_h, step=6.0, margin=12.0):
+    """Find the nearest CLEAR box of size (w, h) anywhere on the page, kept `margin` pt inside the edges. Scans a grid
+    at `step` pt and scores each clear cell by its distance to the preferred `anchors` (a list of (x, y) origins, best
+    first): the same column is cheap (horizontal drift costs double), a spot BELOW an anchor is preferred over one
+    above it, and ties break toward the first anchors. Returns (box, True) for the best clear spot, or (None, False)
+    when the whole page is covered. Pure logic — no PDF libraries, so it is unit-tested directly."""
+    if not anchors:
+        anchors = [(margin, margin)]
+    x_hi = max(margin, page_w - w - margin)
+    y_hi = max(margin, page_h - h - margin)
+    xs, ys = _frange(margin, x_hi, step), _frange(margin, y_hi, step)
+
+    def cost(gx, gy):
+        best = None
+        for ai, (ax, ay) in enumerate(anchors):
+            dx, dy = abs(gx - ax), abs(gy - ay)
+            above = max(0.0, gy - ay)                      # sitting ABOVE the anchor is less preferred than below
+            c = 2.0 * dx + dy + 3.0 * above + 0.5 * ai     # prefer same column, below, and the earlier anchors
+            if best is None or c < best:
+                best = c
+        return best
+
+    best = None
+    for gx in xs:
+        for gy in ys:
+            if not box_clear(positions, (gx, gy, w, h)):
+                continue
+            c = cost(gx, gy)
+            if best is None or c < best[0]:
+                best = (c, gx, gy)
+    if best is None:
+        return None, False
+    return (best[1], best[2], w, h), True
+
+
 def choose_placement(stamp, positions, page_w, page_h):
     """Decide where the stamp goes. Returns (box, how): box = (x, y, w, h) in page points, how = 'configured' |
-    'above_label' | 'alt' | 'nudged'. Tries the configured box; if text sits on it, moves just above the type's label
-    (when it has one); else an explicit `alt` box from the registry (for a page with no label); else nudges up by the
-    box height. Always kept inside the page."""
+    'above_label' | 'alt' | 'searched' | 'shrunk' | 'overlap'. Tries the configured box; if text sits on it, moves
+    just above the type's label (when it has one), then an explicit `alt` box from the registry. If all three are
+    covered, SEARCHES for the nearest clear box of the same size, then shrinks the box to 70% and searches again, so a
+    tight/crowded page still gets a clean signature. Only when the whole page is covered does it fall back to the old
+    blind nudge, recorded as 'overlap' so the owner/UI can flag "signature may overlap text — check". Always kept
+    inside the page."""
     x = float(stamp.get("x", 0)); y = float(stamp.get("y", 0))
     w = float(stamp.get("box_w", 120)); h = float(stamp.get("box_h", 40))
     label = stamp.get("label")
@@ -96,18 +146,34 @@ def choose_placement(stamp, positions, page_w, page_h):
     box = clamp(x, y)
     if positions is None or box_clear(positions, box):
         return box, "configured"
+    anchors = [(x, y)]
     lab = find_label(positions, label)
     if lab:
         cand = clamp(lab[0], lab[1] + gap)                 # stamp sits ABOVE the label line
         if box_clear(positions, cand):
             return cand, "above_label"
+        anchors.append((lab[0], lab[1] + gap))
     alt = stamp.get("alt")
     if isinstance(alt, dict):                              # an explicit alternate spot (e.g. a page with no label)
-        cand = clamp(float(alt.get("x", x)), float(alt.get("y", y)),
-                     float(alt.get("box_w", w)), float(alt.get("box_h", h)))
+        ax, ay = float(alt.get("x", x)), float(alt.get("y", y))
+        cand = clamp(ax, ay, float(alt.get("box_w", w)), float(alt.get("box_h", h)))
         if box_clear(positions, cand):
             return cand, "alt"
-    return clamp(x, y + h + gap), "nudged"                 # last resort: nudge up one box height
+        anchors.append((ax, ay))
+
+    # All known spots are covered — search for the nearest clear box, at full size, then shrinking toward 70%, so a
+    # crowded page still gets a clean (if smaller) signature before we ever risk overlapping printed figures.
+    search_anchors = anchors + [(page_w - w - 12.0, 12.0), (12.0, 12.0)]   # ... then the blank bottom-right / -left
+    found, ok = search_clear(positions, search_anchors, w, h, page_w, page_h)
+    if ok:
+        return found, "searched"
+    for shrink in (0.85, 0.7):
+        sw, sh = w * shrink, h * shrink
+        sa = anchors + [(page_w - sw - 12.0, 12.0), (12.0, 12.0)]
+        found, ok = search_clear(positions, sa, sw, sh, page_w, page_h)
+        if ok:
+            return found, "shrunk"
+    return clamp(x, y + h + gap), "overlap"                # whole page covered: blind nudge, flagged for a human check
 
 
 def keep_pages(pdf_bytes, pages):

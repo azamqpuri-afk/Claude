@@ -4117,8 +4117,9 @@ def test_v0250_approvals_sign_placement_logic():
     # a glyph sits on the configured box -> move just ABOVE the label's top (70) + 4pt gap
     box2, how2 = sg.choose_placement(stamp, [("Q", 60, 400, 70, 410)] + chars("Approved By", 50, 60), 612, 792)
     assert how2 == "above_label" and box2[0] == 50.0 and box2[1] == 74.0
+    # 0.25.12: no label and the configured box covered -> SEARCH for the nearest clear box (not a blind nudge)
     box3, how3 = sg.choose_placement({**stamp, "label": ""}, [("X", 60, 400, 70, 410)], 612, 792)
-    assert how3 == "nudged" and box3[1] == 390.0 + 40.0 + 4.0
+    assert how3 == "searched" and sg.box_clear([("X", 60, 400, 70, 410)], box3) and box3[2:] == (120.0, 40.0)
     assert sg.box_clear([("x", 10, 10, 12, 12)], (0, 0, 5, 5)) is True        # no overlap
     assert sg.box_clear([("x", 3, 3, 5, 5)], (0, 0, 5, 5)) is False           # overlaps
     assert sg.find_label(chars("Approved By", 100, 50), "Approved By") == (100, 60)   # (left, top)
@@ -4204,6 +4205,37 @@ def test_v0250_approvals_stamp_pdf_end_to_end():
     assert len(PdfReader(BytesIO(signed)).pages) == 2                         # page count preserved
     assert place["how"] == "configured" and place["page"] == 0
     assert '"snapshot_hash":"abc123def456"' in place["qr_text"] and '"version":1' in place["qr_text"]
+
+
+def test_v02512_placement_searches_for_clear_space():
+    # 0.25.12: on a tight page the stamp must not land on printed figures. When the configured box, the label area AND
+    # the alt box are all covered, choose_placement searches for the nearest clear box (same size), then shrinks to
+    # 70%; only a fully crowded page falls back to the old nudge, flagged how="overlap" for a human check.
+    from smart_layer.approvals import sign as sg
+
+    def chars(text, x, y, cw=7, ch=10):
+        return [(c, x + i * cw, y, x + i * cw + cw, y + ch) for i, c in enumerate(text)]
+
+    # the search helper itself: a clear strip exists -> found; prefers the same column near the anchor
+    pos = chars("X" * 80, 0, 300)                                   # a band of ink across y 300..310
+    box, ok = sg.search_clear(pos, [(100.0, 305.0)], 120.0, 40.0, 612.0, 792.0)
+    assert ok and sg.box_clear(pos, box) and box[2:] == (120.0, 40.0)
+
+    # configured + label + alt all covered, but the rest of the page is open -> a clear full-size box is found
+    stamp = {"x": 40, "y": 290, "box_w": 120, "box_h": 40, "label": "Approved By",
+             "alt": {"x": 40, "y": 110}}
+    covered = (chars("ZZZZZZZZZZZZZZZZ", 40, 295)                   # on the configured box
+               + chars("Approved By", 40, 60)                       # the label...
+               + chars("YYYYYYYYYYYY", 40, 74)                      # ...and ink just above it (kills above_label)
+               + chars("WWWWWWWWWWWW", 40, 112))                    # on the alt box
+    box2, how2 = sg.choose_placement(stamp, covered, 612, 792)
+    assert how2 == "searched" and sg.box_clear(covered, box2) and box2[2:] == (120.0, 40.0)
+
+    # a fully crowded (small) page: ink on every grid cell -> no clear box at any size -> how == "overlap"
+    tight = {"x": 10, "y": 50, "box_w": 60, "box_h": 20, "label": "Approved By"}
+    full = [("#", gx, gy, gx + 6, gy + 6) for gx in range(0, 180, 3) for gy in range(0, 120, 3)]
+    box3, how3 = sg.choose_placement(tight, full, 180, 120)
+    assert how3 == "overlap"                                        # flagged so the UI can warn "may overlap — check"
 
 
 def test_v02512_stamp_negative_page_last():
