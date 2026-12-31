@@ -1531,6 +1531,46 @@ class App:
         finally:
             con.close()
 
+    def folding_link_entries(self):
+        """0.25.16: the ERP production entries (trans_no) for the Link-forms picker."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return {"entries": folding.linking.entries(con, self.cfg)}
+        finally:
+            con.close()
+
+    def folding_link_entry(self, trans_no):
+        """The Link-forms screen for one entry: per loom the ERP side + selected/candidate forms + ✓/❌ status."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.linking.entry_links(con, self.cfg, str(trans_no))
+        finally:
+            con.close()
+
+    def folding_link_save(self, trans_no, loom, reading_ids, who="", role=""):
+        """Store one loom's form links for an entry (refused when locked / on a cross-entry clash), then return the
+        refreshed entry so the screen updates."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            res = folding.linking.save_link(con, self.cfg, str(trans_no), loom, reading_ids, who=who, role=role)
+            if res.get("ok"):
+                res["entry"] = folding.linking.entry_links(con, self.cfg, str(trans_no))
+            return res
+        finally:
+            con.close()
+
+    def folding_link_lock(self, trans_no, locked, who="", role=""):
+        """Lock or unlock an entry's links. Unlock is the owner's alone (the route enforces the role)."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return folding.linking.set_locked(con, str(trans_no), bool(locked), who=who, role=role)
+        finally:
+            con.close()
+
     def folding_photo(self, photo_hash):
         """The raw form photo bytes for the owner's edit screen. Returns (bytes, mime) or (b'', '')."""
         from ..folding import run as _frun
@@ -2772,7 +2812,8 @@ def handler(app):
         # the accountant's stock-count, or the folding kiosk's screen. The folding kiosk stays role 'production',
         # folding-only (it must NOT reach approvals).
         _REPORTS_GET_PREFIXES = ("/api/approvals/", "/api/ui/", "/static/")
-        _REPORTS_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence")
+        _REPORTS_GET_EXACT = ("/", "/urgent", "/api/whoami", "/api/licence",
+                              "/api/folding/link-entries", "/api/folding/link-entry", "/api/folding/photo")  # 0.25.16 Link forms
 
         # 0.25.6 item 14: the loading-voucher screen is reachable by 'loading', 'accountant', 'production' and 'full'.
         _LOADING_GET_EXACT = ("/", "/loading", "/api/whoami", "/api/licence", "/api/loading", "/api/loading/get",
@@ -3009,12 +3050,21 @@ def handler(app):
                 if data is None:
                     return self._emit(404, {"error": "page unavailable"}, "application/json; charset=utf-8", {})
                 return self._emit(200, data, "image/png", {"Cache-Control": "max-age=300"})
-            if path in ("/api/folding/forms", "/api/folding/reading", "/api/folding/photo", "/api/folding/needs"):   # 0.25.4/0.25.15: owner edit screen
-                if role not in ("full", "owner"):                       # editing a reading is the owner's alone
+            if path in ("/api/folding/forms", "/api/folding/reading", "/api/folding/photo", "/api/folding/needs",
+                        "/api/folding/link-entries", "/api/folding/link-entry"):   # 0.25.4/0.25.15/0.25.16 folding screens
+                # the owner edits readings and sees the date-review queue; the Link-forms screen + the form photos are
+                # also open to 'reports' (Tahir, who keys the ERP production and links the forms before approval)
+                link_or_photo = path in ("/api/folding/photo", "/api/folding/link-entries", "/api/folding/link-entry")
+                allowed = ("full", "owner", "reports") if link_or_photo else ("full", "owner")
+                if role not in allowed:
                     return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
                 prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
                 if path == "/api/folding/needs":                        # 0.25.15: date-review queue + problem photos
                     return self._emit(200, app.folding_needs(), "application/json; charset=utf-8", {})
+                if path == "/api/folding/link-entries":                 # 0.25.16: ERP entries for the Link-forms picker
+                    return self._emit(200, app.folding_link_entries(), "application/json; charset=utf-8", {})
+                if path == "/api/folding/link-entry":                   # 0.25.16: one entry's per-loom link status
+                    return self._emit(200, app.folding_link_entry(prm.get("trans", "")), "application/json; charset=utf-8", {})
                 if path == "/api/folding/forms":
                     return self._emit(200, app.folding_forms(prm.get("loom", ""), prm.get("date", "")),
                                       "application/json; charset=utf-8", {})
@@ -3162,7 +3212,8 @@ def handler(app):
                 return self._send(200, app.folding_app_upload(body))
             if role == "loading" and self.path not in _LOAD_MAKER:            # loading login: save its own vouchers only
                 return self._send(403, {"error": "loading screen only"})
-            if role == "reports" and self.path not in _APPR_SENDER + _GATEAPP_WRITE + _LOAD_MAKER + ("/api/folding/app-upload",):
+            if role == "reports" and self.path not in _APPR_SENDER + _GATEAPP_WRITE + _LOAD_MAKER + (
+                    "/api/folding/app-upload", "/api/folding/link-save"):   # 0.25.16: Tahir links forms before approval
                 # 0.25.7: report sender + gate screens + folding upload + loading-voucher save (corrections stay owner-only)
                 return self._send(403, {"error": "approvals send / gate screens / folding upload / loading only"})
             if self.path in _GATEAPP_WRITE:                                   # 0.25.6 item 20: gate-screen writes
@@ -3307,6 +3358,22 @@ def handler(app):
                         return self._send(200, app.folding_reading_new(str(body.get("hash", ""))[:80], who=who, role=role))
                     changes = body.get("changes") if isinstance(body.get("changes"), dict) else body
                     return self._send(200, app.folding_reading_save(body.get("id"), changes, who=who, role=role))
+                except Exception as e:
+                    return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
+            if self.path in ("/api/folding/link-save", "/api/folding/link-lock"):   # 0.25.16: link forms to the ERP entry
+                if role not in ("full", "owner", "reports"):
+                    return self._send(403, {"error": "link forms: reports / owner only"})
+                if self.path == "/api/folding/link-lock" and role not in ("full", "owner"):
+                    return self._send(403, {"error": "only the owner can lock / unlock an entry"})
+                try:
+                    n = min(int(self.headers.get("Content-Length", 0)), 200000)
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    who = self._current_user() if app.logins else str(body.get("who", "")).strip()[:60]
+                    if self.path == "/api/folding/link-lock":
+                        return self._send(200, app.folding_link_lock(body.get("trans", ""), bool(body.get("locked")),
+                                                                     who=who, role=role))
+                    return self._send(200, app.folding_link_save(body.get("trans", ""), body.get("loom"),
+                                                                 body.get("reading_ids") or [], who=who, role=role))
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path == "/api/gate/action":              # 0.24: owner action on a gate check (accept / dispute)

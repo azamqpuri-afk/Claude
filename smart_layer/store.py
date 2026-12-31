@@ -226,6 +226,17 @@ def create(con):
                 " quality TEXT, seq INTEGER, length_m REAL, grade TEXT, rejected INTEGER, source TEXT, photo_hash TEXT)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_pieces_r ON folding_pieces (roll_id)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_pieces_l ON folding_pieces (loom, cut_date, quality)")
+    # 0.25.16: link the folding forms to the ERP production entry (fold_production.trans_no) per loom, before the daily
+    # production approval. One row per (trans_no, loom): the shift A/B sr_no pair, the linked form readings + photos,
+    # who/when, and whether it is locked (locked once the DAILY_PRD approval is sent; the owner can unlock).
+    con.execute("CREATE TABLE IF NOT EXISTS folding_erp_links "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, trans_no TEXT, loom INTEGER, sr_a REAL, sr_b REAL, "
+                " reading_ids TEXT, photo_hashes TEXT, who TEXT, at TEXT, locked INTEGER DEFAULT 0, "
+                " UNIQUE(trans_no, loom))")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_folding_erp_links_t ON folding_erp_links (trans_no)")
+    con.execute("CREATE TABLE IF NOT EXISTS folding_link_history "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, trans_no TEXT, loom INTEGER, action TEXT, detail TEXT, "
+                " who TEXT, role TEXT, at TEXT)")
     con.execute("CREATE TABLE IF NOT EXISTS folding_actions "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, who TEXT, role TEXT, roll_id TEXT, action TEXT, detail TEXT)")
     # 0.24 Gate: the gate-pass slip photos, what the OCR read off them, and how they compare to the ERP gate pass.

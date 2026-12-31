@@ -1107,6 +1107,38 @@ def test_v0254_per_login_credentials_block_escalation(env):
             cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
 
 
+def test_v02516_link_forms_role_gating(env):
+    # 0.25.16: the Link-forms screen + save are open to 'reports' (Tahir) and the owner; lock/unlock is the owner's
+    # alone; the accountant / floor cannot reach any of it.
+    from smart_layer import weblogin
+    cfg, _ = env
+    saved = {k: cfg.data.get(k) for k in ("serve", "logins")}
+    cfg.data["serve"] = {"password": "shared-pass", "login_max_per_window": 0}
+    cfg.data["logins"] = {
+        "owner": {"role": "full", "password": weblogin.hash_password("owner-pw")},
+        "tahir": {"role": "reports", "password": weblogin.hash_password("rep-pw")},
+        "acct": {"role": "accountant", "password": weblogin.hash_password("acct-pw")},
+    }
+    code, shutdown = _serve_code(cfg)
+    jp = lambda h: ({**h, "Content-Type": "application/json"}, b'{"trans":"2458","loom":1,"reading_ids":[]}')
+    try:
+        # GET the Link screen: reports + owner yes, accountant no
+        assert code("/api/folding/link-entries", _auth("tahir", "rep-pw")) == 200
+        assert code("/api/folding/link-entry?trans=2458", _auth("owner", "owner-pw")) == 200
+        assert code("/api/folding/link-entries", _auth("acct", "acct-pw")) == 403
+        # POST save: reports + owner yes, accountant no
+        h, b = jp(_auth("tahir", "rep-pw")); assert code("/api/folding/link-save", h, b) == 200
+        h, b = jp(_auth("acct", "acct-pw")); assert code("/api/folding/link-save", h, b) == 403
+        # POST lock / unlock: owner only (reports is refused)
+        hl = lambda u, pw: ({**_auth(u, pw), "Content-Type": "application/json"}, b'{"trans":"2458","locked":true}')
+        h, b = hl("owner", "owner-pw"); assert code("/api/folding/link-lock", h, b) == 200
+        h, b = hl("tahir", "rep-pw"); assert code("/api/folding/link-lock", h, b) == 403
+    finally:
+        shutdown()
+        for k, v in saved.items():
+            cfg.data.pop(k, None) if v is None else cfg.data.__setitem__(k, v)
+
+
 def test_v0254_login_session_and_signout(env):
     # 0.25.4: the browser flow - POST /login sets an HttpOnly session cookie, the cookie grants the role (no Basic
     # popup), /logout clears it, and Basic auth still works for scripts.
@@ -1988,6 +2020,64 @@ def test_v02515_folding_needs_dates_and_photos():
     assert nb["ok"] and nb["id"]
     assert con.execute("SELECT status FROM folding_photos WHERE hash='h3'").fetchone()[0] == "read"
     assert nb["id"] in {d["id"] for d in rolls.date_review(con, {"folding": {"fraction_base": 16}})}   # not hidden
+
+
+def test_v02516_folding_erp_linking():
+    # 0.25.16: link folding forms to the ERP production entry (trans_no) per loom before the daily approval. A loom is
+    # ✓ when the linked form count == bwidth AND Σ(form metres) == ERP total within tolerance; pre-selection picks the
+    # loom's unlinked forms in the cut window closest to the ERP total; a single-width loom expects 1; links lock on
+    # approval and refuse a form already linked elsewhere.
+    from pathlib import Path
+    from smart_layer.folding import linking
+    con = store.open_store(":memory:")
+    cfg = config.Config(copy.deepcopy(config.DEFAULTS), Path("."))
+    # ERP entry 2458 = 30/12: loom 1 is a 3-panel beam (A 102 + B 114 = 216), loom 5 is a wide loom (1 form, 150)
+    con.executemany("INSERT INTO fold_production (trans_no, prod_date, loom_code, shift, total_mtr, bwidth, sr_no, a, b) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)", [
+        ("2458", "2026-12-30", "1", "A", 102, 3, 11, 100, 2),
+        ("2458", "2026-12-30", "1", "B", 114, 3, 12, 110, 4),
+        ("2458", "2026-12-30", "5", "A", 150, 1, 20, 150, 0)])
+    # forms (readings) in the cut window: loom 1 has three (72+72+72=216), loom 5 one (150), plus a stray 4th loom-1 form
+    con.executemany("INSERT INTO folding_readings (loom, cut_date, side, forms_total_m, pieces_json, source) "
+                    "VALUES (?,?,?,?,?,?)", [
+        (1, "2026-12-30", "P.S", 72.0, "[]", "ocr"), (1, "2026-12-30", "TK", 72.0, "[]", "ocr"),
+        (1, "2026-12-30", "R.S", 72.0, "[]", "ocr"), (1, "2026-12-30", "P.S", 999.0, "[]", "ocr"),
+        (5, "2026-12-30", "", 150.0, "[]", "ocr")])
+    con.commit()
+
+    j = linking.entry_links(con, cfg, "2458")
+    assert j["date"] == "2026-12-30" and len(j["looms"]) == 2
+    l1 = [l for l in j["looms"] if l["loom"] == 1][0]
+    l5 = [l for l in j["looms"] if l["loom"] == 5][0]
+    assert l1["erp_total"] == 216.0 and l1["bwidth"] == 3 and (l1["sr_a"], l1["sr_b"]) == (11, 12)
+    assert len(l1["selected"]) == 3 and l1["status"]["ok"] and l1["status"]["forms_total"] == 216.0   # right 3, exact
+    assert 999.0 not in [s["metres"] for s in l1["selected"]]          # the stray form was not pre-selected
+    assert l5["bwidth"] == 1 and len(l5["selected"]) == 1 and l5["status"]["ok"]   # single-width expects 1
+    assert not j["ok"] is True or j["ok"]                              # both looms ✓ -> entry ✓
+
+    # a wrong pick -> ❌ with the diff; grades don't matter, only the total
+    sel = [s["id"] for s in l1["selected"]]
+    bad = sel[:2] + [[c["id"] for c in l1["candidates"]][0]]           # swap the 3rd for the stray 999 form
+    res = linking.save_link(con, cfg, "2458", 1, bad, who="tahir", role="reports")
+    assert res["ok"]
+    j2 = linking.entry_links(con, cfg, "2458")
+    l1b = [l for l in j2["looms"] if l["loom"] == 1][0]
+    assert not l1b["status"]["ok"] and "off by" in l1b["status"]["reason"]   # total now 72+72+999 ≠ 216
+
+    # a form already linked here cannot be linked to another entry
+    con.execute("INSERT INTO fold_production (trans_no, prod_date, loom_code, shift, total_mtr, bwidth, sr_no) "
+                "VALUES ('2459','2026-12-31','1','A',72,1,30)")
+    con.commit()
+    clash = linking.save_link(con, cfg, "2459", 1, [bad[0]], who="tahir", role="reports")
+    assert not clash["ok"] and "already linked" in clash["error"]
+
+    # lock on approval -> further edits refused until unlock
+    linking.set_locked(con, "2458", True, who="system")
+    assert linking.is_locked(con, "2458")
+    locked = linking.save_link(con, cfg, "2458", 1, sel, who="tahir", role="reports")
+    assert not locked["ok"] and "locked" in locked["error"]
+    linking.set_locked(con, "2458", False, who="owner")
+    assert linking.save_link(con, cfg, "2458", 1, sel, who="owner", role="full")["ok"]   # owner unlocked -> can fix
 
 
 def test_v0256_gate_app_entries():

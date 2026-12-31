@@ -105,6 +105,10 @@ DEFAULTS = {
         "mixed_up_tol_pct": 3.0,                  # 0.25.6 item 17e: match a wrong-loom orphan form to another loom's open ERP roll within this %
         "users": [],                              # basic-auth logins for the production "Roll differences" screen (role = production)
         "token": ""},                             # device token for the production screen (like the floor token)
+    "folding_link": {                             # 0.25.16: link folding forms to the ERP production entry before approval
+        "doctype": "DAILY_PRD",                   # the approvals doctype whose send is gated by the link status
+        "tolerance_m": 0.0,                       # ✓ when Σ(form totals) == ERP total within this many metres (owner rule: 0 = exact)
+        "unlinked_days": 2},                      # forms uploaded but never linked after this many days -> owner "needs attention"
     "gate": {                                     # 0.24 Gate: read the gate-pass slip photos and compare vs the ERP gate pass
         "enabled": False,                         # OFF by default
         "drive_folder": "",                       # Drive folder the gate WhatsApp webhook saves photos into
