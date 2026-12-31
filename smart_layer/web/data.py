@@ -488,6 +488,7 @@ def _folding_summary(con, cfg, as_of):
         h = folding.run.photo_health(con)
         return {"rolls": sum(s["counts"].values()), "need": s["counts"].get("problem", 0),
                 "accepted": s["counts"].get("accepted", 0), "meters": s["total_m"],
+                "date_review": s["counts"].get("date_review", 0),     # 0.25.15: forms held out for a bad/unreadable date
                 "deferred": h["deferred"], "failed": h["failed"], "last_error": h["last_error"]}
     except Exception:
         return None

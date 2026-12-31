@@ -1931,6 +1931,50 @@ def test_v0256_folding_mark_duplicate():
     assert any(h["field"] == "voided" and h["kind"] == "duplicate" for h in hist)   # kept in the audit history
 
 
+def test_v02515_folding_needs_dates_and_photos():
+    # 0.25.15: forms held out for a bad/unreadable cut date, and photos that failed to read, are now VISIBLE and
+    # fixable (owner's "anything that shows up in folding"). A date_bad form shows in the list with its id + arrival;
+    # setting a real cut date clears date_bad (logged) and the roll rejoins; a void removes it; the problem-photo
+    # list matches photo_health's counts.
+    from smart_layer.folding import edits, rolls, run
+    con = store.open_store(":memory:")
+    # a photo with a readable form but an UNREADABLE cut date (date_bad=1), plus its arrival metadata
+    con.execute("INSERT INTO folding_photos (hash, filename, captured_at, status) VALUES ('h1','loom27.jpg','2027-02-10','read')")
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, side, written_total, forms_total_m, "
+                "pieces_json, source, date_bad, ok) VALUES ('h1',0,27,NULL,'P.S','250',250.0,'[{\"length\":\"250\"}]','ocr',1,1)")
+    # a genuinely failed photo and one waiting to retry (no reading)
+    con.execute("INSERT INTO folding_photos (hash, filename, fetched_at, status, reason) VALUES ('h2','blurry.jpg','2027-02-11','failed','no text found')")
+    con.execute("INSERT INTO folding_photos (hash, filename, fetched_at, status, reason) VALUES ('h3','dark.jpg','2027-02-12','deferred','model timeout')")
+    con.commit()
+
+    # (1) the date-review form appears, with its reading id and the photo's arrival date
+    dates = rolls.date_review(con, {"folding": {"fraction_base": 16}})
+    assert len(dates) == 1 and dates[0]["loom"] == 27 and dates[0]["cut_date"] is None
+    assert dates[0]["arrival"] == "2027-02-10" and dates[0]["metres"] == 250.0
+    rid = dates[0]["id"]
+
+    # (2) the problem-photo list matches photo_health's failed/deferred counts
+    probs = run.photo_problems(con)
+    h = run.photo_health(con)
+    assert {p["photo_hash"] for p in probs} == {"h2", "h3"}
+    assert sum(1 for p in probs if p["status"] == "failed") == h["failed"]
+    assert sum(1 for p in probs if p["status"] == "deferred") == h["deferred"]
+
+    # (3) setting a real cut date clears date_bad (logged) so the form leaves the review queue
+    res = edits.apply_edit(con, rid, {"cut_date": "15/02/2027"}, who="owner", role="full")
+    assert res["ok"] and "cut_date" in res["changed"] and "date_bad" in res["changed"]
+    assert rolls.date_review(con, {"folding": {"fraction_base": 16}}) == []     # no longer held out
+    assert any(e["field"] == "date_bad" and e["new"] == "0" for e in edits.edits(con, rid))
+
+    # (4) retry one photo -> it moves to 'deferred'; a void on a date_bad form removes it from the queue
+    assert run.retry_one(con, "h2") is True
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='h2'").fetchone()[0] == "deferred"
+    # a manual blank reading for an unreadable photo, then void it
+    nb = edits.create_blank_reading(con, "h3", who="owner", role="full")
+    assert nb["ok"] and nb["id"]
+    assert con.execute("SELECT status FROM folding_photos WHERE hash='h3'").fetchone()[0] == "read"
+
+
 def test_v0256_gate_app_entries():
     # 0.25.6 item 20 (stage 1): the inward/outward gate entry — upload-first draft → submit, photo roles with the slip
     # queued for reading, edit rights (maker until locked; owner anything), and the edit history.

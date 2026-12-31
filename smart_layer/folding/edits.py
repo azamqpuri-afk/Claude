@@ -22,7 +22,7 @@ SCALAR_FIELDS = ("loom", "cut_date", "cut_time", "side", "quality", "last_cut_da
                  "written_total", "written_fresh", "rejection", "voided")
 _READ_COLS = ("id", "photo_hash", "form_ix", "model", "read_at", "loom", "cut_date", "cut_time", "side", "quality",
               "last_cut_date", "last_cut_time", "written_total", "written_fresh", "rejection", "forms_total_m",
-              "pieces_json", "source", "edited_by", "edited_at", "voided")
+              "pieces_json", "source", "edited_by", "edited_at", "voided", "date_bad")
 
 
 def _now():
@@ -83,6 +83,40 @@ def reading(con, reading_id):
     return d
 
 
+def create_blank_reading(con, photo_hash, who="", role=""):
+    """0.25.15: start a MANUAL reading for a photo the reader could not read (failed/unreadable), so the owner can key
+    it in by hand in the normal editor. Reuses any loom/side/cut-date the in-app upload carried. Marks the photo
+    'read' (it is now accounted for) and the reading source='manual' with edited_by set, so the auto-reader /
+    reconcile never clobber it. Returns {ok, id} or {ok:False, error}. If a reading already exists for this photo,
+    returns the first one's id rather than making a duplicate."""
+    ph = str(photo_hash or "")[:80]
+    if not ph:
+        return {"ok": False, "error": "no photo"}
+    existing = con.execute("SELECT id FROM folding_readings WHERE photo_hash = ? ORDER BY id LIMIT 1", (ph,)).fetchone()
+    if existing:
+        return {"ok": True, "id": int(existing[0]), "existing": True}
+    meta = con.execute("SELECT app_loom, cut_date, cut_time, side, last_cut_date, last_cut_time "
+                       "FROM folding_photos WHERE hash = ?", (ph,)).fetchone()
+    loom = cut_date = cut_time = side = last_cut = last_cut_time = None
+    if meta:
+        loom = meta[0] if meta[0] is not None else _loom(meta[0])
+        cut_date = _iso(meta[1]); cut_time = meta[2]; side = meta[3]; last_cut = _iso(meta[4]); last_cut_time = meta[5]
+    at = _now()
+    with con:
+        cur = con.execute(
+            "INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, cut_time, side, last_cut_date, "
+            "last_cut_time, pieces_json, forms_total_m, ok, source, edited_by, edited_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ph, 0, loom, cut_date, cut_time, side, last_cut, last_cut_time, "[]", 0, 1, "manual",
+             str(who)[:60], at))
+        rid = cur.lastrowid
+        con.execute("INSERT INTO folding_edits (reading_id, field, old_value, new_value, who, role, kind, at) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (rid, "created", None, "manual", str(who)[:60], str(role)[:20],
+                                                 "manual_entry", at))
+        con.execute("UPDATE folding_photos SET status = 'read', reason = NULL WHERE hash = ?", (ph,))
+    return {"ok": True, "id": int(rid)}
+
+
 def edits(con, reading_id):
     """The audit trail for a reading, newest first: who changed which field from what to what, and when."""
     out = []
@@ -129,6 +163,13 @@ def apply_edit(con, reading_id, changes, who="", role="", base=16, kind="edit"):
             sets.append("forms_total_m = ?")
             params.append(new_total)
             changed.append(("pieces", json.dumps(old_pieces), json.dumps(new_pieces)))
+    # 0.25.15: setting a real cut date clears the date-review flag, so the form rejoins the rolls / Roll check. Logged
+    # so the "Dates to check" fix is auditable. (reconcile already skips edited rows, so it won't be re-flagged.)
+    newcut = next((nv for (f, ov, nv) in changed if f == "cut_date"), None)
+    if newcut and str(cur.get("date_bad") or 0) not in ("0", "None", ""):
+        sets.append("date_bad = ?")
+        params.append(0)
+        changed.append(("date_bad", cur.get("date_bad"), 0))
     if not changed:
         return {"ok": True, "changed": []}
     at = _now()

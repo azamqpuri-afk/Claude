@@ -669,18 +669,21 @@ def date_review(con, cfg):
     out = []
     try:
         cur = con.execute(
-            "SELECT loom, cut_date, forms_total_m, pieces_json, photo_hash, side FROM folding_readings "
-            "WHERE COALESCE(date_bad, 0) = 1 ORDER BY COALESCE(cut_date,''), loom")
-        for loom, cut_date, ft, pj, ph, side in cur:
+            "SELECT r.id, r.loom, r.cut_date, r.forms_total_m, r.pieces_json, r.photo_hash, r.side, "
+            "COALESCE(p.captured_at, p.fetched_at) "
+            "FROM folding_readings r LEFT JOIN folding_photos p ON p.hash = r.photo_hash "
+            "WHERE COALESCE(r.date_bad, 0) = 1 AND COALESCE(r.voided, 0) = 0 "   # voided forms are already excluded
+            "ORDER BY COALESCE(r.cut_date,''), r.loom")
+        for rid, loom, cut_date, ft, pj, ph, side, arrival in cur:
             metres = ft
             if metres is None:
                 try:
                     metres = parse.pieces_total(json.loads(pj or "[]"), int(cfg["folding"].get("fraction_base", 16) or 16))
                 except Exception:
                     metres = None
-            out.append({"loom": _loom_no(loom), "cut_date": (str(cut_date)[:10] if cut_date else None),
+            out.append({"id": rid, "loom": _loom_no(loom), "cut_date": (str(cut_date)[:10] if cut_date else None),
                         "metres": round(metres, 2) if metres is not None else None,
-                        "photo_hash": ph, "side": _side(side)})
+                        "photo_hash": ph, "side": _side(side), "arrival": (str(arrival)[:10] if arrival else None)})
     except Exception:
         pass
     out.sort(key=lambda r: (r["cut_date"] or ""), reverse=True)

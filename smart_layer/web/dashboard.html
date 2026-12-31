@@ -764,6 +764,7 @@
 
     <div id="wv-foldview" hidden>
       <div id="fold-verify"></div>
+      <div id="fold-needs"></div>
       <div class="grid g4" id="fold-tiles" style="margin-bottom:14px"></div>
       <div class="tools" style="margin:0 0 10px"><label><input type="checkbox" id="fold-probonly"> Only rolls that need a look</label>
         <span class="spacer" style="flex:1"></span>
@@ -1511,12 +1512,13 @@ function render(){
     (D.folding
       ? tile("📒 Folding", num(D.folding.need),
           "roll(s) need you · "+num(D.folding.rolls)+" today"
+            + (D.folding.date_review ? " · 📅 "+num(D.folding.date_review)+" need a date" : "")
             + ((D.folding.deferred||D.folding.failed)
                 ? " · ⚠️ "+num(D.folding.deferred||0)+" waiting to retry, "+num(D.folding.failed||0)+" unreadable"
                   + (D.folding.last_error? ' ('+esc(String(D.folding.last_error).slice(0,70))+')' : '')
                 : "")
             + " · tap to open",
-          ((D.folding.need>0||D.folding.deferred>0||D.folding.failed>0)?"accent":""), "", "folding")
+          ((D.folding.need>0||D.folding.date_review>0||D.folding.deferred>0||D.folding.failed>0)?"accent":""), "", "folding")
       : "") +
     tile("🚚 Dispatched", num(k.dispatched_month)+' <span class="cur">m</span>', "this month · tap for the list", "", "", "dispatched") +
     tile("📜 Dispatch history", num(k.dispatched_avg_12m)+' <span class="cur">m/mo</span>', "last 12 months · tap for history", "", "", "dispatch-history");
@@ -2084,6 +2086,99 @@ async function loadFolding(){
   if(pq) $("#fold-body").innerHTML += '<div class="card" style="margin-top:14px"><div class="hd"><h3>By quality</h3></div><div class="tscroll"><table class="edtbl"><thead><tr><th>Quality</th><th>Metres</th><th>Rejection %</th></tr></thead><tbody>'+pq+'</tbody></table></div></div>';
   if($("#fold-probonly")) $("#fold-probonly").onchange=loadFolding;
   $("#fold-body").querySelectorAll("tr.fr").forEach(function(tr){ tr.onclick=function(){ foldRoll(tr.dataset.roll, tr); }; });
+  loadFoldingNeeds();
+}
+// 0.25.15: "📅 Dates to check" + problem photos — the owner sees (and fixes) everything held out of the rolls, so
+// nothing hides behind a count. Owner only; silently empty for other logins / when there is nothing to do.
+async function loadFoldingNeeds(){
+  var box=$("#fold-needs"); if(!box) return;
+  // owner only — the endpoint 403s for other logins, so a non-owner just gets an empty card (no client role in D)
+  var j={dates:[],photos:[]}; try{ var resp=await fetch("api/folding/needs"); if(!resp.ok){ box.innerHTML=""; return; } j=await resp.json(); }
+  catch(e){ box.innerHTML=""; return; }
+  var dates=j.dates||[], photos=j.photos||[];
+  if(!dates.length && !photos.length){ box.innerHTML=""; return; }
+  var drows=dates.map(function(d){
+    var when=d.cut_date?dshort(d.cut_date):'<span style="color:var(--amber,#b8860b)">unreadable</span>';
+    return '<tr class="fn-date" data-id="'+d.id+'" style="cursor:pointer">'+
+      '<td>'+esc(String(d.loom==null?"—":d.loom))+'</td><td>'+esc(d.side||"—")+'</td>'+
+      '<td>'+when+'</td><td class="muted">'+(d.arrival?dshort(d.arrival):"—")+'</td>'+
+      '<td class="num">'+(d.metres==null?'<span class="muted">—</span>':num(d.metres))+'</td>'+
+      '<td><button class="btn primary fn-fix" data-id="'+d.id+'" style="padding:2px 10px;font-size:12px">Open &amp; fix</button></td></tr>';
+  }).join("");
+  var datesCard=dates.length?('<div class="card" style="margin-bottom:12px;border-left:3px solid var(--amber,#e0a800)">'+
+    '<div class="hd"><h3>📅 Dates to check <span class="tag mid">'+dates.length+'</span></h3></div>'+
+    '<p class="muted" style="margin:2px 2px 8px">These folding forms are held OUT of the rolls because the cut date could not be read or was outside the photo\u2019s arrival window. Set the right date (ignore the year \u2014 use the photo\u2019s arrival year), fix a misread loom/side, or mark a duplicate. The roll reappears in Rolls and Roll check after you save.</p>'+
+    '<div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>Side</th><th>Date read</th><th>Photo arrived</th><th>Metres</th><th></th></tr></thead><tbody>'+drows+'</tbody></table></div></div>'):"";
+  var prows=photos.map(function(p){
+    var st=p.status==="failed"?'<span class="tag low">unreadable</span>':'<span class="tag mid">waiting to retry</span>';
+    return '<tr><td class="muted">'+esc(p.filename||p.photo_hash||"")+'</td><td>'+st+'</td>'+
+      '<td class="muted" style="font-size:12px">'+esc((p.reason||"").slice(0,80))+'</td><td class="muted">'+(p.arrival?dshort(p.arrival):"—")+'</td>'+
+      '<td style="white-space:nowrap">'+
+        '<a class="btn ghost fn-photo" data-h="'+esc(p.photo_hash)+'" style="padding:2px 8px;font-size:12px">Open photo</a> '+
+        '<button class="btn ghost fn-retry" data-h="'+esc(p.photo_hash)+'" style="padding:2px 8px;font-size:12px">Retry read</button> '+
+        '<button class="btn ghost fn-manual" data-h="'+esc(p.photo_hash)+'" style="padding:2px 8px;font-size:12px">Enter manually</button>'+
+      '</td></tr>';
+  }).join("");
+  var photosCard=photos.length?('<div class="card" style="margin-bottom:12px;border-left:3px solid var(--red,#c0392b)">'+
+    '<div class="hd"><h3>⚠️ Form photos to read <span class="tag low">'+photos.length+'</span></h3></div>'+
+    '<p class="muted" style="margin:2px 2px 8px">These form photos could not be read. Retry the read, or key the form in by hand.</p>'+
+    '<div class="tscroll"><table class="edtbl"><thead><tr><th>Photo</th><th>State</th><th>Reason</th><th>Arrived</th><th></th></tr></thead><tbody>'+prows+'</tbody></table></div></div>'):"";
+  box.innerHTML=datesCard+photosCard;
+  box.querySelectorAll(".fn-fix, .fn-date").forEach(function(el){ el.onclick=function(ev){ ev.stopPropagation(); fedOpenOne(+el.dataset.id); }; });
+  box.querySelectorAll(".fn-photo").forEach(function(a){ a.onclick=function(){ fedZoom("api/folding/photo?hash="+encodeURIComponent(a.dataset.h)); }; });
+  box.querySelectorAll(".fn-retry").forEach(function(b){ b.onclick=function(){ b.disabled=true; b.textContent="…";
+    fetch("api/folding/photo-retry",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hash:b.dataset.h})})
+      .then(function(x){return x.json();}).then(function(r){ b.textContent=r.ok?"queued ✓":"retry read"; b.disabled=!r.ok;
+        if(r.ok) setTimeout(loadFoldingNeeds, 600); }).catch(function(){ b.disabled=false; b.textContent="retry read"; }); }; });
+  box.querySelectorAll(".fn-manual").forEach(function(b){ b.onclick=function(){ b.disabled=true;
+    fetch("api/folding/reading/new",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hash:b.dataset.h})})
+      .then(function(x){return x.json();}).then(function(r){ b.disabled=false; if(r.ok&&r.id) fedOpenOne(r.id); else alert((r&&r.error)||"Could not start a manual entry."); })
+      .catch(function(){ b.disabled=false; alert("Could not reach the server."); }); }; });
+}
+// Open ONE reading (by id) in the same editor used from Rolls — for a date-review form whose cut date is unreadable,
+// so it cannot be opened by loom+date. On save it closes and refreshes the folding view + this card.
+async function fedOpenOne(reading_id){
+  var r=null; try{ r=await (await fetch("api/folding/reading?id="+encodeURIComponent(reading_id))).json(); }catch(e){}
+  if(!r || r.error || !r.id){ alert("Could not open that form."); return; }
+  FED_RR={};
+  var body='<div class="fed-cards">'+fedCard(r)+'</div>'
+    + '<p class="muted" style="font-size:12px;margin:6px 2px">Set the cut date (dd/mm/yyyy) to bring this form back into the rolls. Only you can edit a reading.</p>'
+    + '<div style="display:flex;gap:8px;align-items:center;margin-top:12px"><span class="muted fed-msg" style="font-size:12px;flex:1"></span><button class="btn primary fed-saveall">Save</button></div>';
+  fedModal("Form — loom "+esc(String(r.loom==null?"?":r.loom))+" · "+(r.cut_date?dshort(r.cut_date):"date to set"), body, function(b,close){
+    var refresh=function(){ close(); loadFolding(); };
+    fedWireCardOne(b, r, refresh);
+    b.querySelector(".fed-saveall").onclick=function(){
+      var msg=b.querySelector(".fed-msg"); msg.textContent="Saving…";
+      fetch("api/folding/reading/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:r.id,changes:fedCollect(b,r.id)})})
+        .then(function(x){return x.json();}).then(function(j){ if(j.ok){ msg.textContent="Saved."; setTimeout(refresh,450); } else msg.textContent=j.error||"Could not save."; })
+        .catch(function(){ msg.textContent="Could not reach the server."; });
+    };
+  });
+}
+// like fedWireCard but for a single reading with its own refresh (no loom/cut reopen)
+function fedWireCardOne(b, f, refresh){
+  var id=f.id, card=b.querySelector('.fed-card[data-card="'+id+'"]');
+  function sideTotal(){
+    var tot=0; card.querySelectorAll('.fed-pbody .pr-len').forEach(function(i){ tot+=fedLen(i.value); });
+    var wt=fedLen(card.querySelector('.fed-f[data-k="written_total"]').value);
+    var el=card.querySelector('.fed-sidetot'), off=wt>0 && Math.abs(tot-wt)>0.01;
+    el.innerHTML='Side total <b'+(off?' style="color:var(--red,#c0392b)"':'')+'>'+num(Math.round(tot*100)/100)+' m</b>'+(off?' <span class="muted">≠ TOTAL '+num(wt)+'</span>':'');
+  }
+  function wirePR(row){ row.querySelector(".pr-del").onclick=function(){ row.remove(); sideTotal(); }; row.querySelector(".pr-len").addEventListener("input", sideTotal); }
+  card.querySelectorAll(".fed-pr").forEach(wirePR);
+  card.querySelector('.fed-f[data-k="written_total"]').addEventListener("input", sideTotal);
+  card.querySelector(".fed-addp").onclick=function(){ var t=document.createElement("template"); t.innerHTML=fedPieceRow({},id); var row=t.content.firstChild; card.querySelector(".fed-pbody").appendChild(row); wirePR(row); };
+  card.querySelector(".fed-photo").onclick=function(){ fedZoom(this.src); };
+  card.querySelector(".fed-dup").onclick=function(){ if(!confirm("Mark this form a duplicate (not this roll)? It will be excluded from the roll.")) return;
+    var msg=b.querySelector(".fed-msg"); msg.textContent="Saving…";
+    fetch("api/folding/reading/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id,changes:{voided:1,_kind:"duplicate"}})})
+      .then(function(x){return x.json();}).then(function(j){ if(j.ok){ msg.textContent="Marked duplicate."; setTimeout(refresh,450); } else msg.textContent=j.error||"Could not save."; })
+      .catch(function(){ msg.textContent="Could not reach the server."; }); };
+  card.querySelector(".fed-rr").onclick=function(){ var msg=b.querySelector(".fed-msg"); msg.textContent="Re-reading…";
+    fetch("api/folding/reading/reread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hash:f.photo_hash})})
+      .then(function(x){return x.json();}).then(function(j){ msg.textContent=""; fedShowSuggestion(card, f, j); })
+      .catch(function(){ msg.textContent="Could not reach the server."; }); };
+  sideTotal();
 }
 async function foldRoll(rid, tr){
   var nx=tr.nextElementSibling;

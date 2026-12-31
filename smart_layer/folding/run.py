@@ -393,6 +393,36 @@ def photo_health(con):
             "last_error": (row[0] if row else None), "counts": counts}
 
 
+def photo_problems(con):
+    """0.25.15: the folding photos that need a person — status 'failed' (unreadable) or 'deferred' (waiting to retry) —
+    with the reason, the arrival date and the Drive id, so the dashboard's 'Dates to check' card can list them with
+    Open photo / Retry read / Enter manually. Newest first. Best-effort: [] on any error."""
+    out = []
+    try:
+        for h, fn, cap, fet, status, reason, drive in con.execute(
+                "SELECT hash, filename, captured_at, fetched_at, status, reason, drive_id FROM folding_photos "
+                "WHERE status IN ('failed', 'deferred') "
+                "ORDER BY COALESCE(last_attempt, fetched_at) DESC"):
+            out.append({"photo_hash": h, "filename": fn or "", "status": status,
+                        "reason": reason or "", "drive_id": drive or "",
+                        "arrival": (str(cap or fet or "")[:10] or None)})
+    except Exception:
+        pass
+    return out
+
+
+def retry_one(con, photo_hash):
+    """Re-queue ONE photo (failed or deferred) for an immediate re-read on the next tick: status -> 'deferred',
+    last_attempt/reason cleared. Returns True if a row changed."""
+    ph = str(photo_hash or "")[:80]
+    if not ph:
+        return False
+    with con:
+        cur = con.execute("UPDATE folding_photos SET status = 'deferred', last_attempt = NULL, reason = NULL "
+                          "WHERE hash = ? AND status IN ('failed', 'deferred')", (ph,))
+    return cur.rowcount > 0
+
+
 def retry_failed(con, since=None):
     """Re-queue photos marked 'failed' back to 'deferred' so the next tick re-reads them (clears last_attempt so the
     retry is immediate). `since` (ISO date) limits it to photos captured/fetched on or after that date. Returns the

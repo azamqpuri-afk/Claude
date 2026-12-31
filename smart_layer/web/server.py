@@ -1494,6 +1494,43 @@ class App:
         finally:
             con.close()
 
+    def folding_needs(self):
+        """0.25.15: everything in folding that needs a person, so nothing hides behind a count — the date-review queue
+        (forms whose cut date was unreadable / out of window, held out of the rolls) and the photos that failed or are
+        waiting to retry. Owner screen ('full'). The owner fixes a date in the normal reading editor (which clears the
+        flag and rebuilds the roll); a failed photo can be retried or keyed in by hand."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            dates = folding.rolls.date_review(con, self.cfg)
+            photos = folding.run.photo_problems(con)
+            return {"dates": dates, "photos": photos,
+                    "counts": {"dates": len(dates), "photos": len(photos)}}
+        finally:
+            con.close()
+
+    def folding_photo_retry(self, photo_hash):
+        """Owner: re-queue one failed/deferred form photo for an immediate re-read on the next folding tick."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            return {"ok": folding.run.retry_one(con, str(photo_hash)[:80])}
+        finally:
+            con.close()
+
+    def folding_reading_new(self, photo_hash, who="", role=""):
+        """Owner: start a blank MANUAL reading for an unreadable photo, then return it so the editor opens on it."""
+        from .. import folding
+        con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
+        try:
+            res = folding.edits.create_blank_reading(con, str(photo_hash)[:80], who=who, role=role)
+            if res.get("ok"):
+                folding.engine.refresh(con, self.cfg)
+                res["reading"] = folding.edits.reading(con, res["id"])
+            return res
+        finally:
+            con.close()
+
     def folding_photo(self, photo_hash):
         """The raw form photo bytes for the owner's edit screen. Returns (bytes, mime) or (b'', '')."""
         from ..folding import run as _frun
@@ -2972,10 +3009,12 @@ def handler(app):
                 if data is None:
                     return self._emit(404, {"error": "page unavailable"}, "application/json; charset=utf-8", {})
                 return self._emit(200, data, "image/png", {"Cache-Control": "max-age=300"})
-            if path in ("/api/folding/forms", "/api/folding/reading", "/api/folding/photo"):   # 0.25.4: owner edit screen
+            if path in ("/api/folding/forms", "/api/folding/reading", "/api/folding/photo", "/api/folding/needs"):   # 0.25.4/0.25.15: owner edit screen
                 if role not in ("full", "owner"):                       # editing a reading is the owner's alone
                     return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
                 prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                if path == "/api/folding/needs":                        # 0.25.15: date-review queue + problem photos
+                    return self._emit(200, app.folding_needs(), "application/json; charset=utf-8", {})
                 if path == "/api/folding/forms":
                     return self._emit(200, app.folding_forms(prm.get("loom", ""), prm.get("date", "")),
                                       "application/json; charset=utf-8", {})
@@ -3252,7 +3291,8 @@ def handler(app):
                         str(body.get("who", "")).strip()[:60], role, str(body.get("detail", ""))[:500]))
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
-            if self.path in ("/api/folding/reading/save", "/api/folding/reading/reread"):   # 0.25.4: owner edits a reading
+            if self.path in ("/api/folding/reading/save", "/api/folding/reading/reread",
+                             "/api/folding/reading/new", "/api/folding/photo-retry"):   # 0.25.4/0.25.15: owner edits
                 if role not in ("full", "owner"):
                     return self._send(403, {"error": "only the owner can edit a reading"})
                 try:
@@ -3261,6 +3301,10 @@ def handler(app):
                     who = self._current_user() if app.logins else str(body.get("who", "")).strip()[:60]
                     if self.path == "/api/folding/reading/reread":
                         return self._send(200, app.folding_reading_reread(str(body.get("hash", ""))[:80]))
+                    if self.path == "/api/folding/photo-retry":      # re-queue one failed/deferred photo
+                        return self._send(200, app.folding_photo_retry(str(body.get("hash", ""))[:80]))
+                    if self.path == "/api/folding/reading/new":      # start a blank manual reading for an unreadable photo
+                        return self._send(200, app.folding_reading_new(str(body.get("hash", ""))[:80], who=who, role=role))
                     changes = body.get("changes") if isinstance(body.get("changes"), dict) else body
                     return self._send(200, app.folding_reading_save(body.get("id"), changes, who=who, role=role))
                 except Exception as e:
