@@ -378,8 +378,9 @@ DEFAULTS = {
         "warn_pct": 90.0,                 # alert at this % of the allowed, and again at 100% (warp and weft separately)
         "lb_to_kg": 0.4536,               # the contract weights are POUNDS per metre
         "active_days": 60,                # a contract is "running" if it had an issue / production within this many days
-        "warp_weight_field": "warp_weight_lb_m",   # contracts column with the ERP warp weight (lb/m); computed if absent/0
-        "weft_weight_field": "weft_weight_lb_m",   # ... and the weft weight (lb/m)
+        "warp_weight_field": "warp_weight_lb_m",   # contracts column with the ERP warp weight (lb/m). When absent/0 a
+        "weft_weight_field": "weft_weight_lb_m",   # weight is computed from the construction for the ESTIMATE only; the
+                                                   # %-limit is checked ONLY on an ERP-stated weight (else "not checked")
         "qty_field": "ordered_meters"},   # contracts column with the contracted metres (CONT_QTY)
     "contract_report": {                  # the party-first contract report - see smart_layer/textile/contract_report.py
         # A fabric OGP whose party_code differs from the contract's party_code is "to another party" (rejection sale

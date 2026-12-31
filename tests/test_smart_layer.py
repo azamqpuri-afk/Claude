@@ -1671,6 +1671,32 @@ def test_v0256_gate_register_digits_only_vehicle_weak():
     assert d2["ok"] + len(d2["mismatches"]) == 1 and not d2["register_only"]   # paired (date agrees)
 
 
+def test_v02512_contracts_schema_accepts_yarn_weights(tmp_path):
+    # 0.25.12: the contracts schema must ACCEPT a mapping that aliases the ERP's contract yarn weights to
+    # warp_weight_lb_m / weft_weight_lb_m (audit/textile yarn_limits + config warp_weight_field/weft_weight_field
+    # expect them). Before the fix the schema had no such columns, so erp.fetch refused them as "unknown columns"
+    # and the whole contracts entity failed to sync. This drives the REAL column-validation path in erp.fetch
+    # (the other yarn-limits test ALTERs the table, which bypasses mapping validation).
+    from datetime import date
+    from smart_layer import erp, schema
+    cols = schema.BY_NAME["contracts"].column_names
+    assert "warp_weight_lb_m" in cols and "weft_weight_lb_m" in cols
+    assert all(not c.required for c in schema.BY_NAME["contracts"].columns
+               if c.name in ("warp_weight_lb_m", "weft_weight_lb_m"))      # optional: a mapping may omit them
+
+    con = sqlite3.connect(":memory:")
+    con.executescript("CREATE TABLE contm(cno TEXT, ww REAL, wf REAL);"
+                      "INSERT INTO contm VALUES('74', 0.4227, 0.3549);")   # contract 74, as on the owner's server
+    (tmp_path / "m.toml").write_text(
+        '[mapping]\nname = "t"\n\n[entities.contracts]\n'
+        'sql = "SELECT cno AS contract_no, ww AS warp_weight_lb_m, wf AS weft_weight_lb_m FROM contm"\n')
+    e = erp.ERP(con, "named", erp.Mapping(tmp_path / "m.toml"))
+    rows = list(e.fetch("contracts", date(1900, 1, 1)))        # must NOT raise MappingError("unknown columns ...")
+    assert len(rows) == 1
+    r = dict(zip(cols, rows[0]))
+    assert abs(r["warp_weight_lb_m"] - 0.4227) < 1e-9 and abs(r["weft_weight_lb_m"] - 0.3549) < 1e-9
+
+
 def test_v0256_yarn_limits():
     # 0.25.6 item 13: alert-only yarn-issue limits per contract. allowed = CONT_QTY x weight(lb/m) x 0.4536 x (1+waste),
     # per side; warp = to_sizer - from_sizer, weft = to_looms - from_looms; alerts at 90/100%, woven > quantity, and
@@ -1679,8 +1705,8 @@ def test_v0256_yarn_limits():
     from smart_layer.textile import yarn_limits
     import smart_layer.pushes as P
     con = store.open_store(":memory:")
-    con.execute("ALTER TABLE contracts ADD COLUMN warp_weight_lb_m REAL")
-    con.execute("ALTER TABLE contracts ADD COLUMN weft_weight_lb_m REAL")
+    # 0.25.12: warp_weight_lb_m / weft_weight_lb_m are now real schema columns (created by open_store), so the old
+    # ALTERs are gone — the store already has them.
     con.executemany("INSERT INTO contracts (contract_no, ordered_meters, ends_per_inch, picks_per_inch, width_in, "
                     "warp_count, weft_count, party_name, warp_weight_lb_m, weft_weight_lb_m) VALUES (?,?,?,?,?,?,?,?,?,?)", [
         ("74", 15000, 120, 54, 46, 30, 54, "ALPHA", 0.4227, 0.3549),   # stored weights; will go over on warp

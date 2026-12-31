@@ -202,6 +202,10 @@ ENTITIES = (
          C("weft_margin_count", "REAL", "Weft count the yarn WEIGHT is planned at (the count margin / allowance, e.g. a "
                                         "54s yarn planned at 53); the weft-issue check uses this as the issue limit. Blank = no margin"),
          C("warp_margin_count", "REAL", "Warp count the warp weight is planned at (the warp count margin), if the ERP records it"),
+         C("warp_weight_lb_m", "REAL", "Planned warp yarn weight in lb per meter, if the ERP records it on the contract "
+                                       "(the yarn-issue limit uses it directly; computed from count/EPI/width when absent)"),
+         C("weft_weight_lb_m", "REAL", "Planned weft yarn weight in lb per meter, if the ERP records it on the contract "
+                                       "(the yarn-issue limit uses it directly; computed from count/PPI/width when absent)"),
          C("ordered_meters", "REAL", "Contract quantity in meters"),
          C("rate_per_meter", "REAL", "Conversion / sale rate per meter"),
          C("rate_per_pick", "REAL", "Conversion rate per pick (value per meter = picks per inch x rate per pick)"),
