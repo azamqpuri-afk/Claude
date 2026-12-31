@@ -166,7 +166,7 @@ def send_back(con, doc_type, erp_no, reason, who, kind="correction", role="full"
     return current(con, doc_type, erp_no)
 
 
-COMMENT_KINDS = ("correction", "question", "note", "reply")
+COMMENT_KINDS = ("correction", "question", "note", "reply", "link_reason")   # 0.25.16: a per-loom production-link reason
 
 
 def add_comment(con, doc_type, erp_no, who, role, kind, text, version=None):

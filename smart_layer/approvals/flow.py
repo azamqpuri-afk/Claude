@@ -273,6 +273,13 @@ def approve(con, cfg, mapping, doc_type, erp_no, who, *,
     # 5. best-effort: append a row to the public Verification Log sheet. A failure MUST NOT undo the approve (the doc
     #    is signed + filed); sync_pending() retries unlogged rows on the next sync.
     _log_verification(con, cfg, doc_type, erp_no, display, printed, erp_date, who, stamp_time, vcode, "APPROVED")
+    # 0.25.16: once the daily production approval is signed, LOCK its form links (re-linking was open until now).
+    try:
+        from ..folding import linking as _flink
+        if _flink.is_link_doctype(cfg, doc_type):
+            _flink.lock_for_doc(con, cfg, erp_no, True, who=who, role="system")
+    except Exception:
+        pass
     return r
 
 
@@ -459,6 +466,12 @@ def sendback(con, cfg, mapping, doc_type, erp_no, reason, who, kind="correction"
         if r.get("state") == "sent_back":
             raise ApprovalError(f"{doc_type} {erp_no}: already returned — waiting for the sender to re-send")
         raise ApprovalError(f"{doc_type} {erp_no}: cannot be sent back now (state {r.get('state')})")
+    try:    # 0.25.16: a rejected/returned production doc leaves its form links UNLOCKED so they can be fixed
+        from ..folding import linking as _flink
+        if _flink.is_link_doctype(cfg, doc_type):
+            _flink.lock_for_doc(con, cfg, erp_no, False, who=who, role="system")
+    except Exception:
+        pass
     return r
 
 
@@ -678,6 +691,12 @@ def withdraw(con, cfg, mapping, doc_type, erp_no, reason, who, *, to_sender=Fals
         engine.send_back(con, doc_type, erp_no, reason, who)
     if row.get("urgent"):
         notify_withdraw(con, cfg, doc_type, erp_no, reason)
+    try:    # 0.25.16: a withdrawn production doc reopens for correction -> UNLOCK its form links so Tahir can re-link
+        from ..folding import linking as _flink
+        if _flink.is_link_doctype(cfg, doc_type):
+            _flink.lock_for_doc(con, cfg, erp_no, False, who=who, role="system")
+    except Exception:
+        pass
     return engine.current(con, doc_type, erp_no)
 
 

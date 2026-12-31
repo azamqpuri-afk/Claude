@@ -34,9 +34,31 @@ def _flcfg(cfg):
             return cast(fl.get(k, d))
         except (TypeError, ValueError):
             return d
+    doc_key = str(fl.get("doc_key") or "prod_date")
+    if doc_key not in ("prod_date", "trans_no"):
+        doc_key = "prod_date"
     return {"doctype": str(fl.get("doctype") or "DAILY_PRD"),
+            "doc_key": doc_key,
             "tolerance_m": f("tolerance_m", 0.0, float),
             "unlinked_days": f("unlinked_days", 2, int)}
+
+
+def trans_nos_for_doc(con, cfg, erp_no):
+    """The ERP production transaction number(s) a DAILY_PRD approval doc covers. The doctype's erp_no equals the
+    fold_production column named by [folding_link].doc_key (prod_date by default, 1:1 with trans_no at Dost, but coded
+    as a LIST so a day with a second entry never breaks)."""
+    key = _flcfg(cfg)["doc_key"]
+    if key == "trans_no":
+        return [str(erp_no)] if str(erp_no or "").strip() else []
+    out = []
+    try:
+        for (tno,) in con.execute(
+                "SELECT DISTINCT trans_no FROM fold_production WHERE prod_date = ? "
+                "AND trans_no IS NOT NULL AND trans_no <> ''", (str(erp_no),)):
+            out.append(str(tno))
+    except Exception:
+        pass
+    return out
 
 
 def _base(cfg):
@@ -350,6 +372,39 @@ def set_locked(con, trans_no, locked, who="", role=""):
                     "VALUES (?,?,?,?,?,?,?)",
                     (str(trans_no), None, ("lock" if locked else "unlock"), None, str(who)[:60], str(role)[:20], at))
     return {"ok": True, "locked": bool(locked)}
+
+
+def doc_status(con, cfg, erp_no):
+    """The per-loom link status for a DAILY_PRD approval doc (across every trans_no of its date), for the send screen
+    and the owner's approval card: each loom's ERP metres, ✓/❌, the linked form photos, and whether a form is
+    missing/extra or the total is off. problem_looms lists the ❌ ones (what needs a reason on send)."""
+    looms = []
+    for tno in trans_nos_for_doc(con, cfg, erp_no):
+        j = entry_links(con, cfg, tno)
+        for l in j["looms"]:
+            looms.append({"trans_no": tno, "loom": l["loom"], "erp_total": l["erp_total"], "bwidth": l["bwidth"],
+                          "status": l["status"], "photos": [s.get("photo_hash") for s in l["selected"]],
+                          "forms": [{"id": s["id"], "side": s.get("side"), "metres": s.get("metres"),
+                                     "photo_hash": s.get("photo_hash")} for s in l["selected"]],
+                          "locked": l["locked"]})
+    looms.sort(key=lambda r: (r["loom"]))
+    problems = [l for l in looms if not l["status"]["ok"]]
+    return {"erp_no": str(erp_no), "doctype": _flcfg(cfg)["doctype"], "looms": looms,
+            "problem_looms": [l["loom"] for l in problems], "ok": (bool(looms) and not problems)}
+
+
+def lock_for_doc(con, cfg, erp_no, locked, who="", role=""):
+    """Lock or unlock every trans_no of a DAILY_PRD approval doc's date (on approval / correction / reject). Logged."""
+    n = 0
+    for tno in trans_nos_for_doc(con, cfg, erp_no):
+        set_locked(con, tno, locked, who=who, role=role)
+        n += 1
+    return {"ok": True, "locked": bool(locked), "entries": n}
+
+
+def is_link_doctype(cfg, doc_type):
+    """True when this approval doctype is the one gated by form-linking ([folding_link].doctype)."""
+    return str(doc_type or "") == _flcfg(cfg)["doctype"]
 
 
 def history(con, trans_no):

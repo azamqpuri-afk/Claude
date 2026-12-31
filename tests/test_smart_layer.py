@@ -2079,6 +2079,19 @@ def test_v02516_folding_erp_linking():
     linking.set_locked(con, "2458", False, who="owner")
     assert linking.save_link(con, cfg, "2458", 1, sel, who="owner", role="full")["ok"]   # owner unlocked -> can fix
 
+    # the DAILY_PRD approval doc maps to the entry by DATE (doc_key=prod_date): erp_no '2026-12-30' -> trans 2458
+    assert linking.trans_nos_for_doc(con, cfg, "2026-12-30") == ["2458"]
+    assert linking.is_link_doctype(cfg, "DAILY_PRD") and not linking.is_link_doctype(cfg, "GP_YARN")
+    # doc_status: loom 1 is now fixed back (✓), loom 5 ✓ -> no problem looms
+    ds = linking.doc_status(con, cfg, "2026-12-30")
+    assert {l["loom"] for l in ds["looms"]} == {1, 5} and ds["problem_looms"] == [] and ds["ok"]
+    assert [l for l in ds["looms"] if l["loom"] == 1][0]["forms"]       # the ✓ loom carries its linked forms for the card
+    # lock the whole date on approval; unlock on correction
+    linking.lock_for_doc(con, cfg, "2026-12-30", True, who="system")
+    assert linking.is_locked(con, "2458")
+    linking.lock_for_doc(con, cfg, "2026-12-30", False, who="owner")
+    assert not linking.is_locked(con, "2458")
+
 
 def test_v0256_gate_app_entries():
     # 0.25.6 item 20 (stage 1): the inward/outward gate entry — upload-first draft → submit, photo roles with the slip

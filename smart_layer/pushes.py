@@ -653,11 +653,24 @@ def _folding_line(con, cfg):
                 chase = f" · ⏳ {n} awaiting a form"
         except Exception:
             pass
-        if not total and not health and not chase:
+        extra = ""                                           # 0.25.15/0.25.16: forms needing a person, so nothing hides
+        try:
+            nd = len(folding.rolls.date_review(con, cfg))
+            if nd:
+                extra += f" · 📅 {nd} need a date"
+        except Exception:
+            pass
+        try:
+            nu = len(folding.linking.gaps(con, cfg).get("unlinked_forms", []))
+            if nu:
+                extra += f" · 🔗 {nu} not linked"
+        except Exception:
+            pass
+        if not total and not health and not chase and not extra:
             return None
         if not total:
-            return f"📒 Folding: no rolls read{health}{chase}"
-        return f"📒 Folding: {ok} rolls ✓, {need} need you{chase}{health}"
+            return f"📒 Folding: no rolls read{health}{chase}{extra}"
+        return f"📒 Folding: {ok} rolls ✓, {need} need you{chase}{extra}{health}"
     except Exception:
         return None
 

@@ -107,6 +107,7 @@ DEFAULTS = {
         "token": ""},                             # device token for the production screen (like the floor token)
     "folding_link": {                             # 0.25.16: link folding forms to the ERP production entry before approval
         "doctype": "DAILY_PRD",                   # the approvals doctype whose send is gated by the link status
+        "doc_key": "prod_date",                   # which fold_production column that doctype's erp_no equals: "prod_date" | "trans_no"
         "tolerance_m": 0.0,                       # ✓ when Σ(form totals) == ERP total within this many metres (owner rule: 0 = exact)
         "unlinked_days": 2},                      # forms uploaded but never linked after this many days -> owner "needs attention"
     "gate": {                                     # 0.24 Gate: read the gate-pass slip photos and compare vs the ERP gate pass

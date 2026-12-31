@@ -374,21 +374,47 @@ class App:
         from ..approvals import flow
         con = self._astore()
         try:
-            return {"ok": True, "role": role, "board": flow.board(con, self.cfg, self._mapping(), role)}
+            return {"ok": True, "role": role, "board": flow.board(con, self.cfg, self._mapping(), role),
+                    "link_doctype": (self.cfg["folding_link"].get("doctype") or "DAILY_PRD")}   # 0.25.16: form-linked doctype
         finally:
             con.close()
 
-    def approvals_send(self, doc_type, erp_no, who, role, final=True, urgent=None):
-        from ..approvals import flow
+    def approvals_send(self, doc_type, erp_no, who, role, final=True, urgent=None, link_reasons=None):
+        from ..approvals import flow, engine
         from .. import outbox
         con = self._astore()
         try:
+            # 0.25.16: the daily production doc warns (never blocks) on an unlinked / ❌ loom, but a reason PER problem
+            # loom is required. Store each as a comment (kind "link_reason") so the owner's card shows it in red.
+            from ..folding import linking as _flink
+            if _flink.is_link_doctype(self.cfg, doc_type):
+                ds = _flink.doc_status(con, self.cfg, erp_no)
+                reasons = {str(k): str(v).strip() for k, v in (link_reasons or {}).items() if str(v).strip()}
+                missing = [l for l in ds["problem_looms"] if str(l) not in reasons]
+                if missing:
+                    return {"ok": False, "needs_reasons": True, "problem_looms": ds["problem_looms"],
+                            "error": "A reason is needed for loom(s) " + ", ".join(str(m) for m in missing)
+                                     + " (not linked or the forms don't match the ERP)."}
+                for loom in ds["problem_looms"]:
+                    engine.add_comment(con, doc_type, erp_no, who, role, "link_reason",
+                                       "Loom %s: %s" % (loom, reasons.get(str(loom), "")),
+                                       version=(engine.current(con, doc_type, erp_no) or {}).get("version"))
             r = flow.send_for_approval(con, self.cfg, self._mapping(), doc_type, erp_no, who, role,
                                        final=bool(final), urgent=(None if urgent is None else bool(urgent)))
             outbox.flush(con, self.cfg)
             return {"ok": True, "state": r["state"]}
         except flow.ApprovalError as e:
             return {"ok": False, "error": str(e)}
+        finally:
+            con.close()
+
+    def approvals_link_status(self, erp_no):
+        """0.25.16: the per-loom link status (✓/❌ + form photos + reasons) behind a DAILY_PRD approval doc — for the
+        sender's send screen and the owner's approval card/viewer."""
+        from ..folding import linking as _flink
+        con = self._astore()
+        try:
+            return _flink.doc_status(con, self.cfg, erp_no)
         finally:
             con.close()
 
@@ -1504,8 +1530,9 @@ class App:
         try:
             dates = folding.rolls.date_review(con, self.cfg)
             photos = folding.run.photo_problems(con)
-            return {"dates": dates, "photos": photos,
-                    "counts": {"dates": len(dates), "photos": len(photos)}}
+            unlinked = folding.linking.gaps(con, self.cfg).get("unlinked_forms", [])   # 0.25.16: forms not linked to an ERP entry
+            return {"dates": dates, "photos": photos, "unlinked": unlinked,
+                    "counts": {"dates": len(dates), "photos": len(photos), "unlinked": len(unlinked)}}
         finally:
             con.close()
 
@@ -3029,6 +3056,9 @@ def handler(app):
                 return self._emit(200, data, "application/pdf", {"Content-Disposition": "inline"})
             if path == "/api/approvals/board":                          # 0.25: role-aware sender / owner board
                 return self._emit(200, app.approvals_board(role), "application/json; charset=utf-8", {})
+            if path == "/api/approvals/link-status":                    # 0.25.16: per-loom form-link status for a DAILY_PRD doc
+                prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
+                return self._emit(200, app.approvals_link_status(prm.get("no", "")), "application/json; charset=utf-8", {})
             if path == "/api/approvals/batch-status":                   # 0.25.10: bulk-approve progress (owner only)
                 if role not in ("full", "owner"):
                     return self._emit(403, {"error": "owner only"}, "application/json; charset=utf-8", {})
@@ -3279,8 +3309,9 @@ def handler(app):
                     # sign a comment / decision as someone else; only legacy shared-password mode trusts the body's who.
                     who = self._current_user() if app.logins else str(b.get("who", "")).strip()[:60]
                     if self.path == "/api/approvals/send":
+                        reasons = b.get("link_reasons") if isinstance(b.get("link_reasons"), dict) else None
                         return self._send(200, app.approvals_send(dt, no, who, role, final=b.get("final", True),
-                                                                  urgent=b.get("urgent", None)))
+                                                                  urgent=b.get("urgent", None), link_reasons=reasons))
                     if self.path == "/api/approvals/send-batch":          # bulk send (tick & send together)
                         items = b.get("items") or []
                         if not isinstance(items, list) or len(items) > 500:

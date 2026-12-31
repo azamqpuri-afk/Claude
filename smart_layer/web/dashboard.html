@@ -2111,7 +2111,8 @@ async function loadFoldingNeeds(){
   var j={dates:[],photos:[]}; try{ var resp=await fetch("api/folding/needs"); if(!resp.ok){ box.innerHTML=""; return; } j=await resp.json(); }
   catch(e){ box.innerHTML=""; return; }
   var dates=j.dates||[], photos=j.photos||[];
-  if(!dates.length && !photos.length){ box.innerHTML=""; return; }
+  var unlinked=j.unlinked||[];
+  if(!dates.length && !photos.length && !unlinked.length){ box.innerHTML=""; return; }
   var drows=dates.map(function(d){
     var when=d.cut_date?dshort(d.cut_date):'<span style="color:var(--amber,#b8860b)">—</span>';
     var loomcell=d.loom==null?'<span style="color:var(--amber,#b8860b)">—</span>':esc(String(d.loom));
@@ -2140,7 +2141,16 @@ async function loadFoldingNeeds(){
     '<div class="hd"><h3>⚠️ Form photos to read <span class="tag low">'+photos.length+'</span></h3></div>'+
     '<p class="muted" style="margin:2px 2px 8px">These form photos could not be read. Retry the read, or key the form in by hand.</p>'+
     '<div class="tscroll"><table class="edtbl"><thead><tr><th>Photo</th><th>State</th><th>Reason</th><th>Arrived</th><th></th></tr></thead><tbody>'+prows+'</tbody></table></div></div>'):"";
-  box.innerHTML=datesCard+photosCard;
+  // 0.25.16: forms uploaded but never linked to an ERP production entry (older than the config window)
+  var ucard="";
+  if(unlinked.length){
+    var urows=unlinked.slice(0,50).map(function(u){ return '<tr><td>'+esc(String(u.loom==null?"—":u.loom))+'</td><td class="muted">'+dshort(u.cut_date)+'</td></tr>'; }).join("");
+    ucard='<div class="card" style="margin-bottom:12px;border-left:3px solid var(--amber,#e0a800)">'+
+      '<div class="hd"><h3>🔗 Forms not linked to the ERP <span class="tag mid">'+unlinked.length+'</span></h3></div>'+
+      '<p class="muted" style="margin:2px 2px 8px">These folding forms were never linked to an ERP production entry. Open 🔗 Link forms for the day and attach them so the daily approval shows the evidence.</p>'+
+      '<div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>Cut date</th></tr></thead><tbody>'+urows+'</tbody></table></div></div>';
+  }
+  box.innerHTML=datesCard+photosCard+ucard;
   box.querySelectorAll(".fn-fix, .fn-date").forEach(function(el){ el.onclick=function(ev){ ev.stopPropagation(); fedOpenOne(+el.dataset.id); }; });
   box.querySelectorAll(".fn-photo").forEach(function(a){ a.onclick=function(){ fedZoom("api/folding/photo?hash="+encodeURIComponent(a.dataset.h)); }; });
   box.querySelectorAll(".fn-retry").forEach(function(b){ b.onclick=function(){ b.disabled=true; b.textContent="…";
@@ -5446,6 +5456,7 @@ function loadApprovals(){
     APPR.ov = res[0]; var b = res[1] || {};
     APPR.role = (b.role || APPR.ov && APPR.ov.role || "full");
     APPR.board = b.board || [];
+    APPR.link_doctype = b.link_doctype || "";          // 0.25.16: the doctype whose card shows the form-link evidence
     if(!APPR._inited){                                 // sensible default filter (keeps the list - and thumbnails - small)
       APPR._inited = true;
       var owner = (APPR.role==="full"||APPR.role==="owner");
@@ -5803,6 +5814,34 @@ function apprBtn(label, cls){ return '<button class="btn '+(cls||"ghost")+'" sty
 // just removes the overlay, so the list keeps its exact scroll position and filters (nothing was navigated).
 // Lazily load the stacked page images: start one only when it nears the viewport, at most 2 fetches in flight
 // (same discipline as the card thumbnails). Falls back to loading all in order where IntersectionObserver is absent.
+// 0.25.16: the owner opens the per-loom form-link evidence behind a daily-production approval — each loom's ✓/❌,
+// the linked form photos, and (for a ❌ loom) the reason the sender gave.
+function apprLinkViewer(r){
+  Promise.all([
+    fetch("api/approvals/link-status?no="+encodeURIComponent(r.erp_no)).then(function(x){return x.ok?x.json():{looms:[]};}),
+    fetch("api/approvals/thread?type="+encodeURIComponent(r._type)+"&no="+encodeURIComponent(r.erp_no)).then(function(x){return x.ok?x.json():{thread:[]};})
+  ]).then(function(res){
+    var j=res[0]||{looms:[]}, th=(res[1]&&res[1].thread)||[], reasons={};
+    th.forEach(function(c){ if(c.kind==="link_reason"){ var m=/Loom\s+(\w+)\s*:\s*([\s\S]*)/i.exec(c.text||""); if(m) reasons[m[1]]=m[2]; } });
+    var rows=(j.looms||[]).map(function(l){
+      var st=l.status||{}, ok=st.ok;
+      var badge=ok?'<span class="tag ok">✓</span>':'<span class="tag low">✗ '+esc(st.reason||"")+'</span>';
+      var photos=(l.forms||[]).map(function(f){ return '<img src="api/folding/photo?hash='+encodeURIComponent(f.photo_hash||"")+'" title="'+esc((f.side||"")+" "+(f.metres==null?"":num(f.metres)+" m"))+'" style="width:60px;height:80px;object-fit:cover;border:1px solid var(--line,#cdd3da);border-radius:6px;margin:2px;cursor:zoom-in" onerror="this.style.display=\'none\'">'; }).join("");
+      var rsn=(!ok&&reasons[String(l.loom)])?'<div style="font-size:12px;color:var(--red,#c0392b);margin-top:3px">reason: '+esc(reasons[String(l.loom)])+'</div>':"";
+      return '<div style="border:1px solid var(--line,#e3e6ea);border-radius:8px;padding:8px;margin-bottom:8px'+(ok?'':';background:rgba(192,57,43,.06)')+'">'+
+        '<div style="display:flex;gap:8px;align-items:center"><b>Loom '+esc(String(l.loom))+'</b> '+badge+'<span class="spacer" style="flex:1"></span><span class="muted" style="font-size:12px">ERP '+num(l.erp_total)+' m · '+l.bwidth+' form(s)</span></div>'+
+        '<div style="margin-top:4px">'+(photos||'<span class="muted" style="font-size:12px">no forms linked</span>')+'</div>'+rsn+'</div>';
+    }).join("");
+    var ov=document.createElement("div");
+    ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto";
+    ov.innerHTML='<div style="background:var(--card,#fff);color:var(--ink,#111);border-radius:12px;max-width:620px;width:100%;max-height:90vh;overflow:auto;padding:14px">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b>🔗 Form links — '+esc(r.title||(r._tname+" "+r.erp_no))+'</b><button class="btn ghost" id="alv-x">✕</button></div>'+
+      (rows||'<p class="muted">No ERP production looms for this day.</p>')+'</div>';
+    ov.onclick=function(e){ if(e.target===ov||e.target.id==="alv-x") document.body.removeChild(ov); };
+    ov.querySelectorAll("img").forEach(function(im){ im.onclick=function(){ fedZoom(this.src); }; });
+    document.body.appendChild(ov);
+  }).catch(function(){ alert("Could not load the form links."); });
+}
 function apprLazyPages(root){
   var imgs = [].slice.call(root.querySelectorAll("img.pv-pg[data-src]"));
   if(!imgs.length) return;
@@ -5907,6 +5946,7 @@ function wireApprCard(r){
   var act = card.querySelector(".appr-actions"), owner = (APPR.role==="full"||APPR.role==="owner");
   var html = apprBtn("Preview");
   if(r.state==="approved" || r.state==="withdrawn") html += apprBtn("View signed");
+  if(APPR.link_doctype && r._type===APPR.link_doctype) html += apprBtn("🔗 Forms");   // 0.25.16: the per-loom link evidence
   html += apprBtn((r.comments && r.comments.count) ? ("Comments ("+r.comments.count+")") : "Comment");
   if(owner){
     // Only a doc still waiting for the owner can be approved or sent back. A returned (sent_back) doc is the sender's
@@ -5924,6 +5964,7 @@ function wireApprCard(r){
     b.onclick = function(){
       if(t==="Preview") apprOpenPreview(r, false);
       else if(t==="View signed") apprOpenPreview(r, true);
+      else if(t==="🔗 Forms") apprLinkViewer(r);
       else if(t.indexOf("Comment")===0) apprToggleThread(r, card);
       else if(t==="Approve") apprApprove(r, card);
       else if(t==="Send back") apprSendBack(r);
@@ -6056,22 +6097,49 @@ function apprSendBack(r){
 }
 
 function apprSendForApproval(r){
-  // the sender marks a doc Final; the owner chose "urgent + sender-marked", so offer an Urgent tick here. A doc that
-  // is INHERENTLY urgent (by its list-row rule or type) shows the box ticked and disabled — sending can never clear
-  // it. A doc merely sender-marked urgent on a previous send stays untickable-clearable (uses type_urgent, not urgent).
+  // 0.25.16: the daily production doc is sent WITH its form-link status. Every loom shows ✓/❌; a ❌ loom (unlinked or
+  // the forms don't match the ERP) can still be sent, but a reason is required and goes on the owner's card in red.
+  if(APPR.link_doctype && r._type===APPR.link_doctype){
+    fetch("api/approvals/link-status?no="+encodeURIComponent(r.erp_no)).then(function(x){return x.ok?x.json():null;})
+      .then(function(ds){ apprSendModal(r, ds||{looms:[]}); }).catch(function(){ apprSendModal(r, {looms:[]}); });
+    return;
+  }
+  apprSendModal(r, null);
+}
+function apprSendModal(r, ds){
   var typeUrgent = !!r.type_urgent;
+  var linkHtml = "";
+  if(ds){
+    var rows=(ds.looms||[]).map(function(l){
+      var ok=l.status&&l.status.ok;
+      return '<div style="display:flex;gap:8px;align-items:flex-start;margin:4px 0;font-size:13px">'+
+        (ok?'<span class="tag ok">✓</span>':'<span class="tag low">✗</span>')+
+        '<div style="flex:1"><b>Loom '+esc(String(l.loom))+'</b> <span class="muted">'+(ok?"":esc((l.status&&l.status.reason)||""))+'</span>'+
+        (ok?"":'<input class="m-rsn" data-loom="'+esc(String(l.loom))+'" placeholder="Reason (required)" style="width:100%;box-sizing:border-box;padding:6px;margin-top:3px;border-radius:7px;border:1px solid var(--line,#cdd3da);background:var(--field,#fff);color:inherit">')+
+        '</div></div>';
+    }).join("");
+    var nprob=(ds.problem_looms||[]).length;
+    linkHtml='<div style="border:1px solid var(--line,#e3e6ea);border-radius:8px;padding:8px;margin:8px 0;max-height:40vh;overflow:auto">'+
+      '<b style="font-size:13px">🔗 Form links'+(nprob?(' — '+nprob+' loom(s) need a reason'):' — all looms ✓')+'</b>'+
+      (rows||'<p class="muted" style="font-size:12px;margin:4px 0">No ERP production looms for this day.</p>')+'</div>';
+  }
   apprModal("Send for approval — " + (r.title||r.erp_no),
     '<p style="margin:0 0 10px;font-size:13px;color:#667">Send this document to the owner for signing.</p>'
+    + linkHtml
     + '<label style="display:flex;gap:8px;align-items:center;font-size:14px">'
     + '<input type="checkbox" class="m-urg"' + (typeUrgent?" checked disabled":"") + '> Mark as urgent'
     + (typeUrgent?' <span class="muted" style="font-size:12px">(this type is always urgent)</span>':'') + '</label>'
-    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button class="btn ghost m-cancel">Cancel</button><button class="btn primary m-ok">Send for approval</button></div>',
+    + '<div class="m-msg" style="font-size:12px;color:var(--red,#c0392b);min-height:16px;margin-top:6px"></div>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px"><button class="btn ghost m-cancel">Cancel</button><button class="btn primary m-ok">Send for approval</button></div>',
     function(body, close){
       body.querySelector(".m-cancel").onclick = close;
       body.querySelector(".m-ok").onclick = function(){
         var urg = typeUrgent || body.querySelector(".m-urg").checked;
+        var reasons = {}, missing = false;
+        body.querySelectorAll(".m-rsn").forEach(function(i){ var v=i.value.trim(); if(v) reasons[i.dataset.loom]=v; else missing=true; });
+        if(missing){ body.querySelector(".m-msg").textContent = "Please give a reason for every loom marked ✗."; return; }
         this.disabled = true; this.textContent = "Sending…";
-        close(); apprAction("api/approvals/send", r, {final:true, urgent:urg});
+        close(); apprAction("api/approvals/send", r, {final:true, urgent:urg, link_reasons:reasons});
       };
     });
 }
