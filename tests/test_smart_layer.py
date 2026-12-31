@@ -7488,6 +7488,35 @@ def test_v0241_production_verify_per_roll_table_and_range():
     assert len(rep.columns) == 10 and rep.columns[3] == "Scoreboard m" and rep.columns[7] == "Run diff m" and len(rep.rows) == 3
 
 
+def test_v02514_prodverify_range_guard(env):
+    # 0.25.14: the Roll-check endpoint rejects a bad / huge date range up front, with a clear message the dashboard
+    # shows — so a half-typed year (0202 → all history) or from > to can no longer pull thousands of rows and stick.
+    import json as _json
+    cfg, con = env
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_server.handler(web_server.App(cfg)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def get(path):
+        try:
+            r = urllib.request.urlopen(base + path); return r.getcode(), _json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, _json.loads(e.read() or b"{}")
+    try:
+        c, b = get("/api/looms/prodverify?from=2026-12-10&to=2026-12-01")      # from after to
+        assert c == 400 and "after the To" in b["error"]
+        c, b = get("/api/looms/prodverify?from=2026-01-01&to=2026-12-31")      # 365-day span > 62 cap
+        assert c == 400 and "62 days or less" in b["error"] and "365 days" in b["error"]
+        c, b = get("/api/looms/prodverify?from=0202-01-01&to=2026-12-31")      # the pathological half-typed year
+        assert c == 400 and "days or less" in b["error"]                       # caught by the cap, not run as all-history
+        c, b = get("/api/looms/prodverify?from=notadate&to=2026-12-01")        # bad date string
+        assert c == 400 and "YYYY-MM-DD" in b["error"]
+        c, b = get("/api/looms/prodverify?from=2026-12-01&to=2026-12-09")      # a valid small range -> ok
+        assert c == 200 and "rows" in b and b.get("range") is True
+    finally:
+        httpd.shutdown()
+
+
 def test_v0242_prodverify_scoreboard_path_when_folding_off():
     # 0.24.2: with folding OFF the status comes from ERP vs the SCOREBOARD only (no "missing"). Two entries on one
     # loom-date merge into ONE roll; the first roll (no previous cut) has no scoreboard window (–).

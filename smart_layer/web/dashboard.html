@@ -3508,17 +3508,42 @@ async function loadMonthCheck(){
 function openLedgerFor(code,from,to){ pendingLedger={code:code,from:from,to:to}; wvSetView("ledger"); }
 
 // 0.24.2: ERP production check — a per-roll table (Weaving → ✅ Roll check), with a linking banner on the Folding view.
-var pvState={date:"",from:"",to:"",range:false,sort:"loom_no",dir:1,filter:"all",data:null};
+var pvState={date:"",from:"",to:"",range:false,sort:"loom_no",dir:1,filter:"all",data:null,seq:0,loading:false,error:"",note:""};
+var PV_MAX_DAYS=62, PV_ROW_CAP=500;
 var PV_ICON={verified:"✓",ok:"✓",estimate:"◐",wait:"◐",missing:"⚠",off:"❌",above:"ℹ",nodata:"–"};
 var PV_ORDER=["off","wait","missing","above","nodata","estimate","ok","verified"];
 function pvQuery(){ return pvState.range ? ("from="+encodeURIComponent(pvState.from)+"&to="+encodeURIComponent(pvState.to)) : (pvState.date?("date="+encodeURIComponent(pvState.date)):""); }
-async function loadProdVerify(){ await pvFetch(); }
+async function loadProdVerify(){ pvEnsureShell(); await pvFetch(); }
+// 0.25.14: parse "YYYY-MM-DD" -> year, and validate a range BEFORE fetching. A half-typed year (0002 → 0202 → 2026),
+// from > to, or a huge span used to fire several slow overlapping requests and pull 5,000+ rows; now the fetch only
+// runs on an explicit "Show" with a valid, capped window.
+function pvYear(s){ var m=/^(\d{4})-/.exec(String(s||"")); return m?+m[1]:0; }
+function pvValidateRange(f,t){
+  if(!f||!t) return "Pick both a From and a To date.";
+  if(pvYear(f)<2020||pvYear(t)<2020) return "Choose a year from 2020 onward.";
+  if(f>t) return "The From date is after the To date.";
+  var days=Math.round((Date.parse(t)-Date.parse(f))/86400000)+1;
+  if(days>PV_MAX_DAYS) return "Please choose "+PV_MAX_DAYS+" days or less (this range is "+days+" days).";
+  return "";
+}
 async function pvFetch(){
   if(!$("#pv-wrap") && !$("#fold-verify")) return;
-  try{ var q=pvQuery(); pvState.data=await (await fetch("api/looms/prodverify"+(q?("?"+q):""))).json(); }
-  catch(e){ return; }
-  if(!pvState.range && !pvState.date){ pvState.date=(pvState.data&&pvState.data.date)||""; }  // adopt the latest date the API picked
-  pvBanner(); pvRender();
+  var q=pvQuery();
+  pvState.error=""; pvState.loading=true; pvRenderResult();          // show "Loading…" at once; keep the controls
+  var my=++pvState.seq;                                              // only the LATEST request may render its result
+  try{
+    var resp=await fetch("api/looms/prodverify"+(q?("?"+q):""));
+    var j=await resp.json().catch(function(){ return {}; });
+    if(my!==pvState.seq) return;                                     // a newer request started -> drop this stale one
+    pvState.loading=false;
+    if(!resp.ok){ pvState.error=(j&&j.error)||("Could not load (error "+resp.status+")."); pvState.data=null; }
+    else{ pvState.error=""; pvState.data=j;
+      if(!pvState.range && !pvState.date){ pvState.date=j.date||""; var di=$("#pv-date"); if(di&&!di.value) di.value=pvState.date; } }
+  }catch(e){
+    if(my!==pvState.seq) return;
+    pvState.loading=false; pvState.error="Could not reach the server. Check the connection and try again."; pvState.data=null;
+  }
+  pvBanner(); pvRenderResult();
 }
 function pvChips(c){ c=c||{};                 // group the raw per-status counts: ✓ = verified+ok, ◐ = estimate+wait
   var ok=(c.verified||0)+(c.ok||0), soft=(c.estimate||0)+(c.wait||0);
@@ -3547,30 +3572,66 @@ function pvRows(){
   rows.sort(cmp);
   return rows;
 }
-function pvRender(){
-  var el=$("#pv-wrap"); if(!el) return; var j=pvState.data||{}; var c=j.counts||{};
-  if(!(j.rows&&j.rows.length) && !j.total){ el.innerHTML='<p class="muted">No ERP production rolls yet.</p>'; return; }
-  var span=j.range?`${esc(dshort(j.from))} → ${esc(dshort(j.to))}`:esc(dshort(j.date));
-  var note=j.folding_on?"checked vs forms + scoreboard":"checked vs the scoreboard (folding off)";
-  var carry=(j.carried_in_m!=null&&j.carried_in_m!==0)?` · carried in ${(j.carried_in_m>0?"+":"")}${num(j.carried_in_m)} m`:"";
-  var banner=`<div class="pad" style="padding:10px 14px"><b>ERP production ${span}</b> — ${j.total||0} roll(s) ${note}: ${pvChips(c)}${carry}</div>`;
-  var today=(j.date||"");
+// The controls are rendered ONCE and never rebuilt by a fetch, so the date pickers never disappear (the old empty
+// branch wiped them and trapped the user) and typing a date never loses focus. Only #pv-result is redrawn.
+function pvEnsureShell(){
+  var el=$("#pv-wrap"); if(!el) return;
+  if(el.querySelector("#pv-result")) return;                        // already built
   var ctrls=`<div class="tools" style="margin:0;padding:0 14px 8px;gap:10px;flex-wrap:wrap">`+
-    `<label class="fld">Date <input type="date" id="pv-date" value="${esc(pvState.range?'':(pvState.date||today))}"></label>`+
+    `<label class="fld">Date <input type="date" id="pv-date" value="${esc(pvState.range?'':(pvState.date||''))}"></label>`+
     `<span class="muted" style="font-size:12px">or range</span>`+
     `<label class="fld">From <input type="date" id="pv-from" value="${esc(pvState.from)}"></label>`+
     `<label class="fld">To <input type="date" id="pv-to" value="${esc(pvState.to)}"></label>`+
+    `<button class="btn primary" id="pv-show">Show</button>`+
     `<span class="spacer" style="flex:1"></span>`+
     ["all","off","wait","missing","above"].map(function(f){ var lbl={all:"All",off:"❌ off",wait:"◐ wait",missing:"⚠ missing",above:"ℹ above"}[f];
       return `<button class="btn ghost pv-filt" data-f="${f}" aria-selected="${pvState.filter===f}">${lbl}</button>`; }).join("")+
     `<a class="btn ghost" id="pv-pdf">⤓ PDF</a><a class="btn ghost" id="pv-xlsx">⤓ Excel</a></div>`;
+  el.innerHTML=`<div class="card" style="margin:0 0 12px"><div class="hd"><h3>ERP production check · per roll</h3><span class="count" id="pv-count"></span></div>`+
+    ctrls+`<div id="pv-result"></div>`+
+    `<p class="muted" style="font-size:11px;margin:4px 14px 10px">Scoreboard m = the loom's monitor metres from the previous cut to this cut (ERP entries of one day are merged into one roll). Folding m = the paired forms (– when none / folding off). Diff = ERP − folding, else − scoreboard; − = ERP below the real count. Run diff = cumulative ERP − scoreboard per loom. One date, or a range up to ${PV_MAX_DAYS} days — tap Show. Tap a row for that loom's ledger over the roll's window.</p></div>`;
+  // a single date fetches at once (cheap); a RANGE waits for "Show" so a half-typed year never fires a huge query
+  $("#pv-date").onchange=function(){ pvState.range=false; pvState.from=""; pvState.to=""; pvState.date=this.value; $("#pv-from").value=""; $("#pv-to").value=""; if(this.value) pvFetch(); };
+  $("#pv-from").onchange=function(){ pvState.from=this.value; };
+  $("#pv-to").onchange=function(){ pvState.to=this.value; };
+  var show=function(){
+    var f=$("#pv-from").value, t=$("#pv-to").value;
+    if(f||t){ var err=pvValidateRange(f,t); if(err){ pvState.error=err; pvState.data=null; pvState.loading=false; pvRenderResult(); return; }
+      pvState.range=true; pvState.from=f; pvState.to=t; pvState.date=""; $("#pv-date").value=""; pvFetch(); }
+    else if($("#pv-date").value){ pvState.range=false; pvState.date=$("#pv-date").value; pvFetch(); }
+    else { pvState.error="Pick a date, or a From and To range, then tap Show."; pvRenderResult(); }
+  };
+  $("#pv-show").onclick=show;
+  el.querySelectorAll(".pv-filt").forEach(function(b){ b.onclick=function(){
+    pvState.filter=b.dataset.f;
+    el.querySelectorAll(".pv-filt").forEach(function(x){ x.setAttribute("aria-selected", x.dataset.f===pvState.filter); });
+    pvRenderResult(); }; });
+  $("#pv-pdf").onclick=function(){ location.href="api/report?name=prodverify&fmt=pdf&"+pvWin(); };
+  $("#pv-xlsx").onclick=function(){ location.href="api/report?name=prodverify&fmt=xlsx&"+pvWin(); };
+}
+function pvWin(){ var d=pvState.date||(pvState.data&&pvState.data.date)||"";
+  return pvState.range?("from="+encodeURIComponent(pvState.from)+"&to="+encodeURIComponent(pvState.to))
+                      :("from="+encodeURIComponent(d)+"&to="+encodeURIComponent(d)); }
+function pvRenderResult(){
+  var host=$("#pv-wrap"); if(!host) return;
+  pvEnsureShell(); var el=$("#pv-result"); if(!el) return;
+  var cnt=$("#pv-count");
+  if(pvState.loading){ el.innerHTML='<p class="muted" style="padding:0 14px 12px">Loading…</p>'; if(cnt) cnt.textContent=""; return; }
+  if(pvState.error){ el.innerHTML='<p style="padding:0 14px 12px;color:#b42318">⚠ '+esc(pvState.error)+'</p>'; if(cnt) cnt.textContent=""; return; }
+  var j=pvState.data||{}; var c=j.counts||{};
+  if(!(j.rows&&j.rows.length) && !j.total){ el.innerHTML='<p class="muted" style="padding:0 14px 12px">No ERP production rolls for this window.</p>'; if(cnt) cnt.textContent=""; return; }
+  var span=j.range?`${esc(dshort(j.from))} → ${esc(dshort(j.to))}`:esc(dshort(j.date));
+  var note=j.folding_on?"checked vs forms + scoreboard":"checked vs the scoreboard (folding off)";
+  var carry=(j.carried_in_m!=null&&j.carried_in_m!==0)?` · carried in ${(j.carried_in_m>0?"+":"")}${num(j.carried_in_m)} m`:"";
+  var banner=`<div class="pad" style="padding:10px 14px"><b>ERP production ${span}</b> — ${j.total||0} roll(s) ${note}: ${pvChips(c)}${carry}</div>`;
   var cols=[["loom_no","Loom"],["erp_date","ERP date"],["erp_m","ERP m"],["scoreboard_m","Scoreboard m"],["folding_m","Folding m"],["diff_m","Diff m"],["diff_pct","Diff %"],["running_diff_m","Run diff m"],["status","Status"]];
   var nums={erp_m:1,scoreboard_m:1,folding_m:1,diff_m:1,diff_pct:1,running_diff_m:1};
   var head=cols.map(function(cd){ var ar=pvState.sort===cd[0]?(pvState.dir>0?" ▲":" ▼"):""; return `<th class="pv-h ${nums[cd[0]]?'num':''}" data-k="${cd[0]}" style="cursor:pointer">${esc(cd[1])}${ar}</th>`; }).join("")+`<th>Reason</th>`;
   var rows=pvRows();
   var g=v=>v==null?'<span class="muted">–</span>':num(v);
   var sign=v=>v==null?'<span class="muted">–</span>':((v>0?"+":"")+num(v));
-  var body=rows.map(function(r){
+  var shown=rows.slice(0, PV_ROW_CAP);                              // cap the DOM so a long range never chokes the phone
+  var body=shown.map(function(r){
     var cls=r.status==="off"?"ed-del":"";
     return `<tr class="pv-r ${cls}" data-loom="${esc(String(r.loom_no))}" data-from="${esc(r.win_from||r.prev_cut_date||r.erp_date)}" data-to="${esc(r.win_to||r.erp_date)}" style="cursor:pointer">`+
       `<td>${esc(r.loom)}</td><td class="muted">${esc(dshort(r.erp_date))}</td>`+
@@ -3582,18 +3643,12 @@ function pvRender(){
   }).join("");
   var tot=rows.reduce(function(a,r){ a.e+=r.erp_m||0; a.s+=(r.scoreboard_m||0); a.f+=(r.folding_m||0); return a; },{e:0,s:0,f:0});
   var totrow=rows.length?`<tr><td><b>TOTAL</b></td><td></td><td class="num"><b>${num(Math.round(tot.e))}</b></td><td class="num"><b>${num(Math.round(tot.s))}</b></td><td class="num"><b>${num(Math.round(tot.f))}</b></td><td></td><td></td><td></td><td></td><td></td></tr>`:"";
-  var table=rows.length?`<div class="tscroll"><table class="edtbl"><thead><tr>${head}</tr></thead><tbody>${body}${totrow}</tbody></table></div>`
+  var more=rows.length>shown.length?`<p class="cnote" style="padding:6px 14px 2px">Showing the first ${shown.length} of ${rows.length} rolls — narrow the date range or a filter to see the rest. The TOTAL and ⤓ Excel cover all ${rows.length}.</p>`:"";
+  var table=rows.length?`${more}<div class="tscroll"><table class="edtbl"><thead><tr>${head}</tr></thead><tbody>${body}${totrow}</tbody></table></div>`
     :'<p class="cnote" style="padding:0 14px 10px">No rolls for this filter / window.</p>';
-  el.innerHTML=`<div class="card" style="margin:0 0 12px"><div class="hd"><h3>ERP production check · per roll</h3><span class="count">${rows.length} shown</span></div>`+
-    banner+ctrls+table+`<p class="muted" style="font-size:11px;margin:4px 14px 10px">Scoreboard m = the loom's monitor metres from the previous cut to this cut (ERP entries of one day are merged into one roll). Folding m = the paired forms (– when none / folding off). Diff = ERP − folding, else − scoreboard; − = ERP below the real count. Run diff = cumulative ERP − scoreboard per loom. Tap a row for that loom's ledger over the roll's window.</p></div>`;
-  $("#pv-date").onchange=function(){ pvState.range=false; pvState.from=""; pvState.to=""; pvState.date=this.value; pvFetch(); };
-  var applyRange=function(){ var f=$("#pv-from").value, t=$("#pv-to").value; if(f&&t){ pvState.range=true; pvState.from=f; pvState.to=t; pvFetch(); } };
-  $("#pv-from").onchange=applyRange; $("#pv-to").onchange=applyRange;
-  el.querySelectorAll(".pv-filt").forEach(function(b){ b.onclick=function(){ pvState.filter=b.dataset.f; pvRender(); }; });
-  el.querySelectorAll(".pv-h").forEach(function(h){ h.onclick=function(){ var k=h.dataset.k; if(pvState.sort===k) pvState.dir=-pvState.dir; else{ pvState.sort=k; pvState.dir=1; } pvRender(); }; });
-  var win=pvState.range?("from="+encodeURIComponent(pvState.from)+"&to="+encodeURIComponent(pvState.to)):("from="+encodeURIComponent(pvState.date||today)+"&to="+encodeURIComponent(pvState.date||today));
-  $("#pv-pdf").onclick=function(){ location.href="api/report?name=prodverify&fmt=pdf&"+win; };
-  $("#pv-xlsx").onclick=function(){ location.href="api/report?name=prodverify&fmt=xlsx&"+win; };
+  el.innerHTML=banner+table;
+  if(cnt) cnt.textContent=rows.length+" shown";
+  el.querySelectorAll(".pv-h").forEach(function(h){ h.onclick=function(){ var k=h.dataset.k; if(pvState.sort===k) pvState.dir=-pvState.dir; else{ pvState.sort=k; pvState.dir=1; } pvRenderResult(); }; });
   el.querySelectorAll(".pv-r").forEach(function(tr){ tr.onclick=function(){ openLedgerFor(tr.dataset.loom, tr.dataset.from, tr.dataset.to); }; });
 }
 

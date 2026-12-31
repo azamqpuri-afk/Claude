@@ -30,6 +30,7 @@ FLOOR_PAGE = Path(__file__).with_name("floor.html")      # item AU: the always-o
 FOLDING_PAGE = Path(__file__).with_name("folding.html")  # 0.24: the production "Roll differences" screen
 APPROVALS_PAGE = Path(__file__).with_name("approvals.html")  # 0.25: sender + owner approval screens (mobile)
 MAX_SESSIONS = 50
+PRODVERIFY_MAX_DAYS = 62      # 0.25.14: the Roll-check date range cap (matches the dashboard's PV_MAX_DAYS)
 
 
 def _render_thumb(pdf_bytes, max_w=240):
@@ -2534,6 +2535,13 @@ def get_response(app, path, query, check_licence=True):
                 pto = date.fromisoformat(params["to"]) if params.get("to") else None
             except ValueError:
                 return 400, {"error": "date / from / to must be YYYY-MM-DD"}, "application/json", {}
+            if pfrom and pto:                             # 0.25.14: guard a bad / huge range (a half-typed year used
+                if pfrom > pto:                           # to pull all history and get stuck) - the UI shows this text
+                    return 400, {"error": "The From date is after the To date."}, "application/json", {}
+                span = (pto - pfrom).days + 1
+                if span > PRODVERIFY_MAX_DAYS:
+                    return 400, {"error": f"Please choose a range of {PRODVERIFY_MAX_DAYS} days or less "
+                                          f"(this range is {span} days)."}, "application/json", {}
             return 200, app.production_verify(pday, pfrom, pto), "application/json", {}
         if path == "/api/looms/monthcheck":              # 0.24: month-end closing check per loom, ERP vs scoreboard
             month = params.get("month") or None
