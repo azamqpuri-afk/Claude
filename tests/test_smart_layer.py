@@ -2148,6 +2148,17 @@ def test_v02516_link_two_rolls_start_date_and_nearest(env):
     jr = linking.entry_links(con, cfg, "91")["looms"][0]
     assert jr["selected"] and jr["selected"][0]["cut_date"] == "2026-12-30"   # the nearest cut, not the old equal-sum form
 
+    # (d) an entry dated ON start_date still pre-selects: its form is cut the day BEFORE (cut_offset_days), so the
+    # start_date filter must NOT starve candidates() — start applies only to the gap lists.
+    cfg.data["folding_link"]["start_date"] = "2026-12-31"      # linking goes live today
+    con.execute("INSERT INTO fold_production (trans_no, prod_date, loom_code, shift, total_mtr, bwidth, sr_no) "
+                "VALUES ('92','2026-12-31','8','A',180,1,9)")
+    con.execute("INSERT INTO folding_readings (loom, cut_date, forms_total_m, pieces_json, source) "
+                "VALUES (8,'2026-12-30',180.0,'[]','ocr')")   # cut on start−1
+    con.commit()
+    j92 = linking.entry_links(con, cfg, "92")["looms"][0]
+    assert j92["selected"] and j92["selected"][0]["metres"] == 180.0 and j92["status"]["ok"]   # first-day entry still links
+
 
 def test_v0256_gate_app_entries():
     # 0.25.6 item 20 (stage 1): the inward/outward gate entry — upload-first draft → submit, photo roles with the slip

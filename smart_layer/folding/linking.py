@@ -232,10 +232,12 @@ def _expected_cut(cfg, prod_date):
         return str(prod_date)[:10] if prod_date else None
 
 
-def candidates(con, cfg, loom, prod_date=None, erp_total=None, exclude_ids=None, start=None):
+def candidates(con, cfg, loom, prod_date=None, erp_total=None, exclude_ids=None):
     """The loom's UNLINKED forms in the cut window — the pool to pick from. Ordered by nearness to the expected cut
     date (prod_date − cut_offset_days), then by closeness to the ERP total, so an older roll's forms don't win just
-    because their sum matches. Forms in `exclude_ids` (linked to another roll) and before `start` are dropped."""
+    because their sum matches. Forms in `exclude_ids` (linked to another roll) are dropped. NOTE: no start_date filter
+    here — a roll dated on start_date has its forms cut the day before (cut_offset_days), so start would starve the
+    first entry; the ±window already bounds the pool. start_date applies only to the gap lists."""
     exclude_ids = exclude_ids or set()
     lo = hi = None
     if prod_date:
@@ -258,8 +260,6 @@ def candidates(con, cfg, loom, prod_date=None, erp_total=None, exclude_ids=None,
                 continue
             cds = str(cd)[:10] if cd else None
             if lo and cds and not (lo <= cds <= hi):
-                continue
-            if start and cds and cds < start:
                 continue
             m = ft
             if m is None:
@@ -347,7 +347,6 @@ def entry_links(con, cfg, trans_no):
     when none yet), the candidate pool, and the ✓/❌ status."""
     fl = _flcfg(cfg)
     tol = fl["tolerance_m"]
-    start = start_date(con, cfg)
     erp = _entry_rolls(con, trans_no)
     stored = _links_by_key(con, trans_no)
     lmap = _linked_map(con)
@@ -366,7 +365,7 @@ def entry_links(con, cfg, trans_no):
         this_key = (str(trans_no), e["loom"], e["sr_a"])
         exclude = {rid for rid, k in lmap.items() if k != this_key} - set(sel_ids)
         cands = candidates(con, cfg, e["loom"], prod_date=e["prod_date"], erp_total=e["erp_total"],
-                           exclude_ids=exclude, start=start)
+                           exclude_ids=exclude)
         if not link:
             sel_ids = _preselect(cands, e["bwidth"], e["erp_total"], tol)
         selected = [b for b in (_form_brief(con, cfg, i) for i in sel_ids) if b]
