@@ -1671,6 +1671,26 @@ class App:
         finally:
             con.close()
 
+    def gate_slip_cards(self, entry_id="", gatepass_id="", no="", direc=""):
+        """The GRN card(s) behind a gate entry's 'linked to ERP' chip (or one ERP slip, from the Gate tab / search):
+        each matched gate pass's header + item lines + gate photos. By entry_id -> all its linked slips; by
+        gatepass_id -> just that slip; by printed no (+ direction) -> every slip with that number. Gate photos are
+        private, so this route is gated like /api/gate-app/photos."""
+        from .. import gate_match
+        con = self._loading_con()
+        try:
+            if str(entry_id or "").strip():
+                ids = [l["gatepass_id"] for l in gate_match.links_for_entry(con, int(entry_id))]
+            elif str(gatepass_id or "").strip():
+                ids = [gatepass_id]
+            elif str(no or "").strip():
+                ids = gate_match.gatepass_ids_by_number(con, no, direc)
+            else:
+                ids = []
+            return {"slips": gate_match.slip_cards(con, ids)}
+        finally:
+            con.close()
+
     def gate_app_att_list(self, day=None, start=None, end=None):
         from .. import gate_records
         con = self._loading_con()
@@ -2843,7 +2863,7 @@ def handler(app):
             if path.startswith("/api/gate-app"):                         # 0.25.6 item 20: the gate screens ('reports' + owner)
                 # the photos lookup is read-only and feeds the Gate tab / approval cards / search, so any document-
                 # viewing role may call it; the rest of the gate screens stay for the gate login and the owner.
-                if role not in ("reports", "full") and not (path == "/api/gate-app/photos" and role in ("accountant", "production", "loading")):
+                if role not in ("reports", "full") and not (path in ("/api/gate-app/photos", "/api/gate-app/slip-card") and role in ("accountant", "production", "loading")):
                     return self._emit(403, {"error": "gate screens only for the gate login"}, "application/json; charset=utf-8", {})
                 prm = {k: _unquote(v) for seg in query.split("&") if "=" in seg for k, v in [seg.split("=", 1)]}
                 who = self._current_user() if app.logins else ""
@@ -2859,6 +2879,8 @@ def handler(app):
                     return self._emit(200, app.gate_app_gaps(), "application/json; charset=utf-8", {})
                 if path == "/api/gate-app/photos":                        # photos matched to an ERP gate pass
                     return self._emit(200, app.gate_app_photos(prm.get("no", ""), prm.get("dir", ""), prm.get("id", ""), bool(prm.get("all"))), "application/json; charset=utf-8", {})
+                if path == "/api/gate-app/slip-card":                     # 0.25.13: the GRN card(s) + gate photos behind a link
+                    return self._emit(200, app.gate_slip_cards(prm.get("entry", ""), prm.get("gatepass", ""), prm.get("no", ""), prm.get("dir", "")), "application/json; charset=utf-8", {})
                 if path == "/api/gate-app/attendance":                    # Stage B: attendance register-page photos
                     return self._emit(200, app.gate_app_att_list(prm.get("day"), prm.get("start"), prm.get("end")), "application/json; charset=utf-8", {})
                 if path == "/api/gate-app/typed":                         # Stage C: yarn_stock / meter_solar / guest

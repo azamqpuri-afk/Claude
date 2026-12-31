@@ -141,6 +141,59 @@ def entry_status(links):
     return {"state": "linked", "text": "✓ linked to ERP " + "; ".join(bits) + more, "links": links}
 
 
+def gatepass_header(con, gatepass_id):
+    """The slip header for one ERP gate pass (type / number / date / party / vehicle / driver), or None."""
+    row = con.execute(
+        "SELECT gatepass_id, gp_no, ge_no, gp_date, direction, type, "
+        "COALESCE(party_name,''), COALESCE(vehicle,''), COALESCE(driver,'') "
+        "FROM gate_passes WHERE gatepass_id=? LIMIT 1", (gatepass_id,)).fetchone()
+    if not row:
+        return None
+    keys = ("gatepass_id", "gp_no", "ge_no", "gp_date", "direction", "type", "party", "vehicle", "driver")
+    return dict(zip(keys, row))
+
+
+def lines_for_gatepass(con, gatepass_id):
+    """The item/qty lines of one ERP gate pass (one row per line), in item order."""
+    keys = ("item_code", "item", "qty", "uom", "bags", "cones", "thaan", "contract_no", "beam_no")
+    return [dict(zip(keys, r)) for r in con.execute(
+        "SELECT item_code, item, qty, uom, bags, cones, thaan, contract_no, beam_no "
+        "FROM gate_passes WHERE gatepass_id=? ORDER BY item_code", (gatepass_id,))]
+
+
+def gatepass_ids_by_number(con, no, direc=""):
+    """Gate-pass ids whose printed gp_no or ge_no matches `no` (optionally narrowed to a direction). A printed number
+    can repeat across types/dates, so this may return several — the slip card then shows each. Lets the Gate tab and
+    search rows (which carry a printed number, not the id) open the same GRN-with-photos card as the entries list."""
+    no = str(no or "").strip()
+    if not no:
+        return []
+    dirn = "in" if "in" in str(direc or "").lower() else ("out" if "out" in str(direc or "").lower() else "")
+    sql = "SELECT DISTINCT gatepass_id FROM gate_passes WHERE (gp_no=? OR ge_no=?)"
+    args = [no, no]
+    if dirn:
+        sql += " AND direction=?"
+        args.append(dirn)
+    return [r[0] for r in con.execute(sql + " ORDER BY gatepass_id", args)]
+
+
+def slip_cards(con, gatepass_ids):
+    """For each ERP gate pass id, its header + item lines + the gate photos linked to it (one card per slip). Skips an
+    id with no gate_passes row. Used by the 'linked to ERP' chip and the Gate/search rows to open the GRN with photos."""
+    seen, out = set(), []
+    for gid in gatepass_ids:
+        if not gid or gid in seen:
+            continue
+        seen.add(gid)
+        h = gatepass_header(con, gid)
+        if not h:
+            continue
+        h["lines"] = lines_for_gatepass(con, gid)
+        h["photos"] = photos_for_gatepass(con, gid)
+        out.append(h)
+    return out
+
+
 def photos_for_gatepass(con, gatepass_id):
     """Every gate photo linked to an ERP gate pass (via the entry that matched it) - for the Gate tab, approval cards
     and search. Returns [{role, drive_link, filename, entry_id, e_date}]."""

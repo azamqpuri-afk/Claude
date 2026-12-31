@@ -2073,6 +2073,20 @@ def test_v0256_gate_app_erp_match():
     assert len(ph) == 1 and ph[0]["role"] == "vehicle"
     bynum = gate_match.photos_by_number(con)                              # keyed by printed no + direction
     assert bynum.get("in|5288") and bynum["in|5288"][0]["role"] == "vehicle"
+
+    # 0.25.13: the "linked to ERP" chip opens a GRN card per matched slip — header + item lines + the gate photos
+    cards = gate_match.slip_cards(con, [l["gatepass_id"] for l in links])  # entry r -> both IN slips
+    assert [c["gatepass_id"] for c in cards] == ["IGP-5288", "IGP-5289"]
+    c0 = cards[0]
+    assert c0["type"] == "IGP yarn" and c0["party"] == "ABC YARN" and c0["vehicle"] == "LES 123"
+    assert {l["item"] for l in c0["lines"]} == {"item", "item2"}           # both lines of the grouped slip
+    assert len(c0["photos"]) == 1 and c0["photos"][0]["role"] == "vehicle"
+    assert len(cards[1]["photos"]) == 1                                    # entry r matched both slips, so its photo is on both
+    # resolve by printed number + direction (how the Gate tab / search rows open the same card)
+    assert gate_match.gatepass_ids_by_number(con, "5288", "in") == ["IGP-5288"]    # not the OUT slip
+    assert gate_match.gatepass_ids_by_number(con, "5288", "out") == ["OGP-5288"]
+    assert set(gate_match.gatepass_ids_by_number(con, "5288")) == {"IGP-5288", "OGP-5288"}   # no direction -> both
+    assert gate_match.slip_cards(con, ["NO-SUCH-ID"]) == []                # an unknown id is skipped, never errors
     from smart_layer.reports import gatepass as gpr                       # the Gate-tab register shows a 📷 count
     rep2 = gpr.register(con, cfg)
     assert rep2.columns[-1] == "📷" and any(row[-1] == "📷 1" for row in rep2.rows)

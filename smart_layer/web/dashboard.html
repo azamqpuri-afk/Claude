@@ -4213,6 +4213,46 @@ function gatePhotoBox(photos){                                                  
   ov.onclick=function(e){ if(e.target===ov||e.target.id==="gpb-x") document.body.removeChild(ov); };
   document.body.appendChild(ov);
 }
+function gateSlipCard(qs, fallbackPhotos){                                      // 0.25.13: the GRN card(s) + gate photos
+  // "i want to see the grn with photos of gate" — open each matched ERP gate pass (header, item/qty lines) WITH the
+  // gate photos, in one card. qs is entry=<id> (all links), gatepass=<id>, or no=<printed>&dir=<in|out>. When there is
+  // no gate_passes slip (e.g. a yarn doc), fall back to the plain photo box if the caller passed its photos.
+  fetch("api/gate-app/slip-card?"+qs).then(function(r){return r.ok?r.json():{slips:[]};}).then(function(j){
+    var slips=(j&&j.slips)||[];
+    if(!slips.length){ if(fallbackPhotos&&fallbackPhotos.length) gatePhotoBox(fallbackPhotos); else alert("No linked ERP gate pass found yet."); return; }
+    var num=function(v){ v=+v; return isFinite(v)?(Math.round(v*100)/100).toLocaleString():""; };
+    var body=slips.map(function(s){
+      var lines=(s.lines||[]).map(function(l){
+        var q=[]; if(+l.qty) q.push(num(l.qty)+(l.uom?(" "+esc(l.uom)):""));
+        if(+l.bags) q.push(num(l.bags)+" bags"); if(+l.cones) q.push(num(l.cones)+" cones");
+        if(+l.thaan) q.push(num(l.thaan)+" thaan");
+        return '<tr><td>'+esc(l.item||l.item_code||"—")+'</td><td class="num">'+q.join(" · ")+'</td>'+
+          '<td class="muted">'+esc(l.contract_no||l.beam_no||"")+'</td></tr>';
+      }).join("");
+      var ph=(s.photos||[]).map(function(p){
+        return '<a href="'+esc(p.drive_link||"#")+'" target="_blank" rel="noopener" class="tag ok" '+
+          'style="display:inline-block;padding:6px 8px;margin:2px">📷 '+esc(p.role||"photo")+'</a>';
+      }).join("");
+      var who=[s.party, s.vehicle, s.driver].filter(Boolean).map(esc).join(" · ");
+      return '<div style="border:1px solid var(--line,#e3e6ea);border-radius:10px;padding:10px;margin-bottom:10px">'+
+        '<div style="font-weight:600">'+esc(s.type||"Gate pass")+' '+esc(s.gp_no||s.ge_no||"")+
+          ' <span class="muted" style="font-weight:400">'+dshort(s.gp_date)+' · '+esc(String(s.direction||"").toUpperCase())+'</span></div>'+
+        (who?'<div class="muted" style="font-size:12px;margin:2px 0">'+who+'</div>':'')+
+        (lines?('<table class="edtbl" style="margin-top:6px"><thead><tr><th>Item</th><th>Qty</th><th>Contract/Beam</th></tr></thead><tbody>'+lines+'</tbody></table>')
+              :'<p class="muted" style="font-size:12px;margin:4px 0">No item lines on this slip.</p>')+
+        '<div style="margin-top:6px">'+(ph||'<span class="muted" style="font-size:12px">No gate photos yet.</span>')+'</div>'+
+      '</div>';
+    }).join("");
+    var ov=document.createElement("div");
+    ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto";
+    ov.innerHTML='<div style="background:var(--card,#fff);color:var(--ink,#111);border-radius:12px;max-width:620px;width:100%;max-height:90vh;overflow:auto;padding:14px">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b>🚪 Gate pass'+(slips.length>1?("es ("+slips.length+")"):"")+' with photos</b>'+
+      '<button class="btn ghost" id="gsc-x">✕</button></div>'+body+
+      '<p class="muted" style="font-size:11px">Photos open in the owner\'s Google Drive.</p></div>';
+    ov.onclick=function(e){ if(e.target===ov||e.target.id==="gsc-x") document.body.removeChild(ov); };
+    document.body.appendChild(ov);
+  }).catch(function(){ alert("Could not open the gate pass."); });
+}
 function gateOpenPhotos(no, dir, id){                                           // fetch then show (for approval cards)
   var qs=id?("id="+encodeURIComponent(id)):("no="+encodeURIComponent(no||"")+"&dir="+encodeURIComponent(dir||""));
   fetch("api/gate-app/photos?"+qs).then(function(r){return r.ok?r.json():{photos:[]};}).then(function(j){
@@ -4233,7 +4273,7 @@ function spotRun(){
       return '<div style="padding:6px 8px 2px;font-size:11px;font-weight:600;color:var(--muted,#667);text-transform:uppercase;letter-spacing:.04em">'+esc(g.label)+'</div>'+
         g.rows.map(function(r){
           var sub=[r.date?dshort(r.date):"", r.party, r.fig].filter(Boolean).map(esc).join(" · ");
-          var cam=(r.photos&&r.photos.length)?' <span class="gcam" data-i="'+gcamStash(r.photos)+'" title="gate photos" style="cursor:pointer">📷'+r.photos.length+'</span>':'';
+          var cam=(r.photos&&r.photos.length)?' <span class="gcam" data-i="'+gcamStash(r.photos)+'" data-kind="'+esc(r.kind)+'" data-no="'+esc(r.arg||"")+'" title="gate photos" style="cursor:pointer">📷'+r.photos.length+'</span>':'';
           return '<div class="spot-row" tabindex="0" style="padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;gap:8px;align-items:baseline" '+
             'data-kind="'+esc(r.kind)+'" data-gotab="'+esc(r.tab||"")+'" data-arg="'+esc(r.arg||"")+'" data-key="'+esc(r.key||"")+'">'+
             '<span>'+(SPOT_ICON[r.kind]||"•")+'</span><span style="flex:1"><b>'+esc(r.title)+'</b>'+cam+(sub?'<div class="muted" style="font-size:12px">'+sub+'</div>':'')+'</span></div>';
@@ -4241,8 +4281,12 @@ function spotRun(){
         (g.more?'<div class="muted" style="padding:2px 10px 8px;font-size:12px">+ '+g.more+' more — refine the search</div>':'');
     }).join("");
     res.style.display="";
-    res.querySelectorAll(".gcam").forEach(function(c){                   // 📷 opens the gate-photo lightbox
-      c.onclick=function(ev){ ev.stopPropagation(); gatePhotoBox(GCAM[+c.dataset.i]||[]); };
+    res.querySelectorAll(".gcam").forEach(function(c){                   // 📷 opens the GRN card (with photos); yarn docs
+      c.onclick=function(ev){ ev.stopPropagation();                      // have no gate_passes slip -> fall back to photos
+        var photos=GCAM[+c.dataset.i]||[];
+        if(c.dataset.kind==="gatepass" && c.dataset.no) gateSlipCard("no="+encodeURIComponent(c.dataset.no), photos);
+        else gatePhotoBox(photos);
+      };
     });
     res.querySelectorAll(".spot-row").forEach(function(el){
       var go=function(){ spotOpen({kind:el.dataset.kind, tab:el.dataset.gotab, arg:el.dataset.arg, key:el.dataset.key}); };
@@ -4378,8 +4422,9 @@ async function gaLoadList(){
       var st={draft:'<span class="tag mid">draft</span>',saved:'<span class="tag ok">saved</span>',locked:'<span class="tag low">locked</span>',cancelled:'<span class="tag" style="opacity:.6">cancelled</span>'}[e.state]||e.state;
       var pc=Object.keys(e.photo_counts||{}).reduce(function(a,k){return a+e.photo_counts[k];},0);
       var own=(e.made_by===GA.me)||GA.role==="full";
-      var erp=e.erp||{}; var emark=erp.state==="linked"?'<span class="tag ok" style="font-size:11px">'+esc(erp.text||"")+'</span>'
-        :'<span class="tag mid" style="font-size:11px">'+esc(gaL().st_wait)+'</span>';
+      var erp=e.erp||{}; var emark=erp.state==="linked"
+        ? '<a href="#" class="tag ok" style="font-size:11px;text-decoration:none;cursor:pointer" title="Open the GRN with gate photos" onclick="gateSlipCard(\'entry='+e.id+'\');return false">'+esc(erp.text||"")+'</a>'
+        : '<span class="tag mid" style="font-size:11px">'+esc(gaL().st_wait)+'</span>';
       return '<tr><td class="muted">'+dshort(e.e_date)+'</td><td>'+esc(e.register_no||"")+'</td><td class="num">'+(pc||"")+'</td><td>'+emark+'</td><td>'+st+'</td>'+
         '<td>'+(own&&e.state!=="cancelled"&&e.state!=="locked"?'<a href="#" onclick="gaEdit('+e.id+');return false">edit</a>':'')+
         (GA.role==="full"&&e.state!=="cancelled"?' · <a href="#" onclick="gaLock('+e.id+');return false">lock</a> · <a href="#" onclick="gaCancel('+e.id+');return false">cancel</a>':'')+'</td></tr>';
