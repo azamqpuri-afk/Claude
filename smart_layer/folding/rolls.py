@@ -668,21 +668,31 @@ def date_review(con, cfg):
     (an unreadable date is None/'')."""
     out = []
     try:
+        # Every non-voided reading the rolls EXCLUDE needs a person — the rolls require loom NOT NULL AND cut_date NOT
+        # NULL AND date_bad=0, so the complement (a bad/out-of-window date, a missing date, or an unreadable loom) must
+        # all show here, each with its reason, or it hides behind a count (0.25.15 review gap).
         cur = con.execute(
             "SELECT r.id, r.loom, r.cut_date, r.forms_total_m, r.pieces_json, r.photo_hash, r.side, "
-            "COALESCE(p.captured_at, p.fetched_at) "
+            "COALESCE(r.date_bad, 0), COALESCE(p.captured_at, p.fetched_at) "
             "FROM folding_readings r LEFT JOIN folding_photos p ON p.hash = r.photo_hash "
-            "WHERE COALESCE(r.date_bad, 0) = 1 AND COALESCE(r.voided, 0) = 0 "   # voided forms are already excluded
+            "WHERE COALESCE(r.voided, 0) = 0 "
+            "AND (COALESCE(r.date_bad, 0) = 1 OR r.cut_date IS NULL OR r.loom IS NULL) "
             "ORDER BY COALESCE(r.cut_date,''), r.loom")
-        for rid, loom, cut_date, ft, pj, ph, side, arrival in cur:
+        for rid, loom, cut_date, ft, pj, ph, side, date_bad, arrival in cur:
             metres = ft
             if metres is None:
                 try:
                     metres = parse.pieces_total(json.loads(pj or "[]"), int(cfg["folding"].get("fraction_base", 16) or 16))
                 except Exception:
                     metres = None
+            if loom is None:
+                reason = "loom unreadable"
+            elif cut_date is None:
+                reason = "date unreadable" if date_bad else "date missing"
+            else:
+                reason = "date out of window"
             out.append({"id": rid, "loom": _loom_no(loom), "cut_date": (str(cut_date)[:10] if cut_date else None),
-                        "metres": round(metres, 2) if metres is not None else None,
+                        "metres": round(metres, 2) if metres is not None else None, "reason": reason,
                         "photo_hash": ph, "side": _side(side), "arrival": (str(arrival)[:10] if arrival else None)})
     except Exception:
         pass

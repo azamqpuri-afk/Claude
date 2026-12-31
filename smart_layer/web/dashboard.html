@@ -2098,17 +2098,19 @@ async function loadFoldingNeeds(){
   var dates=j.dates||[], photos=j.photos||[];
   if(!dates.length && !photos.length){ box.innerHTML=""; return; }
   var drows=dates.map(function(d){
-    var when=d.cut_date?dshort(d.cut_date):'<span style="color:var(--amber,#b8860b)">unreadable</span>';
+    var when=d.cut_date?dshort(d.cut_date):'<span style="color:var(--amber,#b8860b)">—</span>';
+    var loomcell=d.loom==null?'<span style="color:var(--amber,#b8860b)">—</span>':esc(String(d.loom));
     return '<tr class="fn-date" data-id="'+d.id+'" style="cursor:pointer">'+
-      '<td>'+esc(String(d.loom==null?"—":d.loom))+'</td><td>'+esc(d.side||"—")+'</td>'+
-      '<td>'+when+'</td><td class="muted">'+(d.arrival?dshort(d.arrival):"—")+'</td>'+
+      '<td>'+loomcell+'</td><td>'+esc(d.side||"—")+'</td>'+
+      '<td>'+when+'</td><td class="muted" style="font-size:12px">'+esc(d.reason||"")+'</td>'+
+      '<td class="muted">'+(d.arrival?dshort(d.arrival):"—")+'</td>'+
       '<td class="num">'+(d.metres==null?'<span class="muted">—</span>':num(d.metres))+'</td>'+
       '<td><button class="btn primary fn-fix" data-id="'+d.id+'" style="padding:2px 10px;font-size:12px">Open &amp; fix</button></td></tr>';
   }).join("");
   var datesCard=dates.length?('<div class="card" style="margin-bottom:12px;border-left:3px solid var(--amber,#e0a800)">'+
     '<div class="hd"><h3>📅 Dates to check <span class="tag mid">'+dates.length+'</span></h3></div>'+
-    '<p class="muted" style="margin:2px 2px 8px">These folding forms are held OUT of the rolls because the cut date could not be read or was outside the photo\u2019s arrival window. Set the right date (ignore the year \u2014 use the photo\u2019s arrival year), fix a misread loom/side, or mark a duplicate. The roll reappears in Rolls and Roll check after you save.</p>'+
-    '<div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>Side</th><th>Date read</th><th>Photo arrived</th><th>Metres</th><th></th></tr></thead><tbody>'+drows+'</tbody></table></div></div>'):"";
+    '<p class="muted" style="margin:2px 2px 8px">These folding forms are held OUT of the rolls \u2014 the cut date is missing/unreadable or out of the photo\u2019s arrival window, or the loom could not be read (see Why). Set the right date (ignore the year \u2014 use the photo\u2019s arrival year), fix a misread loom/side, or mark a duplicate. The roll reappears in Rolls and Roll check after you save.</p>'+
+    '<div class="tscroll"><table class="edtbl"><thead><tr><th>Loom</th><th>Side</th><th>Date read</th><th>Why</th><th>Photo arrived</th><th>Metres</th><th></th></tr></thead><tbody>'+drows+'</tbody></table></div></div>'):"";
   var prows=photos.map(function(p){
     var st=p.status==="failed"?'<span class="tag low">unreadable</span>':'<span class="tag mid">waiting to retry</span>';
     return '<tr><td class="muted">'+esc(p.filename||p.photo_hash||"")+'</td><td>'+st+'</td>'+

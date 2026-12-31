@@ -1947,11 +1947,24 @@ def test_v02515_folding_needs_dates_and_photos():
     con.execute("INSERT INTO folding_photos (hash, filename, fetched_at, status, reason) VALUES ('h3','dark.jpg','2027-02-12','deferred','model timeout')")
     con.commit()
 
-    # (1) the date-review form appears, with its reading id and the photo's arrival date
+    # readings the rolls ALSO exclude but that date_bad alone would hide: a NO-LOOM reading and a NO-DATE (date_bad 0)
+    # reading. Both must surface (0.25.15 review gap), each with its reason.
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, side, forms_total_m, pieces_json, "
+                "source, date_bad, ok) VALUES (NULL,0,NULL,'2027-02-18','P.S',142.5,'[]','ocr',0,1)")      # no loom
+    con.execute("INSERT INTO folding_readings (photo_hash, form_ix, loom, cut_date, side, forms_total_m, pieces_json, "
+                "source, date_bad, ok) VALUES (NULL,0,24,NULL,'TK',176.0,'[]',NULL,0,1)")                   # no date, date_bad 0
+    con.commit()
+
+    # (1) all three held-out readings appear, each with a reason; the unreadable-date one keeps its id + arrival
     dates = rolls.date_review(con, {"folding": {"fraction_base": 16}})
-    assert len(dates) == 1 and dates[0]["loom"] == 27 and dates[0]["cut_date"] is None
-    assert dates[0]["arrival"] == "2027-02-10" and dates[0]["metres"] == 250.0
-    rid = dates[0]["id"]
+    byreason = {d["reason"] for d in dates}
+    assert byreason == {"date unreadable", "loom unreadable", "date missing"}
+    d27 = [d for d in dates if d["loom"] == 27][0]
+    assert d27["cut_date"] is None and d27["arrival"] == "2027-02-10" and d27["metres"] == 250.0
+    assert d27["reason"] == "date unreadable"
+    assert any(d["loom"] is None and d["reason"] == "loom unreadable" for d in dates)       # no-loom reading is visible
+    assert any(d["loom"] == 24 and d["cut_date"] is None and d["reason"] == "date missing" for d in dates)
+    rid = d27["id"]
 
     # (2) the problem-photo list matches photo_health's failed/deferred counts
     probs = run.photo_problems(con)
@@ -1960,19 +1973,21 @@ def test_v02515_folding_needs_dates_and_photos():
     assert sum(1 for p in probs if p["status"] == "failed") == h["failed"]
     assert sum(1 for p in probs if p["status"] == "deferred") == h["deferred"]
 
-    # (3) setting a real cut date clears date_bad (logged) so the form leaves the review queue
+    # (3) setting a real cut date clears date_bad (logged) so THAT form leaves the review queue (the others remain)
     res = edits.apply_edit(con, rid, {"cut_date": "15/02/2027"}, who="owner", role="full")
     assert res["ok"] and "cut_date" in res["changed"] and "date_bad" in res["changed"]
-    assert rolls.date_review(con, {"folding": {"fraction_base": 16}}) == []     # no longer held out
+    left = rolls.date_review(con, {"folding": {"fraction_base": 16}})
+    assert rid not in {d["id"] for d in left} and len(left) == 2                 # loom-27 form rejoined; 2 still held
     assert any(e["field"] == "date_bad" and e["new"] == "0" for e in edits.edits(con, rid))
 
     # (4) retry one photo -> it moves to 'deferred'; a void on a date_bad form removes it from the queue
     assert run.retry_one(con, "h2") is True
     assert con.execute("SELECT status FROM folding_photos WHERE hash='h2'").fetchone()[0] == "deferred"
-    # a manual blank reading for an unreadable photo, then void it
+    # a manual blank reading for a photo marks it 'read'; the blank (no date) STAYS listed so it can't be abandoned
     nb = edits.create_blank_reading(con, "h3", who="owner", role="full")
     assert nb["ok"] and nb["id"]
     assert con.execute("SELECT status FROM folding_photos WHERE hash='h3'").fetchone()[0] == "read"
+    assert nb["id"] in {d["id"] for d in rolls.date_review(con, {"folding": {"fraction_base": 16}})}   # not hidden
 
 
 def test_v0256_gate_app_entries():
