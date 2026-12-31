@@ -4273,7 +4273,7 @@ function spotRun(){
       return '<div style="padding:6px 8px 2px;font-size:11px;font-weight:600;color:var(--muted,#667);text-transform:uppercase;letter-spacing:.04em">'+esc(g.label)+'</div>'+
         g.rows.map(function(r){
           var sub=[r.date?dshort(r.date):"", r.party, r.fig].filter(Boolean).map(esc).join(" · ");
-          var cam=(r.photos&&r.photos.length)?' <span class="gcam" data-i="'+gcamStash(r.photos)+'" data-kind="'+esc(r.kind)+'" data-no="'+esc(r.arg||"")+'" title="gate photos" style="cursor:pointer">📷'+r.photos.length+'</span>':'';
+          var cam=(r.photos&&r.photos.length)?' <span class="gcam" data-i="'+gcamStash(r.photos)+'" data-kind="'+esc(r.kind)+'" data-gid="'+esc(r.gid||"")+'" title="gate photos" style="cursor:pointer">📷'+r.photos.length+'</span>':'';
           return '<div class="spot-row" tabindex="0" style="padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;gap:8px;align-items:baseline" '+
             'data-kind="'+esc(r.kind)+'" data-gotab="'+esc(r.tab||"")+'" data-arg="'+esc(r.arg||"")+'" data-key="'+esc(r.key||"")+'">'+
             '<span>'+(SPOT_ICON[r.kind]||"•")+'</span><span style="flex:1"><b>'+esc(r.title)+'</b>'+cam+(sub?'<div class="muted" style="font-size:12px">'+sub+'</div>':'')+'</span></div>';
@@ -4284,8 +4284,8 @@ function spotRun(){
     res.querySelectorAll(".gcam").forEach(function(c){                   // 📷 opens the GRN card (with photos); yarn docs
       c.onclick=function(ev){ ev.stopPropagation();                      // have no gate_passes slip -> fall back to photos
         var photos=GCAM[+c.dataset.i]||[];
-        if(c.dataset.kind==="gatepass" && c.dataset.no) gateSlipCard("no="+encodeURIComponent(c.dataset.no), photos);
-        else gatePhotoBox(photos);
+        if(c.dataset.gid) gateSlipCard("gatepass="+encodeURIComponent(c.dataset.gid), photos);   // the exact ERP slip
+        else gatePhotoBox(photos);                                       // a yarn doc (no slip) -> just the photos
       };
     });
     res.querySelectorAll(".spot-row").forEach(function(el){

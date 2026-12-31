@@ -52,11 +52,12 @@ def reindex(con, cfg=None):
     never breaks the rebuild. Returns the row count."""
     rows = []
 
-    def add(kind, key, doc_date, party, title, fig, tab, arg, pno="", *extra):
+    def add(kind, key, doc_date, party, title, fig, tab, arg, pno="", *extra, gid=""):
         # the haystack excludes `arg` (a routing value like a trans_id / voucher id) so an INTERNAL id never produces a
-        # false text hit; only the printed key, party, title and the explicit extras are searchable.
+        # false text hit; only the printed key, party, title and the explicit extras are searchable. gid = the exact
+        # gate_passes id for a gate-pass row (numbers repeat across types/years), so its card opens the right slip.
         rows.append((kind, str(key or ""), (str(doc_date)[:10] if doc_date else None), party or "", title, fig or "",
-                     tab, str(arg or ""), _low(key, party, title, *extra), str(pno or "")))
+                     tab, str(arg or ""), _low(key, party, title, *extra), str(pno or ""), str(gid or "")))
 
     def q(sql, *a):
         try:
@@ -70,7 +71,7 @@ def reindex(con, cfg=None):
             "MAX(item), COALESCE(SUM(qty),0), MAX(uom), COALESCE(SUM(thaan),0) FROM gate_passes GROUP BY gatepass_id"):
         no = gpno or geno or gid
         fig = (f"{thaan:g} thaan" if thaan else (f"{qty:g} {uom}" if qty else ""))
-        add("gatepass", no, gdate, party, f"{typ or 'Gate pass'} {no}", fig, "gate", no, _nums(gpno, geno), item, typ, direc)
+        add("gatepass", no, gdate, party, f"{typ or 'Gate pass'} {no}", fig, "gate", no, _nums(gpno, geno), item, typ, direc, gid=gid)
     # YARN documents live in yarn_movements (not gate_passes): index them as gate-pass kind with the printed GP no
     _YTT = {"IGP_YARN": "Yarn IGP", "OGP_YARN": "Yarn OGP", "to_sizer": "Yarn to sizer", "from_sizer": "Yarn from sizer",
             "to_looms": "Yarn to looms", "from_looms": "Yarn from looms"}
@@ -124,8 +125,8 @@ def reindex(con, cfg=None):
 
     with con:
         con.execute("DELETE FROM search_index")
-        con.executemany("INSERT INTO search_index (kind, skey, doc_date, party, title, fig, tab, arg, text, pno) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+        con.executemany("INSERT INTO search_index (kind, skey, doc_date, party, title, fig, tab, arg, text, pno, gid) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
     return len(rows)
 
 
@@ -188,17 +189,19 @@ def query(con, cfg, text, role="full", per=8):
         where.append("((' '||COALESCE(pno,'')||' ') LIKE ? AND kind IN ('folding','loom'))")
         args.append(f"% {loom_no} %")
     allowed = None if role == "full" else ROLE_KINDS.get(role, set())
-    rows = con.execute(f"SELECT kind, skey, doc_date, party, title, fig, tab, arg, pno FROM search_index "
+    rows = con.execute(f"SELECT kind, skey, doc_date, party, title, fig, tab, arg, pno, COALESCE(gid,'') FROM search_index "
                        f"WHERE {' AND '.join(where)} LIMIT 600", args).fetchall()
     pset = set(nums)
     scored = []
-    for kind, skey, dd, party, title, fig, tab, arg, pno in rows:
+    for kind, skey, dd, party, title, fig, tab, arg, pno, gid in rows:
         if allowed is not None and kind not in allowed:
             continue
         ptoks = set((pno or "").split())
         exact = bool(pset) and pset <= ptoks                   # every number token is an exact printed-no of this row
-        scored.append((0 if exact else 1, "" if not dd else dd, {"kind": kind, "key": skey, "date": dd, "party": party,
-                       "title": title, "fig": fig, "tab": tab, "arg": arg}))
+        r = {"kind": kind, "key": skey, "date": dd, "party": party, "title": title, "fig": fig, "tab": tab, "arg": arg}
+        if gid:
+            r["gid"] = gid                                     # the exact ERP slip id -> open that slip, not every no-38
+        scored.append((0 if exact else 1, "" if not dd else dd, r))
     scored.sort(key=lambda s: (s[0], s[1] == "", _neg(s[1])))  # exact first, then newest date
     by = {}
     for _e, _d, r in scored:
@@ -211,17 +214,21 @@ def query(con, cfg, text, role="full", per=8):
         total += len(g)
         groups.append({"kind": kind, "label": label, "rows": g[:per], "more": max(0, len(g) - per)})
     try:                                                       # item 20 stage A: tag gate-pass hits that have photos
-        from .gate_match import photos_by_number
+        from .gate_match import photos_by_number, photos_for_gatepass
         idx = photos_by_number(con)
-        if idx:
-            for grp in groups:
-                if grp["kind"] != "gatepass":
-                    continue
-                for r in grp["rows"]:
+        for grp in groups:
+            if grp["kind"] != "gatepass":
+                continue
+            for r in grp["rows"]:
+                if r.get("gid"):                               # a real gate_passes slip -> its OWN photos, not every no-38
+                    ph = photos_for_gatepass(con, r["gid"])
+                elif idx:                                      # a yarn doc (no slip) -> best-effort by printed number
                     d = "".join(ch for ch in str(r.get("arg") or "") if ch.isdigit())
                     ph = ((idx.get(f"in|{d}") or []) + (idx.get(f"out|{d}") or [])) if d else []
-                    if ph:
-                        r["photos"] = ph
+                else:
+                    ph = []
+                if ph:
+                    r["photos"] = ph
     except Exception:
         pass
     return {"groups": groups, "total": total}

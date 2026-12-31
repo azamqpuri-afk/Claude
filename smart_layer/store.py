@@ -274,8 +274,11 @@ def create(con):
     con.execute("CREATE TABLE IF NOT EXISTS search_index "
                 "(kind TEXT, skey TEXT, doc_date TEXT, party TEXT, title TEXT, fig TEXT, tab TEXT, arg TEXT, "
                 " text TEXT, pno TEXT)")   # pno = the exact printed numbers (space-joined) for exact-match ranking
-    if "pno" not in [r[1] for r in con.execute("PRAGMA table_info(search_index)")]:
+    _si_cols = [r[1] for r in con.execute("PRAGMA table_info(search_index)")]
+    if "pno" not in _si_cols:
         con.execute("ALTER TABLE search_index ADD COLUMN pno TEXT")
+    if "gid" not in _si_cols:                                       # 0.25.13: gatepass_id for gate_passes rows, so a
+        con.execute("ALTER TABLE search_index ADD COLUMN gid TEXT")  # gate-pass hit opens the exact slip (numbers repeat)
     con.execute("CREATE INDEX IF NOT EXISTS ix_search_text ON search_index (text)")
     con.execute("CREATE INDEX IF NOT EXISTS ix_search_date ON search_index (doc_date)")
     con.execute("CREATE TABLE IF NOT EXISTS loading_voucher_history "

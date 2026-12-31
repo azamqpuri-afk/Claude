@@ -1882,6 +1882,36 @@ def test_v0256_spotlight_search():
     assert "count" in {g["kind"] for g in search.query(con, cfg, "52/1")["groups"]}   # not swallowed as a date
 
 
+def test_v02513_search_gatepass_carries_gid():
+    # 0.25.13: a printed gate-pass number repeats across types/years, so a search row must carry the exact gatepass_id
+    # (gid) and open THAT slip's card — not every slip numbered 38. A yarn row (yarn_movements, no gate_passes slip)
+    # carries no gid, so the UI falls back to the photo box rather than showing an unrelated slip.
+    from pathlib import Path
+    from smart_layer import search, gate_match
+    con = store.open_store(":memory:")
+    cfg = config.Config({**config.DEFAULTS}, Path("."))
+    # three real slips all printed "38": a store GRN in, a yarn IGP in, a fabric OGP out
+    con.executemany("INSERT INTO gate_passes (gatepass_id, gp_no, gp_date, direction, type, party_name, item, qty, uom) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)", [
+        ("GRN-38", "38", "2026-12-20", "in", "Store GRN", "ACME", "bearing", 2, "pcs"),
+        ("IGP-38", "38", "2026-12-20", "in", "IGP yarn", "YARNCO", "30s", 500, "kg"),
+        ("OGP-38", "38", "2026-12-19", "out", "OGP fabric", "CUST", "greige", 300, "m")])
+    con.execute("INSERT INTO yarn_movements (gatepass_no, tt, move_date, party_name, kg) VALUES ('38','IGP_YARN','2026-12-18','SUP',400)")
+    con.commit()
+    search.reindex(con, cfg)
+
+    rows = [r for g in search.query(con, cfg, "38")["groups"] if g["kind"] == "gatepass" for r in g["rows"]]
+    by_gid = {r.get("gid"): r for r in rows}
+    assert {"GRN-38", "IGP-38", "OGP-38"} <= set(by_gid)       # each real slip is its own row, keyed by its exact id
+    # a yarn-movements row for 38 has NO gid (it is not a gate_passes slip)
+    assert any(("gid" not in r or not r.get("gid")) for r in rows)
+    # opening one gid's card shows ONLY that slip, not the other no-38 passes
+    cards = gate_match.slip_cards(con, ["GRN-38"])
+    assert [c["gatepass_id"] for c in cards] == ["GRN-38"] and cards[0]["type"] == "Store GRN"
+    # resolving by bare number would (wrongly) return all three — which is why the row carries the gid
+    assert set(gate_match.gatepass_ids_by_number(con, "38")) == {"GRN-38", "IGP-38", "OGP-38"}
+
+
 def test_v0256_folding_mark_duplicate():
     # 0.25.6 item 16: the owner can mark a form a duplicate (voided); it is then excluded from the rolls but kept for
     # audit, and the edit is logged in the history.
