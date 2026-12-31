@@ -109,7 +109,9 @@ DEFAULTS = {
         "doctype": "DAILY_PRD",                   # the approvals doctype whose send is gated by the link status
         "doc_key": "prod_date",                   # which fold_production column that doctype's erp_no equals: "prod_date" | "trans_no"
         "tolerance_m": 0.0,                       # ✓ when Σ(form totals) == ERP total within this many metres (owner rule: 0 = exact)
-        "unlinked_days": 2},                      # forms uploaded but never linked after this many days -> owner "needs attention"
+        "unlinked_days": 2,                       # forms uploaded but never linked after this many days -> owner "needs attention"
+        "start_date": "",                         # ignore forms/entries BEFORE this (ISO); blank = stored as the date linking first runs
+        "cut_offset_days": 1},                    # the ERP books a roll ~this many days AFTER the cut, so expected cut ≈ prod_date − this
     "gate": {                                     # 0.24 Gate: read the gate-pass slip photos and compare vs the ERP gate pass
         "enabled": False,                         # OFF by default
         "drive_folder": "",                       # Drive folder the gate WhatsApp webhook saves photos into

@@ -232,7 +232,7 @@ def create(con):
     con.execute("CREATE TABLE IF NOT EXISTS folding_erp_links "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, trans_no TEXT, loom INTEGER, sr_a REAL, sr_b REAL, "
                 " reading_ids TEXT, photo_hashes TEXT, who TEXT, at TEXT, locked INTEGER DEFAULT 0, "
-                " UNIQUE(trans_no, loom))")
+                " UNIQUE(trans_no, loom, sr_a))")   # a month-end two-cut day = two rolls on one loom -> keyed by sr_a too
     con.execute("CREATE INDEX IF NOT EXISTS ix_folding_erp_links_t ON folding_erp_links (trans_no)")
     con.execute("CREATE TABLE IF NOT EXISTS folding_link_history "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, trans_no TEXT, loom INTEGER, action TEXT, detail TEXT, "

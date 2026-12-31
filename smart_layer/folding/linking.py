@@ -40,7 +40,46 @@ def _flcfg(cfg):
     return {"doctype": str(fl.get("doctype") or "DAILY_PRD"),
             "doc_key": doc_key,
             "tolerance_m": f("tolerance_m", 0.0, float),
-            "unlinked_days": f("unlinked_days", 2, int)}
+            "unlinked_days": f("unlinked_days", 2, int),
+            "start_date": str(fl.get("start_date") or "")[:10],
+            "cut_offset_days": f("cut_offset_days", 1, int)}
+
+
+def start_date(con, cfg):
+    """The date from which linking is live. Config [folding_link].start_date wins; otherwise it is stored ONCE the
+    first time linking runs (so turning the feature on never floods the owner with the whole back-catalogue of
+    unlinked forms). ISO yyyy-mm-dd."""
+    sd = _flcfg(cfg)["start_date"]
+    if sd:
+        return sd
+    try:
+        from .. import store
+        v = store.get_state(con, "folding_link_start", None)
+        if v:
+            return str(v)[:10]
+        today = date.today().isoformat()
+        store.set_state(con, "folding_link_start", today)
+        return today
+    except Exception:
+        return date.today().isoformat()
+
+
+def _linked_map(con):
+    """{reading_id: (trans_no, loom, sr_a)} for every linked form, so a clash check / candidate filter can tell a
+    form linked to ANOTHER roll (even another roll of the same entry) from this roll's own forms."""
+    out = {}
+    try:
+        for tno, loom, sr_a, rids in con.execute(
+                "SELECT trans_no, loom, sr_a, reading_ids FROM folding_erp_links"):
+            key = (str(tno), loom, sr_a)
+            for x in _jl(rids):
+                try:
+                    out[int(x)] = key
+                except (TypeError, ValueError):
+                    continue
+    except Exception:
+        pass
+    return out
 
 
 def trans_nos_for_doc(con, cfg, erp_no):
@@ -185,9 +224,19 @@ def linked_reading_ids(con, exclude_trans=None):
     return ids
 
 
-def candidates(con, cfg, loom, prod_date=None, erp_total=None, exclude_trans=None):
-    """The loom's UNLINKED forms in the cut window (the folding date window around prod_date), closest ERP total first
-    — the pool the owner/Tahir picks from. A form linked to another entry is excluded."""
+def _expected_cut(cfg, prod_date):
+    """The cut date a form of an ERP roll is expected to carry: the ERP books a roll ~cut_offset_days AFTER the cut."""
+    try:
+        return (date.fromisoformat(str(prod_date)[:10]) - timedelta(days=_flcfg(cfg)["cut_offset_days"])).isoformat()
+    except Exception:
+        return str(prod_date)[:10] if prod_date else None
+
+
+def candidates(con, cfg, loom, prod_date=None, erp_total=None, exclude_ids=None, start=None):
+    """The loom's UNLINKED forms in the cut window — the pool to pick from. Ordered by nearness to the expected cut
+    date (prod_date − cut_offset_days), then by closeness to the ERP total, so an older roll's forms don't win just
+    because their sum matches. Forms in `exclude_ids` (linked to another roll) and before `start` are dropped."""
+    exclude_ids = exclude_ids or set()
     lo = hi = None
     if prod_date:
         try:
@@ -199,16 +248,18 @@ def candidates(con, cfg, loom, prod_date=None, erp_total=None, exclude_trans=Non
             hi = (d0 + timedelta(days=after)).isoformat()
         except Exception:
             lo = hi = None
-    taken = linked_reading_ids(con, exclude_trans=exclude_trans)
+    exp = _expected_cut(cfg, prod_date)
     out = []
     try:
         for rid, side, cd, ft, pj, ph in con.execute(
                 "SELECT id, side, cut_date, forms_total_m, pieces_json, photo_hash FROM folding_readings "
                 "WHERE loom = ? AND COALESCE(voided,0) = 0", (int(loom),)):
-            if rid in taken:
+            if rid in exclude_ids:
                 continue
             cds = str(cd)[:10] if cd else None
             if lo and cds and not (lo <= cds <= hi):
+                continue
+            if start and cds and cds < start:
                 continue
             m = ft
             if m is None:
@@ -216,35 +267,56 @@ def candidates(con, cfg, loom, prod_date=None, erp_total=None, exclude_trans=Non
                     m = parse.pieces_total(_jl(pj), _base(cfg))
                 except Exception:
                     m = None
-            out.append({"id": rid, "side": side, "cut_date": cds,
+            dd = abs((date.fromisoformat(cds) - date.fromisoformat(exp)).days) if (cds and exp) else 999
+            out.append({"id": rid, "side": side, "cut_date": cds, "_dd": dd,
                         "metres": (round(float(m), 2) if m is not None else None), "photo_hash": ph})
     except Exception:
         return []
-    if erp_total is not None:
-        out.sort(key=lambda r: abs((r["metres"] or 0) - erp_total))
-    else:
-        out.sort(key=lambda r: (r["cut_date"] or "", r["id"]))
+    out.sort(key=lambda r: (r["_dd"], (abs((r["metres"] or 0) - erp_total) if erp_total is not None else 0),
+                            r["cut_date"] or "", r["id"]))
+    for r in out:
+        r.pop("_dd", None)
     return out
 
 
 def _preselect(cands, bwidth, erp_total, tol):
-    """Pre-pick forms for a loom: the size-`bwidth` subset of candidates whose metres sum is closest to the ERP total
-    (prefer an exact/in-tolerance match). Small sets only (bwidth is 1 or 3), so an exhaustive check is fine."""
+    """Pre-pick forms for a roll: prefer the forms of the NEAREST cut date, then the size-`bwidth` subset whose metres
+    sum is closest to the ERP total. `cands` is already ordered by cut-date nearness then sum, so restrict the search
+    to the closest cut date(s) that can supply bwidth forms before falling back to the whole window."""
     import itertools
     bwidth = max(1, int(bwidth or 1))
     if not cands:
         return []
     if len(cands) <= bwidth:
         return [c["id"] for c in cands]
+    # group by cut date in the order they already appear (nearest expected cut first); grow the pool a date at a time
+    pools, seen = [], []
+    for c in cands:
+        d = c.get("cut_date") or ""
+        if d not in seen:
+            seen.append(d)
+            pools.append([])
+        pools[seen.index(d)].append(c)
+    grow = []
+    for p in pools:
+        grow += p
+        if len(grow) >= bwidth:
+            best = _best_subset(grow, bwidth, erp_total, tol)
+            if best is not None:
+                return best
+    return _best_subset(cands, bwidth, erp_total, tol) or [c["id"] for c in cands[:bwidth]]
+
+
+def _best_subset(cands, bwidth, erp_total, tol):
+    import itertools
     best, best_cost = None, None
     for combo in itertools.combinations(cands, bwidth):
-        s = sum((c["metres"] or 0) for c in combo)
-        cost = abs(s - (erp_total or 0))
+        cost = abs(sum((c["metres"] or 0) for c in combo) - (erp_total or 0))
         if best is None or cost < best_cost:
             best, best_cost = combo, cost
             if cost <= tol:
                 break
-    return [c["id"] for c in best] if best else []
+    return [c["id"] for c in best] if best else None
 
 
 # ---- status + the screen payload --------------------------------------------------------------
@@ -264,46 +336,60 @@ def _loom_status(linked_ids, form_metres, bwidth, erp_total, tol):
     return {"ok": not reasons, "forms_total": total, "diff": diff, "reason": "; ".join(reasons)}
 
 
+def _roll_key(loom, sr_a):
+    """A stable string key for one roll of a loom within an entry (a loom can have two rolls on a month-end day)."""
+    return "%s|%s" % (loom, "" if sr_a is None else sr_a)
+
+
 def entry_links(con, cfg, trans_no):
-    """The full Link-forms screen payload for one ERP entry: per loom the ERP side (metres, bwidth, grades), the
-    currently-linked forms (or a pre-selection when none yet), the candidate pool, and the ✓/❌ status."""
+    """The full Link-forms screen payload for one ERP entry: one card PER ROLL (a loom can have two on a month-end
+    day, keyed by sr_a) with the ERP side (metres, bwidth, grades), the currently-linked forms (or a pre-selection
+    when none yet), the candidate pool, and the ✓/❌ status."""
     fl = _flcfg(cfg)
     tol = fl["tolerance_m"]
+    start = start_date(con, cfg)
     erp = _entry_rolls(con, trans_no)
-    stored = _links_by_loom(con, trans_no)
-    looms = []
+    stored = _links_by_key(con, trans_no)
+    lmap = _linked_map(con)
+    # forms linked to THIS entry's other rolls must not be offered again elsewhere in it
+    rolls = []
     any_locked = False
     for e in erp:
-        loom = e["loom"]
-        link = stored.get(loom)
-        cands = candidates(con, cfg, loom, prod_date=e["prod_date"], erp_total=e["erp_total"], exclude_trans=trans_no)
+        key = _roll_key(e["loom"], e["sr_a"])
+        link = stored.get(key)
         if link:
             sel_ids = [int(x) for x in link["reading_ids"]]
             any_locked = any_locked or link["locked"]
         else:
+            sel_ids = []
+        # exclude every form linked to ANOTHER roll (any entry, or this entry's other rolls), keep this roll's own
+        this_key = (str(trans_no), e["loom"], e["sr_a"])
+        exclude = {rid for rid, k in lmap.items() if k != this_key} - set(sel_ids)
+        cands = candidates(con, cfg, e["loom"], prod_date=e["prod_date"], erp_total=e["erp_total"],
+                           exclude_ids=exclude, start=start)
+        if not link:
             sel_ids = _preselect(cands, e["bwidth"], e["erp_total"], tol)
         selected = [b for b in (_form_brief(con, cfg, i) for i in sel_ids) if b]
         metres = [(s["metres"] or 0) for s in selected]
         st = _loom_status(sel_ids, metres, e["bwidth"], e["erp_total"], tol)
-        # candidates the UI offers = pool minus the already-selected (selected shown separately)
         pool = [c for c in cands if c["id"] not in set(sel_ids)]
-        looms.append({**e, "selected": selected, "candidates": pool, "status": st,
+        rolls.append({**e, "key": key, "selected": selected, "candidates": pool, "status": st,
                       "linked": bool(link), "locked": bool(link and link["locked"]),
                       "proposed": (not link and bool(sel_ids))})
     date_ = erp[0]["prod_date"] if erp else None
     return {"trans_no": str(trans_no), "date": date_, "doctype": fl["doctype"], "tolerance_m": tol,
-            "looms": looms, "ok": all(l["status"]["ok"] for l in looms) if looms else False,
+            "looms": rolls, "ok": all(l["status"]["ok"] for l in rolls) if rolls else False,
             "locked": any_locked}
 
 
-def _links_by_loom(con, trans_no):
+def _links_by_key(con, trans_no):
     out = {}
     try:
         for loom, sr_a, sr_b, rids, phs, who, at, locked in con.execute(
                 "SELECT loom, sr_a, sr_b, reading_ids, photo_hashes, who, at, locked "
                 "FROM folding_erp_links WHERE trans_no = ?", (str(trans_no),)):
-            out[loom] = {"loom": loom, "sr_a": sr_a, "sr_b": sr_b, "reading_ids": _jl(rids),
-                         "photo_hashes": _jl(phs), "who": who, "at": at, "locked": bool(locked)}
+            out[_roll_key(loom, sr_a)] = {"loom": loom, "sr_a": sr_a, "sr_b": sr_b, "reading_ids": _jl(rids),
+                                          "photo_hashes": _jl(phs), "who": who, "at": at, "locked": bool(locked)}
     except Exception:
         pass
     return out
@@ -311,10 +397,10 @@ def _links_by_loom(con, trans_no):
 
 # ---- writes -----------------------------------------------------------------------------------
 
-def save_link(con, cfg, trans_no, loom, reading_ids, who="", role=""):
-    """Store (replace) one loom's form links for an entry. Refused when the entry is locked (approved). Records the
-    shift sr_no pair and the forms' photo hashes, and logs the change. A form already linked to ANOTHER entry is
-    rejected (never link the same form twice)."""
+def save_link(con, cfg, trans_no, loom, reading_ids, who="", role="", sr_a=None):
+    """Store (replace) ONE ROLL's form links for an entry (a roll = a loom + its sr_a, so a month-end two-cut day's
+    two rolls are independent). Refused when the entry is locked (approved). A form already linked to any OTHER roll
+    (even another roll of this entry) is rejected. Records the shift sr_no pair + the forms' photo hashes, logs it."""
     trans_no = str(trans_no)
     try:
         loom = int(loom)
@@ -322,6 +408,22 @@ def save_link(con, cfg, trans_no, loom, reading_ids, who="", role=""):
         return {"ok": False, "error": "bad loom"}
     if is_locked(con, trans_no):
         return {"ok": False, "error": "This entry is approved and locked. Unlock it to change links."}
+    # resolve which ERP roll (by sr_a; default to the loom's first/only roll when the caller didn't say)
+    erp_rolls = [e for e in _entry_rolls(con, trans_no) if e["loom"] == loom]
+    if not erp_rolls:
+        return {"ok": False, "error": "loom %s is not in entry %s" % (loom, trans_no)}
+    def _eq(a, b):
+        try:
+            return float(a) == float(b)
+        except (TypeError, ValueError):
+            return a == b
+    if sr_a is None:
+        erp = erp_rolls[0]
+    else:
+        erp = next((e for e in erp_rolls if _eq(e["sr_a"], sr_a)), None)
+        if erp is None:
+            return {"ok": False, "error": "no roll sr_a=%s on loom %s" % (sr_a, loom)}
+    sr_a, sr_b = erp["sr_a"], erp["sr_b"]
     ids = []
     for x in (reading_ids or []):
         try:
@@ -329,13 +431,11 @@ def save_link(con, cfg, trans_no, loom, reading_ids, who="", role=""):
         except (TypeError, ValueError):
             continue
     ids = sorted(set(ids))
-    clash = linked_reading_ids(con, exclude_trans=trans_no) & set(ids)
+    this_key = (trans_no, loom, sr_a)
+    lmap = _linked_map(con)
+    clash = sorted(i for i in ids if i in lmap and lmap[i] != this_key)
     if clash:
-        return {"ok": False, "error": "form(s) %s are already linked to another entry" % sorted(clash)}
-    # the ERP roll for this loom (for the sr pair) + the photo hashes of the chosen forms
-    erp = {e["loom"]: e for e in _entry_rolls(con, trans_no)}.get(loom)
-    sr_a = erp["sr_a"] if erp else None
-    sr_b = erp["sr_b"] if erp else None
+        return {"ok": False, "error": "form(s) %s are already linked to another roll" % clash}
     phs = []
     for i in ids:
         r = con.execute("SELECT photo_hash FROM folding_readings WHERE id = ?", (i,)).fetchone()
@@ -346,13 +446,13 @@ def save_link(con, cfg, trans_no, loom, reading_ids, who="", role=""):
         con.execute(
             "INSERT INTO folding_erp_links (trans_no, loom, sr_a, sr_b, reading_ids, photo_hashes, who, at, locked) "
             "VALUES (?,?,?,?,?,?,?,?,0) "
-            "ON CONFLICT(trans_no, loom) DO UPDATE SET sr_a=excluded.sr_a, sr_b=excluded.sr_b, "
+            "ON CONFLICT(trans_no, loom, sr_a) DO UPDATE SET sr_b=excluded.sr_b, "
             "reading_ids=excluded.reading_ids, photo_hashes=excluded.photo_hashes, who=excluded.who, at=excluded.at",
             (trans_no, loom, sr_a, sr_b, json.dumps(ids), json.dumps(phs), str(who)[:60], at))
         con.execute("INSERT INTO folding_link_history (trans_no, loom, action, detail, who, role, at) "
                     "VALUES (?,?,?,?,?,?,?)",
-                    (trans_no, loom, "link", json.dumps(ids), str(who)[:60], str(role)[:20], at))
-    return {"ok": True, "reading_ids": ids}
+                    (trans_no, loom, "link", json.dumps({"sr_a": sr_a, "ids": ids}), str(who)[:60], str(role)[:20], at))
+    return {"ok": True, "reading_ids": ids, "sr_a": sr_a}
 
 
 def is_locked(con, trans_no):
@@ -382,15 +482,17 @@ def doc_status(con, cfg, erp_no):
     for tno in trans_nos_for_doc(con, cfg, erp_no):
         j = entry_links(con, cfg, tno)
         for l in j["looms"]:
-            looms.append({"trans_no": tno, "loom": l["loom"], "erp_total": l["erp_total"], "bwidth": l["bwidth"],
+            looms.append({"trans_no": tno, "loom": l["loom"], "sr_a": l.get("sr_a"), "key": l.get("key"),
+                          "erp_total": l["erp_total"], "bwidth": l["bwidth"],
                           "status": l["status"], "photos": [s.get("photo_hash") for s in l["selected"]],
                           "forms": [{"id": s["id"], "side": s.get("side"), "metres": s.get("metres"),
                                      "photo_hash": s.get("photo_hash")} for s in l["selected"]],
                           "locked": l["locked"]})
-    looms.sort(key=lambda r: (r["loom"]))
+    looms.sort(key=lambda r: (r["loom"], r["sr_a"] if r["sr_a"] is not None else 0))
     problems = [l for l in looms if not l["status"]["ok"]]
+    problem_looms = sorted({l["loom"] for l in problems})          # by loom (a reason per problem loom covers its rolls)
     return {"erp_no": str(erp_no), "doctype": _flcfg(cfg)["doctype"], "looms": looms,
-            "problem_looms": [l["loom"] for l in problems], "ok": (bool(looms) and not problems)}
+            "problem_looms": problem_looms, "ok": (bool(looms) and not problems)}
 
 
 def lock_for_doc(con, cfg, erp_no, locked, who="", role=""):
@@ -422,19 +524,42 @@ def history(con, trans_no):
 # ---- gaps (owner "needs attention" + morning) -------------------------------------------------
 
 def gaps(con, cfg):
-    """Two gap lists for the owner: forms uploaded but never linked after `unlinked_days` (by loom + date), and ERP
-    looms (in a recent entry) with no linked forms. Best-effort; used by the folding needs card + the morning count."""
+    """Two gap lists for the owner, both bounded by [folding_link].start_date so turning the feature on never floods
+    with the whole back-catalogue: (1) forms uploaded but never linked, older than `unlinked_days`; (2) ERP looms in
+    an entry with no linked forms, for entries older than `unlinked_days`. Best-effort."""
     fl = _flcfg(cfg)
+    start = start_date(con, cfg)
     cutoff = (date.today() - timedelta(days=max(0, fl["unlinked_days"]))).isoformat()
     linked = linked_reading_ids(con)
+    linked_rolls = set()
+    try:
+        for tno, loom, sr_a in con.execute("SELECT trans_no, loom, sr_a FROM folding_erp_links WHERE reading_ids NOT IN ('', '[]')"):
+            linked_rolls.add((str(tno), loom, sr_a))
+    except Exception:
+        pass
     unlinked_forms = []
     try:
         for rid, loom, cd in con.execute(
                 "SELECT id, loom, cut_date FROM folding_readings "
                 "WHERE COALESCE(voided,0)=0 AND loom IS NOT NULL AND cut_date IS NOT NULL "
-                "AND COALESCE(date_bad,0)=0 AND cut_date <= ? ORDER BY cut_date DESC", (cutoff,)):
+                "AND COALESCE(date_bad,0)=0 AND cut_date >= ? AND cut_date <= ? ORDER BY cut_date DESC",
+                (start, cutoff)):
             if rid not in linked:
                 unlinked_forms.append({"id": rid, "loom": _rolls._loom_no(loom), "cut_date": str(cd)[:10]})
     except Exception:
         pass
-    return {"unlinked_forms": unlinked_forms, "unlinked_days": fl["unlinked_days"]}
+    # (2) ERP rolls (loom+sr_a) in entries dated on/after start and older than the cutoff, with nothing linked yet
+    missing_erp = []
+    try:
+        for tno, d in con.execute(
+                "SELECT DISTINCT trans_no, prod_date FROM fold_production "
+                "WHERE trans_no IS NOT NULL AND trans_no <> '' AND prod_date >= ? AND prod_date <= ?",
+                (start, cutoff)):
+            for e in _entry_rolls(con, str(tno)):
+                if (str(tno), e["loom"], e["sr_a"]) not in linked_rolls:
+                    missing_erp.append({"trans_no": str(tno), "date": str(d)[:10], "loom": e["loom"],
+                                        "sr_a": e["sr_a"], "erp_total": e["erp_total"]})
+    except Exception:
+        pass
+    return {"unlinked_forms": unlinked_forms, "missing_erp": missing_erp,
+            "unlinked_days": fl["unlinked_days"], "start_date": start}

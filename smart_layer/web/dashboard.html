@@ -2231,17 +2231,17 @@ async function lfLoadEntry(trans){
   var j=null; try{ j=await (await fetch("api/folding/link-entry?trans="+encodeURIComponent(trans))).json(); }catch(e){}
   if(!j || !j.looms){ box.innerHTML='<p class="cnote">Could not load this entry.</p>'; return; }
   LF.entry=j; LF.sel={};
-  (j.looms||[]).forEach(function(l){ LF.sel[l.loom]=(l.selected||[]).map(function(s){return s.id;}); });
+  (j.looms||[]).forEach(function(l){ LF.sel[l.key]=(l.selected||[]).map(function(s){return s.id;}); });
   lfRender();
 }
-function lfThumb(s, removable, loom){
+function lfThumb(s, removable, key){
   var m=(s.metres==null?"—":num(s.metres));
-  return '<span class="lf-form" data-loom="'+loom+'" data-id="'+s.id+'" style="display:inline-block;text-align:center;margin:3px">'+
+  return '<span class="lf-form" data-key="'+esc(key)+'" data-id="'+s.id+'" style="display:inline-block;text-align:center;margin:3px">'+
     '<img src="api/folding/photo?hash='+encodeURIComponent(s.photo_hash||"")+'" alt="form" title="'+esc((s.side||"")+" "+m+" m")+'" '+
     'style="width:66px;height:88px;object-fit:cover;border:1px solid var(--line,#cdd3da);border-radius:7px;background:var(--field,#f2f3f5);cursor:zoom-in" '+
     'onerror="this.style.visibility=\'hidden\'">'+
     '<span style="display:block;font-size:11px" class="muted">'+esc(s.side||"")+' '+m+'</span>'+
-    (removable?'<a href="#" class="lf-rm" data-loom="'+loom+'" data-id="'+s.id+'" style="font-size:11px;color:var(--red,#c0392b)">remove</a>':'')+
+    (removable?'<a href="#" class="lf-rm" data-key="'+esc(key)+'" data-id="'+s.id+'" style="font-size:11px;color:var(--red,#c0392b)">remove</a>':'')+
     '</span>';
 }
 function lfRender(){
@@ -2250,38 +2250,42 @@ function lfRender(){
   var lockBar=lfIsOwner()?('<div style="margin-bottom:10px">'+(j.locked
       ? '<span class="tag low">🔒 locked (approved)</span> <button class="btn ghost" id="lf-unlock" style="font-size:12px">Unlock</button>'
       : '<span class="tag ok">editable</span>')+'</div>'):(j.locked?'<div style="margin-bottom:10px"><span class="tag low">🔒 locked (approved)</span></div>':"");
+  // a loom with two rolls on a month-end day shows two cards; number them so they're distinct
+  var rollNo={}; (j.looms||[]).forEach(function(l){ rollNo[l.loom]=(rollNo[l.loom]||0)+1; }); var seen={};
   var cards=(j.looms||[]).map(function(l){
-    var sel=LF.sel[l.loom]||[]; var byId={}; (l.selected||[]).forEach(function(s){byId[s.id]=s;}); (l.candidates||[]).forEach(function(s){byId[s.id]=s;});
+    var key=l.key; var sel=LF.sel[key]||[]; var byId={}; (l.selected||[]).forEach(function(s){byId[s.id]=s;}); (l.candidates||[]).forEach(function(s){byId[s.id]=s;});
     var chosen=sel.map(function(id){return byId[id];}).filter(Boolean);
     var tot=chosen.reduce(function(a,s){return a+(s.metres||0);},0);
     var diff=Math.round((tot-(l.erp_total||0))*100)/100;
     var ok = chosen.length===l.bwidth && Math.abs(diff)<=(j.tolerance_m||0);
     var badge = ok?'<span class="tag ok">✓</span>':('<span class="tag low">✗ '+(chosen.length!==l.bwidth?((chosen.length>l.bwidth?"+":"")+(chosen.length-l.bwidth)+" form(s)"):("off "+(diff>0?"+":"")+num(diff)+" m"))+'</span>');
     var g=l.grades||{}; var gline='A '+num(g.a||0)+' · A2 '+num(g.a2||0)+' · B '+num(g.b||0)+' · C '+num(g.c||0)+' · CP '+num(g.cp||0);
-    var chosenHtml=chosen.length?chosen.map(function(s){return lfThumb(s,editable,l.loom);}).join(""):'<span class="muted" style="font-size:12px">no forms linked</span>';
+    seen[l.loom]=(seen[l.loom]||0)+1; var rl=(rollNo[l.loom]>1)?(" · roll "+seen[l.loom]):"";
+    var chosenHtml=chosen.length?chosen.map(function(s){return lfThumb(s,editable,key);}).join(""):'<span class="muted" style="font-size:12px">no forms linked</span>';
     var pool=(l.candidates||[]).filter(function(c){return sel.indexOf(c.id)<0;});
-    var addHtml=(editable&&pool.length)?('<div style="margin-top:6px"><span class="muted" style="font-size:12px">add a form: </span>'+pool.map(function(c){return lfThumb(c,false,l.loom).replace("lf-form","lf-form lf-add");}).join("")+'</div>'):"";
-    return '<div class="card lf-loom" data-loom="'+l.loom+'" style="margin-bottom:12px"><div class="pad" style="padding:10px 14px">'+
-      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>Loom '+esc(String(l.loom))+'</b> '+badge+
+    var addHtml=(editable&&pool.length)?('<div style="margin-top:6px"><span class="muted" style="font-size:12px">add a form: </span>'+pool.map(function(c){return lfThumb(c,false,key).replace("lf-form","lf-form lf-add");}).join("")+'</div>'):"";
+    return '<div class="card lf-loom" data-key="'+esc(key)+'" style="margin-bottom:12px"><div class="pad" style="padding:10px 14px">'+
+      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>Loom '+esc(String(l.loom))+esc(rl)+'</b> '+badge+
         '<span class="spacer" style="flex:1"></span><span class="muted" style="font-size:12px">ERP '+num(l.erp_total)+' m · needs '+l.bwidth+' form(s) · forms '+num(Math.round(tot*100)/100)+' m</span></div>'+
       '<div style="margin:8px 0">'+chosenHtml+'</div>'+addHtml+
       '<div class="muted" style="font-size:11px;margin-top:6px">grades (info): '+gline+'</div>'+
-      (editable?'<div style="margin-top:8px"><button class="btn primary lf-save" data-loom="'+l.loom+'" style="padding:3px 12px;font-size:12px">Save loom '+esc(String(l.loom))+'</button> <span class="muted lf-msg" data-loom="'+l.loom+'" style="font-size:12px"></span></div>':"")+
+      (editable?'<div style="margin-top:8px"><button class="btn primary lf-save" data-key="'+esc(key)+'" style="padding:3px 12px;font-size:12px">Save</button> <span class="muted lf-msg" data-key="'+esc(key)+'" style="font-size:12px"></span></div>':"")+
       '</div></div>';
   }).join("");
   box.innerHTML=lockBar+cards;
   box.querySelectorAll(".lf-form img").forEach(function(im){ im.onclick=function(){ fedZoom(this.src); }; });
-  box.querySelectorAll(".lf-add").forEach(function(sp){ var img=sp.querySelector("img"); if(img) img.onclick=function(){ var loom=+sp.dataset.loom, id=+sp.dataset.id; if((LF.sel[loom]||[]).indexOf(id)<0){ (LF.sel[loom]=LF.sel[loom]||[]).push(id); lfRender(); } }; });
-  box.querySelectorAll(".lf-rm").forEach(function(a){ a.onclick=function(ev){ ev.preventDefault(); var loom=+a.dataset.loom, id=+a.dataset.id; LF.sel[loom]=(LF.sel[loom]||[]).filter(function(x){return x!==id;}); lfRender(); }; });
-  box.querySelectorAll(".lf-save").forEach(function(b){ b.onclick=function(){ lfSave(+b.dataset.loom); }; });
+  box.querySelectorAll(".lf-add").forEach(function(sp){ var img=sp.querySelector("img"); if(img) img.onclick=function(){ var k=sp.dataset.key, id=+sp.dataset.id; if((LF.sel[k]||[]).indexOf(id)<0){ (LF.sel[k]=LF.sel[k]||[]).push(id); lfRender(); } }; });
+  box.querySelectorAll(".lf-rm").forEach(function(a){ a.onclick=function(ev){ ev.preventDefault(); var k=a.dataset.key, id=+a.dataset.id; LF.sel[k]=(LF.sel[k]||[]).filter(function(x){return x!==id;}); lfRender(); }; });
+  box.querySelectorAll(".lf-save").forEach(function(b){ b.onclick=function(){ lfSave(b.dataset.key); }; });
   var un=$("#lf-unlock"); if(un) un.onclick=function(){ if(!confirm("Unlock this entry so the links can be changed?")) return;
     fetch("api/folding/link-lock",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trans:LF.trans,locked:false})})
       .then(function(x){return x.json();}).then(function(){ lfLoadEntry(LF.trans); }); };
 }
-function lfSave(loom){
-  var msg=$("#lf-body").querySelector('.lf-msg[data-loom="'+loom+'"]'); if(msg) msg.textContent="Saving…";
-  fetch("api/folding/link-save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trans:LF.trans,loom:loom,reading_ids:LF.sel[loom]||[]})})
-    .then(function(x){return x.json();}).then(function(j){ if(j.ok){ if(j.entry){ LF.entry=j.entry; (j.entry.looms||[]).forEach(function(l){ if(l.loom!==loom && !(l.loom in LF.sel)) LF.sel[l.loom]=(l.selected||[]).map(function(s){return s.id;}); }); lfRender(); } if(msg) msg.textContent="Saved ✓"; }
+function lfSave(key){
+  var l=(LF.entry.looms||[]).filter(function(x){return x.key===key;})[0]; if(!l) return;
+  var msg=$("#lf-body").querySelector('.lf-msg[data-key="'+(window.CSS&&CSS.escape?CSS.escape(key):key)+'"]'); if(msg) msg.textContent="Saving…";
+  fetch("api/folding/link-save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({trans:LF.trans,loom:l.loom,sr_a:l.sr_a,reading_ids:LF.sel[key]||[]})})
+    .then(function(x){return x.json();}).then(function(j){ if(j.ok){ if(j.entry){ LF.entry=j.entry; (j.entry.looms||[]).forEach(function(x){ if(x.key!==key && !(x.key in LF.sel)) LF.sel[x.key]=(x.selected||[]).map(function(s){return s.id;}); }); lfRender(); } var m2=$("#lf-body").querySelector('.lf-msg[data-key="'+(window.CSS&&CSS.escape?CSS.escape(key):key)+'"]'); if(m2) m2.textContent="Saved ✓"; }
       else if(msg) msg.textContent=j.error||"Could not save."; })
     .catch(function(){ if(msg) msg.textContent="Could not reach the server."; });
 }

@@ -1576,13 +1576,13 @@ class App:
         finally:
             con.close()
 
-    def folding_link_save(self, trans_no, loom, reading_ids, who="", role=""):
-        """Store one loom's form links for an entry (refused when locked / on a cross-entry clash), then return the
+    def folding_link_save(self, trans_no, loom, reading_ids, who="", role="", sr_a=None):
+        """Store one ROLL's form links for an entry (refused when locked / on a cross-roll clash), then return the
         refreshed entry so the screen updates."""
         from .. import folding
         con = store.open_store(self.cfg.path(self.cfg["store"]["path"]))
         try:
-            res = folding.linking.save_link(con, self.cfg, str(trans_no), loom, reading_ids, who=who, role=role)
+            res = folding.linking.save_link(con, self.cfg, str(trans_no), loom, reading_ids, who=who, role=role, sr_a=sr_a)
             if res.get("ok"):
                 res["entry"] = folding.linking.entry_links(con, self.cfg, str(trans_no))
             return res
@@ -3404,7 +3404,8 @@ def handler(app):
                         return self._send(200, app.folding_link_lock(body.get("trans", ""), bool(body.get("locked")),
                                                                      who=who, role=role))
                     return self._send(200, app.folding_link_save(body.get("trans", ""), body.get("loom"),
-                                                                 body.get("reading_ids") or [], who=who, role=role))
+                                                                 body.get("reading_ids") or [], who=who, role=role,
+                                                                 sr_a=body.get("sr_a")))
                 except Exception as e:
                     return self._send(500, {"error": f"{type(e).__name__}: {e}"[:300]})
             if self.path == "/api/gate/action":              # 0.24: owner action on a gate check (accept / dispute)

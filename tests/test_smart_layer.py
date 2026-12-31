@@ -2031,6 +2031,7 @@ def test_v02516_folding_erp_linking():
     from smart_layer.folding import linking
     con = store.open_store(":memory:")
     cfg = config.Config(copy.deepcopy(config.DEFAULTS), Path("."))
+    cfg.data["folding_link"]["start_date"] = "2026-01-01"   # linking is live from here (else old forms are ignored)
     # ERP entry 2458 = 30/12: loom 1 is a 3-panel beam (A 102 + B 114 = 216), loom 5 is a wide loom (1 form, 150)
     con.executemany("INSERT INTO fold_production (trans_no, prod_date, loom_code, shift, total_mtr, bwidth, sr_no, a, b) "
                     "VALUES (?,?,?,?,?,?,?,?,?)", [
@@ -2091,6 +2092,61 @@ def test_v02516_folding_erp_linking():
     assert linking.is_locked(con, "2458")
     linking.lock_for_doc(con, cfg, "2026-12-30", False, who="owner")
     assert not linking.is_locked(con, "2458")
+
+
+def test_v02516_link_two_rolls_start_date_and_nearest(env):
+    # 0.25.16 review fixes: (a) start_date suppresses the back-catalogue; (b) a month-end two-cut day = TWO rolls on one
+    # loom, linked and status'd independently (keyed by sr_a); (c) pre-select prefers the NEAREST cut over an older
+    # equal-sum set.
+    from pathlib import Path
+    from smart_layer.folding import linking
+    con = store.open_store(":memory:")
+    cfg = config.Config(copy.deepcopy(config.DEFAULTS), Path("."))
+    cfg.data["folding_link"]["start_date"] = "2026-12-01"
+
+    # (a) start_date: a form dated before start is ignored by gaps(); after it, an unlinked form shows
+    con.executemany("INSERT INTO folding_readings (loom, cut_date, forms_total_m, pieces_json, source) VALUES (?,?,?,?,?)", [
+        (9, "2026-10-15", 100.0, "[]", "ocr"),        # OLD (pre-start) -> must be ignored
+        (9, "2026-12-20", 100.0, "[]", "ocr")])       # recent, unlinked -> shows in gaps
+    con.commit()
+    g = linking.gaps(con, cfg)
+    looms_dates = {(u["loom"], u["cut_date"]) for u in g["unlinked_forms"]}
+    assert (9, "2026-12-20") in looms_dates and (9, "2026-10-15") not in looms_dates   # old form suppressed
+
+    # (b) one loom, one trans_no, TWO rolls (two A+B pairs at month-end), each bwidth 1
+    con.executemany("INSERT INTO fold_production (trans_no, prod_date, loom_code, shift, total_mtr, bwidth, sr_no) "
+                    "VALUES (?,?,?,?,?,?,?)", [
+        ("90", "2026-12-31", "3", "A", 120, 1, 1),     # roll 1 (sr 1)
+        ("90", "2026-12-31", "3", "A", 140, 1, 2)])    # roll 2 (sr 2) — repeated shift starts a new roll
+    con.executemany("INSERT INTO folding_readings (loom, cut_date, forms_total_m, pieces_json, source) VALUES (?,?,?,?,?)", [
+        (3, "2026-12-30", 120.0, "[]", "ocr"), (3, "2026-12-30", 140.0, "[]", "ocr")])
+    con.commit()
+    j = linking.entry_links(con, cfg, "90")
+    assert len(j["looms"]) == 2 and {l["sr_a"] for l in j["looms"]} == {1, 2}   # two independent roll cards
+    r1 = [l for l in j["looms"] if l["sr_a"] == 1][0]
+    r2 = [l for l in j["looms"] if l["sr_a"] == 2][0]
+    assert r1["erp_total"] == 120.0 and r2["erp_total"] == 140.0
+    # link each roll to its matching form independently; neither clobbers the other
+    f120 = [s["id"] for s in (r1["selected"] + r1["candidates"]) if s["metres"] == 120.0][0]
+    f140 = [s["id"] for s in (r2["selected"] + r2["candidates"]) if s["metres"] == 140.0][0]
+    assert linking.save_link(con, cfg, "90", 3, [f120], sr_a=1, who="t")["ok"]
+    assert linking.save_link(con, cfg, "90", 3, [f140], sr_a=2, who="t")["ok"]
+    j2 = linking.entry_links(con, cfg, "90")
+    s1 = [l for l in j2["looms"] if l["sr_a"] == 1][0]; s2 = [l for l in j2["looms"] if l["sr_a"] == 2][0]
+    assert s1["status"]["ok"] and s2["status"]["ok"]                       # both rolls ✓, independently
+    assert [x["id"] for x in s1["selected"]] == [f120] and [x["id"] for x in s2["selected"]] == [f140]
+    # the same form cannot be linked to the other roll
+    assert not linking.save_link(con, cfg, "90", 3, [f120], sr_a=2, who="t")["ok"]
+
+    # (c) nearest-cut pre-select: two unlinked forms both summing to the ERP total, one near the cut, one old -> pick near
+    con.execute("INSERT INTO fold_production (trans_no, prod_date, loom_code, shift, total_mtr, bwidth, sr_no) "
+                "VALUES ('91','2026-12-31','7','A',200,1,5)")
+    con.executemany("INSERT INTO folding_readings (loom, cut_date, forms_total_m, pieces_json, source) VALUES (?,?,?,?,?)", [
+        (7, "2026-12-05", 200.0, "[]", "ocr"),         # old, same metres
+        (7, "2026-12-30", 200.0, "[]", "ocr")])        # near the cut (prod 31 − 1 = 30)
+    con.commit()
+    jr = linking.entry_links(con, cfg, "91")["looms"][0]
+    assert jr["selected"] and jr["selected"][0]["cut_date"] == "2026-12-30"   # the nearest cut, not the old equal-sum form
 
 
 def test_v0256_gate_app_entries():
