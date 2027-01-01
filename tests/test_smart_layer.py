@@ -8610,9 +8610,14 @@ def test_v0256_month_check_cut_to_cut_excludes_uncut_cloth():
     # cloth still on the looms after the last roll ("uncut since last roll") is shown separately and does NOT flag an
     # open month. Previously it summed the whole calendar month and flagged the loom.
     from datetime import timedelta
+    import pytest
     from smart_layer.web import looms
     con = store.open_store(":memory:")
     today = date.today()
+    # the "uncut tail" scenario needs an in-month roll AND a later day still inside the month-to-date, i.e. at least
+    # two elapsed days — impossible on the 1st, so skip that one day (the behaviour is exercised every other day).
+    if today.day < 2:
+        pytest.skip("needs >=2 elapsed days in the open month to place a roll + an uncut tail")
     mfirst = today.replace(day=1)
     roll_day = mfirst + timedelta(days=1)                      # a roll early in the CURRENT (open) month
     tail_day = roll_day + timedelta(days=1)                    # cloth woven AFTER that roll, not yet cut/booked
