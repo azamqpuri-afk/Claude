@@ -407,6 +407,47 @@ def _stamp_text_lines(signer, approved_at, ref, one_line):
     return lines
 
 
+def _truncate_to_width(word, width, font, fs, sw):
+    """Shorten a single over-wide token with an ellipsis so it fits `width` (a long Ref that can't be broken)."""
+    if sw(word, font, fs) <= width:
+        return word
+    s = word
+    while s and sw(s + "\u2026", font, fs) > width:
+        s = s[:-1]
+    return (s + "\u2026") if s else "\u2026"
+
+
+def _wrap_to_width(text, width, font, fs, sw):
+    """Word-wrap `text` to `width` at font size `fs`; a single word wider than `width` is ellipsis-truncated. Never
+    returns a line wider than `width`. Empty text -> []."""
+    out, cur = [], ""
+    for word in str(text or "").split():
+        cand = (cur + " " + word) if cur else word
+        if sw(cand, font, fs) <= width:
+            cur = cand
+        else:
+            if cur:
+                out.append(cur)
+            cur = word if sw(word, font, fs) <= width else _truncate_to_width(word, width, font, fs, sw)
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _fit_caption(raw_lines, width, font, sw, top=7.0, floor=5.5):
+    """Fit the caption to `width`, preferring the FEWEST lines: shrink the font from `top` to `floor` until each raw
+    line fits `width` on a single line; only if a line is still too wide at the floor is it word-wrapped (and any
+    single over-wide token ellipsis-truncated), so the caption never overflows horizontally. Returns (lines, fs)."""
+    raw = [ln for ln in raw_lines if ln]
+    f = top
+    while f > floor and max((sw(ln, font, f) for ln in raw), default=0.0) > width:
+        f = round(f - 0.25, 2)
+    wl = []
+    for ln in raw:
+        wl += _wrap_to_width(ln, width, font, f, sw)       # no-op when the line already fits at this font
+    return wl, f
+
+
 def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_white=245,
               signer=None, approved_at=None, ref=None, qr_content=None):
     """Stamp the signature + a QR of `payload` onto the ERP PDF at the type's box (or a clear fallback). Returns
@@ -451,48 +492,76 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
         qr = _qr_image(text)
 
     inset = 2.0
+    font = "Helvetica"
 
-    # The QR is a square at the box's RIGHT edge and keeps the FULL box height (so it prints large enough to scan from
-    # paper); capped ~42pt. The caption band sits only under the SIGNATURE column (left of the QR), never under the QR.
-    qs = max(12.0, min(bh - 2 * inset, 42.0))
+    # The QR is a square at the box's RIGHT edge. Normally it keeps the FULL box height and the caption sits only under
+    # the SIGNATURE column (left of the QR). But on a short/narrow box the caption can be wider than that column even at
+    # the floor font — then it would run across the QR and off the page (the bug). So:
+    #  - Strategy A: caption in the signature column (QR full height). Wrap to 2+ lines, shrink the font.
+    #  - Strategy B (fallback): if it still won't fit the column, the caption band spans the FULL box width and the QR
+    #    is raised to sit above it. Either way every line is wrapped/ellipsised to its band and CLIPPED to the box, so
+    #    nothing is ever drawn outside [bx, bx+bw].
+    raw = _stamp_text_lines(signer, approved_at, ref, one_line=False)
+    qs_full = max(12.0, min(bh - 2 * inset, 42.0))
+    col_w_A = max(10.0, (bx + bw - qs_full - inset) - (bx + inset) - inset)   # signature-column width (left of the QR)
+    cap_lines, fs, under_qr = [], 0.0, False
+    if raw:
+        wlA, fA = _fit_caption(raw, col_w_A, font, stringWidth)
+        if max((stringWidth(x, font, fA) for x in wlA), default=0.0) <= col_w_A:
+            cap_lines, fs, under_qr = wlA, fA, False
+        else:                                              # won't fit the column -> full-width band, QR raised
+            full_w = max(10.0, bw - 2 * inset)
+            cap_lines, fs, under_qr = _fit_caption(raw, full_w, font, stringWidth) + (True,)
+    lead = (fs + 1.5) if cap_lines else 0.0
+    if cap_lines:
+        # never let the band (and its baselines) fall below the box: keep only as many lines as fit bh*0.75, and if
+        # that drops a line, ellipsise the last kept one so no information silently vanishes mid-word.
+        max_lines = max(1, int((bh * 0.75 - 1.0) / lead))
+        if len(cap_lines) > max_lines:
+            band_w = (bw - 2 * inset) if under_qr else col_w_A
+            kept = cap_lines[:max_lines]
+            kept[-1] = _truncate_to_width((kept[-1] + " " + " ".join(cap_lines[max_lines:])).strip(),
+                                          band_w, font, fs, stringWidth)
+            cap_lines = kept
+    text_h = (len(cap_lines) * lead + 1.0) if cap_lines else 0.0
+
+    content_h = max(8.0, bh - text_h)                      # the area ABOVE the caption band (signature + QR live here)
+    if under_qr:
+        qs = max(10.0, min(content_h - 2 * inset, bw - 2 * inset, 42.0))
+        qy = by + text_h + (content_h - qs) / 2.0
+        cap_x, cap_w = bx + inset, bw - 2 * inset          # caption spans the full box width beneath the raised QR
+        sig_top = by + text_h
+    else:
+        qs = qs_full
+        qy = by + (bh - qs) / 2.0
+        cap_x, cap_w = bx + inset, col_w_A                 # caption under the signature column only
+        sig_top = by + text_h
     qx = bx + bw - qs - inset
-    qy = by + (bh - qs) / 2.0
     sig_col_l = bx + inset
-    sig_col_r = qx - inset
-    sig_col_w = max(10.0, sig_col_r - sig_col_l)
+    sig_col_w = max(10.0, (qx - inset) - sig_col_l)
 
-    # caption (signer | time, Ref). A short box collapses to one line. The font auto-shrinks to fit the SIGNATURE
-    # column width (not the whole box, since the QR owns the right), floor 5.5pt.
-    lines = _stamp_text_lines(signer, approved_at, ref, one_line=(bh < 40.0))
-    font, text_h, fs = "Helvetica", 0.0, 0.0
-    if lines:
-        fs = 7.0
-        while fs > 5.5 and max(stringWidth(ln, font, fs) for ln in lines) > sig_col_w:
-            fs -= 0.25
-        lead = fs + 1.5
-        text_h = min(len(lines) * lead + 1.0, bh * 0.6)    # caption band height, within the signature column
-
-    # the signature fills the signature column ABOVE the caption band
-    sig_top_h = max(8.0, bh - text_h)
-    sh_avail = max(8.0, sig_top_h - 2 * inset)
+    # the signature fills the signature column in the content area (above the caption band)
+    sh_avail = max(8.0, content_h - 2 * inset)
     iw, ih = sig.size
     scale = min(sig_col_w / iw, sh_avail / ih) if iw and ih else 1.0
     sw, sh = iw * scale, ih * scale
     sx = sig_col_l
-    sy = by + text_h + (sig_top_h - sh) / 2.0
+    sy = sig_top + (content_h - sh) / 2.0
 
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=(pw, ph))
     try:
         c.drawImage(ImageReader(sig), sx, sy, width=sw, height=sh, mask="auto", preserveAspectRatio=True)
         c.drawImage(ImageReader(qr), qx, qy, width=qs, height=qs, mask="auto")
-        if lines:
+        if cap_lines:
+            c.saveState()                                  # hard clip to the box, so a caption can NEVER spill outside it
+            p = c.beginPath(); p.rect(bx, by, bw, bh); c.clipPath(p, stroke=0, fill=0)
             c.setFont(font, fs)
             c.setFillGray(0.0)
-            lead = fs + 1.5
-            for i, ln in enumerate(lines):                 # stack top-to-bottom inside the caption band
+            for i, ln in enumerate(cap_lines):             # stack top-to-bottom inside the caption band
                 baseline = by + text_h - (i + 1) * lead + 1.5
-                c.drawString(sig_col_l, baseline, ln)
+                c.drawString(cap_x, baseline, ln)
+            c.restoreState()
     except Exception as exc:
         raise SignError(f"could not compose the stamp: {str(exc)[:80]}")
     c.save()

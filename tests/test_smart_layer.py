@@ -4664,6 +4664,37 @@ def test_v0256_stamp_caption_text():
         assert l >= bx - 1 and r <= bx + bw + 1 and bot >= by - 1 and t <= by + bh + 1
 
 
+def test_v02517_stamp_caption_never_overflows_small_boxes():
+    # 0.25.17: on short/narrow boxes the one-line caption ran under the QR and off the page. The caption must wrap
+    # (signature column first, then full width under a raised QR), and every glyph must stay inside the box — checked
+    # against the exact sizes the peer measured as over-running (FAB_GP/IGP_STORE/INSPECTION 130x38,
+    # RETURNABLE 130x28, INDENT 125x40, IGP_SIZED_BEAMS 130x44), plus a long Ref.
+    pytest = __import__("pytest")
+    try:
+        import pypdfium2  # noqa: F401
+        from reportlab.pdfgen import canvas
+        from PIL import Image
+    except Exception:
+        pytest.skip("pypdfium2 / reportlab / pillow not installed")
+    from io import BytesIO
+    from smart_layer.approvals import sign as sg
+
+    sb = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
+    payload = sg.build_qr_payload("SS", "2026-12-26", "2026-12-26", 1, "hashhashhash")
+    for (bw, bh) in [(130, 28), (130, 38), (125, 40), (130, 44), (170, 44)]:
+        b = BytesIO(); c = canvas.Canvas(b, pagesize=(612, 792)); c.showPage(); c.save()
+        bx, by = 300.0, 400.0
+        stamp = {"page": 0, "x": bx, "y": by, "box_w": float(bw), "box_h": float(bh)}
+        signed, place = sg.stamp_pdf(b.getvalue(), sig, payload, stamp, positions=[],
+                                     signer="Azam Puri", approved_at="26/12/2026 06:46 PM", ref="SS-40-2026-00123456")
+        assert place["w"] == round(float(bw), 1) and place["h"] == round(float(bh), 1)   # box never grows
+        glyphs = sg.page_text_positions(signed, 0)
+        assert glyphs, "caption should render on %dx%d" % (bw, bh)
+        for _ch, l, bot, r, t in glyphs:                    # every glyph stays inside the box (never across the QR/off page)
+            assert l >= bx - 1 and r <= bx + bw + 1 and bot >= by - 1 and t <= by + bh + 1, \
+                "caption overflows the %dx%d box" % (bw, bh)
+
+
 class _FakeDrive:
     # an in-memory stand-in for approvals.drive.Drive: files keyed by id, each {name, parent, folder}
     def __init__(self):
