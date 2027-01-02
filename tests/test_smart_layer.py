@@ -4794,7 +4794,9 @@ console.log(JSON.stringify(out));
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
         f.write(harness); path = f.name
     try:
-        res = subprocess.run([node, path], capture_output=True, text=True)
+        # decode node's stdout as UTF-8 explicitly: on Windows without PYTHONUTF8=1, text=True uses cp1252 and mangles
+        # the emoji button labels (🖨 → 'ðŸ–¨'), so the assertions would spuriously fail.
+        res = subprocess.run([node, path], capture_output=True, text=True, encoding="utf-8")
     finally:
         os.unlink(path)
     assert res.returncode == 0, "node run failed:\n" + res.stderr[:1000]
