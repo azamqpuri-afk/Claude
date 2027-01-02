@@ -4664,6 +4664,178 @@ def test_v0256_stamp_caption_text():
         assert l >= bx - 1 and r <= bx + bw + 1 and bot >= by - 1 and t <= by + bh + 1
 
 
+def _extract_js_function(html, name):
+    # pull one top-level `function <name>(...) { ... }` body out of dashboard.html by brace-matching.
+    import re
+    m = re.search(r"\nfunction\s+" + re.escape(name) + r"\s*\(", html)
+    assert m, "function %s not found in dashboard.html" % name
+    i = html.index("{", m.end() - 1)
+    depth, j = 0, i
+    in_s, in_c = None, None       # string delimiter / comment kind
+    while j < len(html):
+        ch = html[j]
+        two = html[j:j + 2]
+        if in_c == "/":
+            if ch == "\n":
+                in_c = None
+        elif in_c == "*":
+            if two == "*/":
+                in_c = None; j += 1
+        elif in_s:
+            if ch == "\\":
+                j += 1
+            elif ch == in_s:
+                in_s = None
+        elif two == "//":
+            in_c = "/"; j += 1
+        elif two == "/*":
+            in_c = "*"; j += 1
+        elif ch in "\"'`":
+            in_s = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return html[m.start() + 1:j + 1]
+        j += 1
+    raise AssertionError("unbalanced braces extracting %s" % name)
+
+
+def test_v02517_signed_print_and_approved_card_buttons():
+    # 0.25.17 (owner, 02-01-2027): a signed doc is printed from the SIGNED copy, never the unsigned ERP print. Approved
+    # cards drop "Preview" — the thumbnail and "View" open the signed copy — and gain "🖨 Print"; CHANGED cards add
+    # "ERP now" to compare. Unsigned states (pending/final/…) keep "Preview" and show no Print. Run the REAL
+    # wireApprCard / apprPrint from dashboard.html in node with a tiny DOM shim and inspect the button row each builds.
+    import json
+    import os
+    import pathlib
+    import shutil
+    import subprocess
+    import tempfile
+    pytest = __import__("pytest")
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available to run the dashboard button logic")
+    import smart_layer.web as webpkg
+    html = (pathlib.Path(webpkg.__file__).parent / "dashboard.html").read_text(encoding="utf-8")
+    wire = _extract_js_function(html, "wireApprCard")
+    prnt = _extract_js_function(html, "apprPrint")
+
+    harness = r"""
+'use strict';
+// ---- minimal DOM / globals the two functions touch ----
+function esc(s){ return String(s); }
+function apprBtn(label, cls){ return '<button>' + esc(label) + '</button>'; }   // label is the wiring key (textContent)
+function apprCardId(r){ return 'card'; }
+function apprPhotosFor(){ return []; }
+function gatePhotoBox(){}
+function apprLinkViewer(){}  function apprToggleThread(){}  function apprApprove(){}
+function apprSendBack(){}    function apprAction(){}        function apprWithdraw(){}
+function apprSendForApproval(){}
+function toast(){}
+var OPENED = [];                               // records apprOpenPreview(r, signed) calls
+function apprOpenPreview(r, signed){ OPENED.push(!!signed); }
+var PRINTED = [];
+function mkBtn(label){ return { textContent: label, onclick: null }; }
+function mkCard(){
+  var act = { innerHTML: "", _btns: [],
+    querySelectorAll: function(sel){ return this._btns; } };
+  var thumb = { onclick: null };
+  var card = {
+    querySelector: function(sel){
+      if(sel === ".appr-actions") return act;
+      if(sel === ".appr-thumb")   return thumb;
+      if(sel === ".appr-tick")    return null;
+      if(sel === ".appr-cam")     return null;
+      return null;
+    }
+  };
+  card._act = act; card._thumb = thumb;
+  // when innerHTML is assigned, parse the <button>LABEL</button> sequence into fake buttons with .textContent
+  Object.defineProperty(act, "innerHTML", {
+    get: function(){ return this.__html || ""; },
+    set: function(v){ this.__html = v;
+      var labels = (v.match(/<button>([^<]*)<\/button>/g) || []).map(function(s){
+        return s.replace(/<button>/, "").replace(/<\/button>/, ""); });
+      this._btns = labels.map(mkBtn);
+    }
+  });
+  return card;
+}
+var THECARD = null;
+var document = { getElementById: function(){ return THECARD; },
+  createElement: function(){ return { style:{}, onload:null, onerror:null, set src(v){}, contentWindow:{focus:function(){},print:function(){}} }; },
+  body: { appendChild: function(){} } };
+var window = {}; var navigator = { userAgent: "TESTPC", platform: "Linux", maxTouchPoints: 0 };
+var APPR = {};
+""" + wire + "\n" + prnt + r"""
+function run(state, role, linkType){
+  APPR.role = role; APPR.link_doctype = linkType || null;
+  var r = { _type: "IGP_STORE", erp_no: "N1", state: state, comments: {count:0} };
+  THECARD = mkCard();
+  OPENED = [];
+  wireApprCard(r);
+  var labels = THECARD._act._btns.map(function(b){ return b.textContent; });
+  // fire the thumbnail to see whether it opens the signed copy
+  THECARD._thumb.onclick();
+  return { labels: labels, thumbSigned: OPENED[OPENED.length-1] };
+}
+var out = {};
+out["approved_owner"]  = run("approved", "full", null);
+out["approved_report"] = run("approved", "reports", null);
+out["approved_dprd"]   = run("approved", "full", "IGP_STORE");   // 🔗 Forms when type is the link doctype
+out["changed_report"]  = run("changed", "reports", null);
+out["withdrawn_owner"] = run("withdrawn", "full", null);
+out["pending_report"]  = run("pending", "reports", null);
+out["final_owner"]     = run("final", "full", null);
+console.log(JSON.stringify(out));
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+        f.write(harness); path = f.name
+    try:
+        res = subprocess.run([node, path], capture_output=True, text=True)
+    finally:
+        os.unlink(path)
+    assert res.returncode == 0, "node run failed:\n" + res.stderr[:1000]
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+
+    # APPROVED (any role): View + 🖨 Print + Comment, NO unsigned Preview, NO old "View signed"; thumbnail opens signed.
+    for key in ("approved_owner", "approved_report"):
+        L = out[key]["labels"]
+        assert "View" in L, (key, L)
+        assert "🖨 Print" in L, (key, L)
+        assert "Preview" not in L, (key, L)
+        assert "View signed" not in L, (key, L)
+        assert out[key]["thumbSigned"] is True, (key, out[key])
+    assert "Withdraw" in out["approved_owner"]["labels"]         # owner keeps Withdraw on a signed doc
+    assert "Withdraw" not in out["approved_report"]["labels"]    # a sender cannot withdraw
+    assert "🔗 Forms" in out["approved_dprd"]["labels"]          # link-doctype evidence still offered
+
+    # CHANGED: View + 🖨 Print + ERP now (compare with the current ERP print); thumbnail opens the signed copy.
+    Lc = out["changed_report"]["labels"]
+    assert "View" in Lc and "🖨 Print" in Lc and "ERP now" in Lc, Lc
+    assert "Preview" not in Lc, Lc
+    assert out["changed_report"]["thumbSigned"] is True
+
+    # WITHDRAWN: unchanged — both the ERP Preview and the (withdrawn) View signed, no Print.
+    Lw = out["withdrawn_owner"]["labels"]
+    assert "Preview" in Lw and "View signed" in Lw, Lw
+    assert "🖨 Print" not in Lw, Lw
+
+    # UNSIGNED states keep the ERP Preview and never show Print (nothing is signed yet); thumbnail opens the ERP print.
+    for key in ("pending_report", "final_owner"):
+        L = out[key]["labels"]
+        assert "Preview" in L, (key, L)
+        assert "🖨 Print" not in L and "View" not in L, (key, L)
+        assert out[key]["thumbSigned"] is False, (key, out[key])
+    assert "Send for approval" in out["pending_report"]["labels"]
+    assert "Approve" in out["final_owner"]["labels"] and "Send back" in out["final_owner"]["labels"]
+
+    # apprPrint must target the SIGNED endpoint (never the unsigned /pdf print).
+    assert "api/approvals/signed" in prnt and "api/approvals/pdf" not in prnt
+
+
 def test_v02517_stamp_caption_never_overflows_small_boxes():
     # 0.25.17: on short/narrow boxes the one-line caption ran under the QR and off the page. The caption must wrap
     # (signature column first, then full width under a raised QR), and every glyph must stay inside the box — checked
@@ -4693,6 +4865,24 @@ def test_v02517_stamp_caption_never_overflows_small_boxes():
         for _ch, l, bot, r, t in glyphs:                    # every glyph stays inside the box (never across the QR/off page)
             assert l >= bx - 1 and r <= bx + bw + 1 and bot >= by - 1 and t <= by + bh + 1, \
                 "caption overflows the %dx%d box" % (bw, bh)
+        assert place["qr"] >= 24.0 - 0.01, \
+            "QR shrank to %.1fpt on %dx%d — below the ~24pt scan floor" % (place["qr"], bw, bh)
+
+    # 0.25.17 QR-min nit (peer): a LONG caption that forces the full-width band under a RAISED QR (Strategy B) must not
+    # shrink the QR below ~24pt on a box that can fit it — the caption folds toward one ellipsised line instead. On a
+    # box too small for even one line + a 24pt QR, a smaller QR is accepted (no crash, glyphs still inside).
+    long_ref = "INSPECTION REPORT / LOT 2026-00998877 / SUPPLIER DOST TEXTILES PVT LTD / GREIGE"
+    for (bw, bh) in [(120, 50), (120, 60)]:
+        b = BytesIO(); c = canvas.Canvas(b, pagesize=(612, 792)); c.showPage(); c.save()
+        bx, by = 300.0, 400.0
+        stamp = {"page": 0, "x": bx, "y": by, "box_w": float(bw), "box_h": float(bh)}
+        signed, place = sg.stamp_pdf(b.getvalue(), sig, payload, stamp, positions=[],
+                                     signer="Azam Puri", approved_at="26/12/2026 06:46 PM", ref=long_ref)
+        assert place["qr"] >= 24.0 - 0.01, \
+            "QR shrank to %.1fpt on %dx%d under a long caption" % (place["qr"], bw, bh)
+        for _ch, l, bot, r, t in sg.page_text_positions(signed, 0):
+            assert l >= bx - 1 and r <= bx + bw + 1 and bot >= by - 1 and t <= by + bh + 1, \
+                "long caption overflows the %dx%d box" % (bw, bh)
 
 
 class _FakeDrive:

@@ -512,11 +512,18 @@ def stamp_pdf(pdf_bytes, signature_png, payload, stamp, *, positions=None, near_
         else:                                              # won't fit the column -> full-width band, QR raised
             full_w = max(10.0, bw - 2 * inset)
             cap_lines, fs, under_qr = _fit_caption(raw, full_w, font, stringWidth) + (True,)
+    qr_min = 24.0                                          # below this a QR won't scan reliably off paper
     lead = (fs + 1.5) if cap_lines else 0.0
     if cap_lines:
         # never let the band (and its baselines) fall below the box: keep only as many lines as fit bh*0.75, and if
-        # that drops a line, ellipsise the last kept one so no information silently vanishes mid-word.
+        # that drops a line, ellipsise the last kept one so no information silently vanishes mid-word. When the caption
+        # is under a RAISED QR (Strategy B), also cap the band so the QR keeps ~qr_min — a one-line ellipsised Ref is
+        # better than an unscannable QR (the box must still be large enough overall; this only helps where it can).
         max_lines = max(1, int((bh * 0.75 - 1.0) / lead))
+        if under_qr:
+            for_qr = int((bh - qr_min - 2 * inset - 1.0) / lead)
+            if for_qr >= 1:
+                max_lines = min(max_lines, for_qr)
         if len(cap_lines) > max_lines:
             band_w = (bw - 2 * inset) if under_qr else col_w_A
             kept = cap_lines[:max_lines]

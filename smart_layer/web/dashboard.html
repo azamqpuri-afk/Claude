@@ -5898,6 +5898,7 @@ function apprOpenPreview(r, signed){
     + '<span style="flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'
       + esc(r.title || (r._tname + " " + r.erp_no)) + (signed ? ' <span class="muted">(signed)</span>' : '') + '</span>'
     + (canApprove ? '<button class="btn primary" id="pv-approve" style="min-height:40px">Approve</button>' : '')
+    + (signed ? '<button class="btn ghost" id="pv-print" style="min-height:40px">🖨 Print</button>' : '')
     + '<button class="btn ghost" id="pv-comment" style="min-height:40px">Comment</button>'
     + '<button class="btn ghost" id="pv-x" title="Close" aria-label="Close" style="min-height:40px">✕</button>'
     + '</div>'
@@ -5931,6 +5932,8 @@ function apprOpenPreview(r, signed){
   var toCard = function(){ var c = document.getElementById(apprCardId(r)); if(c){ c.scrollIntoView({block:"center"}); } return document.getElementById(apprCardId(r)); };
   var ap = ov.querySelector("#pv-approve");
   if(ap) ap.onclick = function(){ close(); var c = toCard(); if(c) apprApprove(r, c); };
+  var pp = ov.querySelector("#pv-print");
+  if(pp) pp.onclick = function(){ apprPrint(r); };       // print the signed copy straight from the viewer
   ov.querySelector("#pv-comment").onclick = function(){ close(); var c = toCard(); if(c) apprToggleThread(r, c); };
 }
 
@@ -5943,31 +5946,48 @@ function wireApprCard(r){
     else delete APPR.sel[apprSelKey(r)];
     apprUpdateBulkBar();
   };
+  // 0.25.17: once a doc is SIGNED (approved) or CHANGED-after-signing, the signed copy is the real document — the
+  // thumbnail opens it (signed=1), and there is no unsigned "Preview" button. Withdrawn/pending/etc. still show the ERP
+  // print, because nothing is signed there (or the signed copy is an archived WITHDRAWN one kept behind "View signed").
+  var thumbSigned = (r.state==="approved" || r.state==="changed");
   var th = card.querySelector(".appr-thumb");            // tap the thumbnail to open the in-app preview (phone-friendly)
-  if(th) th.onclick = function(){ apprOpenPreview(r, false); };
+  if(th) th.onclick = function(){ apprOpenPreview(r, thumbSigned); };
   var cam = card.querySelector(".appr-cam");             // 📷 opens the gate photos matched to this gate pass
   if(cam) cam.onclick = function(){ gatePhotoBox(apprPhotosFor(r.erp_no)); };
   var act = card.querySelector(".appr-actions"), owner = (APPR.role==="full"||APPR.role==="owner");
-  var html = apprBtn("Preview");
-  if(r.state==="approved" || r.state==="withdrawn") html += apprBtn("View signed");
-  if(APPR.link_doctype && r._type===APPR.link_doctype) html += apprBtn("🔗 Forms");   // 0.25.16: the per-loom link evidence
-  html += apprBtn((r.comments && r.comments.count) ? ("Comments ("+r.comments.count+")") : "Comment");
-  if(owner){
-    // Only a doc still waiting for the owner can be approved or sent back. A returned (sent_back) doc is the sender's
-    // to re-send — the owner may only read/comment on it here (no Approve, no second Send back).
-    if(r.state==="final"){ html += apprBtn("Approve","primary") + apprBtn("Send back"); }
-    if(r.state==="pending_approve"){ html += apprBtn("Undo","primary"); }
-    if(r.state==="approved"){ html += apprBtn("Withdraw"); }
+  var cmt = apprBtn((r.comments && r.comments.count) ? ("Comments ("+r.comments.count+")") : "Comment");
+  var forms = (APPR.link_doctype && r._type===APPR.link_doctype) ? apprBtn("🔗 Forms") : "";  // 0.25.16 per-loom evidence
+  var html = "";
+  if(r.state==="approved"){
+    // signed & final: View (the signed copy) · 🖨 Print (the signed PDF) · Comment · Withdraw (owner). No unsigned Preview.
+    html += apprBtn("View") + apprBtn("🖨 Print") + forms + cmt;
+    if(owner) html += apprBtn("Withdraw");
+  } else if(r.state==="changed"){
+    // changed after signing: the signed copy + a way to compare with the ERP as it now stands.
+    html += apprBtn("View") + apprBtn("🖨 Print") + apprBtn("ERP now") + forms + cmt;
+  } else if(r.state==="withdrawn"){
+    // archived as WITHDRAWN: keep both the ERP print and the (withdrawn) signed copy, read-only.
+    html += apprBtn("Preview") + apprBtn("View signed") + forms + cmt;
   } else {
-    if(r.state==="pending" || r.state==="sent_back"){ html += apprBtn("Send for approval","primary"); }
-    if(r.state==="final"){ html += apprBtn("Take back"); }         // the sender un-marks a Final still waiting
+    // nothing signed yet (pending / final / pending_approve / sent_back): the ERP print + the state's own actions.
+    html += apprBtn("Preview") + forms + cmt;
+    if(owner){
+      // Only a doc still waiting for the owner can be approved or sent back. A returned (sent_back) doc is the sender's
+      // to re-send — the owner may only read/comment on it here (no Approve, no second Send back).
+      if(r.state==="final"){ html += apprBtn("Approve","primary") + apprBtn("Send back"); }
+      if(r.state==="pending_approve"){ html += apprBtn("Undo","primary"); }
+    } else {
+      if(r.state==="pending" || r.state==="sent_back"){ html += apprBtn("Send for approval","primary"); }
+      if(r.state==="final"){ html += apprBtn("Take back"); }         // the sender un-marks a Final still waiting
+    }
   }
   act.innerHTML = html;
   act.querySelectorAll("button").forEach(function(b){
     var t = b.textContent;
     b.onclick = function(){
-      if(t==="Preview") apprOpenPreview(r, false);
-      else if(t==="View signed") apprOpenPreview(r, true);
+      if(t==="Preview" || t==="ERP now") apprOpenPreview(r, false);   // the unsigned ERP print
+      else if(t==="View" || t==="View signed") apprOpenPreview(r, true);
+      else if(t==="🖨 Print") apprPrint(r);
       else if(t==="🔗 Forms") apprLinkViewer(r);
       else if(t.indexOf("Comment")===0) apprToggleThread(r, card);
       else if(t==="Approve") apprApprove(r, card);
@@ -5978,6 +5998,30 @@ function wireApprCard(r){
       else if(t==="Take back") apprAction("api/approvals/send", r, {final:false});
     };
   });
+}
+
+// 0.25.17: print the SIGNED PDF (never the unsigned ERP print). PC → hidden same-origin iframe + print() so the print
+// dialog opens straight away; iPhone/iPad → open the PDF in a new tab (iframe print is unreliable there) and hint the
+// Share → Print path. The server (/api/approvals/signed) enforces the role gate; a 404 there just fails the open.
+function apprPrint(r){
+  var url = "api/approvals/signed?type=" + encodeURIComponent(r._type) + "&no=" + encodeURIComponent(r.erp_no);
+  var ua = navigator.userAgent || "";
+  var isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform==="MacIntel" && (navigator.maxTouchPoints||0) > 1);
+  if(isIOS){
+    window.open(url, "_blank", "noopener");
+    toast("Opening the signed PDF — use Share → Print.");
+    return;
+  }
+  var ifr = document.createElement("iframe");
+  ifr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  ifr.onload = function(){
+    try { ifr.contentWindow.focus(); ifr.contentWindow.print(); }
+    catch(e){ window.open(url, "_blank", "noopener"); }              // cross-origin / blocked → fall back to a tab
+    setTimeout(function(){ if(ifr.parentNode) ifr.remove(); }, 60000);
+  };
+  ifr.onerror = function(){ if(ifr.parentNode) ifr.remove(); window.open(url, "_blank", "noopener"); };
+  ifr.src = url;
+  document.body.appendChild(ifr);
 }
 
 function apprToggleThread(r, card){
