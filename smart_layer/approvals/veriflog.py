@@ -127,6 +127,9 @@ def enabled(cfg):
 
 
 def verify_url(cfg, code):
-    """The QR target for a signed doc: '<verify_base_url>?c=<code>' when configured, else '' (keep the JSON QR)."""
+    """The QR target for a signed doc: '<verify_base_url>?v=<code>' when configured, else '' (keep the JSON QR).
+    The param MUST be 'v': Google Apps Script web apps reserve 'c' (and 'sid') — an /exec URL carrying ?c=... returns
+    Google's own HTTP 400 'Page not found' before doGet runs, so the verify page is never reached. The Apps Script side
+    routes params.v -> serveSmartLayerVerify_."""
     base = str(cfg["approvals"].get("verify_base_url") or "").strip()
-    return (base + ("&" if "?" in base else "?") + "c=" + str(code)) if (base and code) else ""
+    return (base + ("&" if "?" in base else "?") + "v=" + str(code)) if (base and code) else ""

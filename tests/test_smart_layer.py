@@ -549,7 +549,7 @@ def test_v0255_dashboard_no_duplicate_function_names():
 
 
 def test_v0256_qr_large_enough_to_scan_for_url():
-    # 0.25.6: a URL QR must stay big enough to scan from paper. With a realistic ~110-char /exec?c= URL, in the two
+    # 0.25.6: a URL QR must stay big enough to scan from paper. With a realistic ~110-char /exec?v= URL, in the two
     # tight production boxes (170x44 and 150x44), the QR keeps the full box height (it is NOT shrunk by the caption
     # band, which sits under the signature column only) and the printed side is >= 38pt. The caption still fits.
     from io import BytesIO
@@ -560,7 +560,7 @@ def test_v0256_qr_large_enough_to_scan_for_url():
     b = BytesIO(); c = canvas.Canvas(b, pagesize=(612, 792)); c.showPage(); c.save(); blank = b.getvalue()
     sb = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
     payload = sg.build_qr_payload("DAILY_PRD", "2026-12-20", "2026-12-20", 1, "hhhh")
-    url = "https://script.google.com/macros/s/AKfycbz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij0123456789/exec?c=abcDEF0123456789"
+    url = "https://script.google.com/macros/s/AKfycbz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij0123456789/exec?v=abcDEF0123456789"
     assert len(url) >= 110
     for bw in (170.0, 150.0):
         stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 220, "y": 380, "box_w": bw, "box_h": 44}
@@ -4995,12 +4995,18 @@ def test_v0256_veriflog_sheet_ops_and_verify_url():
     assert s.data[1][0] == "abc123" and s.data[1][3] == "20/12/2026" and s.data[1][6] == "APPROVED"
     assert vl.set_status(s, "SID", "abc123", "WITHDRAWN") is True and s.data[1][6] == "WITHDRAWN"
     assert vl.set_status(s, "SID", "nope", "CHANGED") is False
-    # verify_url: base?c=code when a base is set, "" otherwise
+    # verify_url: base?v=code when a base is set, "" otherwise. The param MUST be 'v' — Apps Script reserves 'c'/'sid'
+    # (an /exec?c=... returns Google's own 400 before doGet runs), so the QR must never carry ?c= or ?sid=.
     on = config.Config({"approvals": {"verify_base_url": "https://x/exec", "verification_sheet_id": "SID"}}, ROOT)
     off = config.Config({"approvals": {}}, ROOT)
-    assert vl.verify_url(on, "abc123") == "https://x/exec?c=abc123"
+    u = vl.verify_url(on, "abc123")
+    assert u == "https://x/exec?v=abc123"
+    assert "?c=" not in u and "&c=" not in u and "sid=" not in u      # reserved Apps Script names never used
     assert vl.enabled(on) is True and vl.enabled(off) is False
     assert vl.verify_url(off, "abc123") == ""
+    # a base that already carries a query keeps it and appends &v=
+    q = config.Config({"approvals": {"verify_base_url": "https://x/exec?dev=1", "verification_sheet_id": "SID"}}, ROOT)
+    assert vl.verify_url(q, "abc123") == "https://x/exec?dev=1&v=abc123"
 
 
 def test_v0256_qr_encodes_verify_url_or_json():
@@ -5013,8 +5019,8 @@ def test_v0256_qr_encodes_verify_url_or_json():
     sb = BytesIO(); Image.new("RGBA", (40, 16), (0, 0, 0, 255)).save(sb, "PNG"); sig = sb.getvalue()
     payload = sg.build_qr_payload("DAILY_PRD", "2026-12-20", "2026-12-20", 1, "hhhh")
     stamp = {"page": 0, "page_w": 612, "page_h": 792, "x": 220, "y": 380, "box_w": 170, "box_h": 44}
-    _s, place = sg.stamp_pdf(blank, sig, payload, stamp, positions=[], qr_content="https://x/exec?c=abc123")
-    assert place["qr_text"] == "https://x/exec?c=abc123"
+    _s, place = sg.stamp_pdf(blank, sig, payload, stamp, positions=[], qr_content="https://x/exec?v=abc123")
+    assert place["qr_text"] == "https://x/exec?v=abc123"
     _s2, place2 = sg.stamp_pdf(blank, sig, payload, stamp, positions=[])
     assert place2["qr_text"].startswith("{") and '"snapshot_hash"' in place2["qr_text"]
 

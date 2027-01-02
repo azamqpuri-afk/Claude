@@ -15,8 +15,9 @@ On every approval, Smart Layer appends one row to the Verification Log sheet in 
 | code | type | printed_no | date | approved_by | approved_at | status |
 |------|------|-----------|------|-------------|-------------|--------|
 
-- `code` is a random, unguessable value — it is what the QR carries (`?c=<code>`), so one document's QR cannot be
-  used to guess another's.
+- `code` is a random, unguessable value — it is what the QR carries (`?v=<code>`), so one document's QR cannot be
+  used to guess another's. (The query name is `v`, not `c`: Apps Script reserves `c` and `sid`, and an `/exec` URL
+  carrying `?c=…` returns Google's own 400 "Page not found" before the script runs.)
 - `status` is `APPROVED`, and becomes `WITHDRAWN` or `CHANGED` if that happens later.
 
 Keep this sheet **private** (do not share it). The web app reads it on your behalf; the public never sees the sheet.
@@ -35,9 +36,9 @@ Keep this sheet **private** (do not share it). The web app reads it on your beha
    - **Who has access:** Anyone
    - Click **Deploy**, grant the one-time permission it asks for.
 6. Copy the **Web app URL** (ends in `/exec`). Give it to your installer to put in Smart Layer's config
-   (`[approvals].verify_base_url`). Smart Layer will then print QR codes that open `…/exec?c=<code>`.
+   (`[approvals].verify_base_url`). Smart Layer will then print QR codes that open `…/exec?v=<code>`.
 
-That is all. Test it by opening `<web-app-url>?c=` with any code from the sheet — you should see the confirmation.
+That is all. Test it by opening `<web-app-url>?v=<code>` with any code from the sheet — you should see the confirmation.
 An unknown code shows **NOT FOUND**.
 
 ## Notes

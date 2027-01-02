@@ -122,7 +122,7 @@ def mark_pending(con, doc_type, erp_no, erp_date, who, urgent=False):
 
 
 def new_verify_code():
-    """A short, unguessable public verification code for a signed version (printed in the QR as ?c=<code>). NOT the
+    """A short, unguessable public verification code for a signed version (printed in the QR as ?v=<code>). NOT the
     readable Ref and not derived from the ERP number — a scanner must not be able to guess another document's code."""
     import secrets
     return secrets.token_urlsafe(12)

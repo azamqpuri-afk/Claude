@@ -1,7 +1,9 @@
 /**
  * Smart Layer — public document-verification page (Google Apps Script web app).
  *
- * The QR on a signed document points here as  <web-app-url>?c=<code>.  This page reads the mill's private
+ * The QR on a signed document points here as  <web-app-url>?v=<code>.  The param is 'v', NOT 'c': Google Apps
+ * Script web apps reserve the query names 'c' and 'sid', and an /exec URL carrying ?c=... returns Google's own
+ * HTTP 400 "Page not found" before doGet() ever runs.  This page reads the mill's private
  * "Verification Log" Google Sheet (written by Smart Layer on each approval) and shows ONLY a minimal confirmation:
  * a green "Document Verified" (or red WITHDRAWN / amber CHANGED / red NOT FOUND) and the document's type, number,
  * date, who approved it and when. It shows NO figures, NO Drive links, NO hashes and NO ERP data, and it never
@@ -15,7 +17,8 @@
 var SHEET_ID = '';   // paste the Verification Log spreadsheet id here, or set a Script Property named SHEET_ID
 
 function doGet(e) {
-  var code = (e && e.parameter && e.parameter.c) ? String(e.parameter.c) : '';
+  // read 'v' (the public code). 'c' and 'sid' are reserved by Apps Script and never reach here, so they are not read.
+  var code = (e && e.parameter && e.parameter.v) ? String(e.parameter.v) : '';
   var row = code ? lookup_(code) : null;
   return HtmlService.createHtmlOutput(page_(row))
     .setTitle('Document Verification')
